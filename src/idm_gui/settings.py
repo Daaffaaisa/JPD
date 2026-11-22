@@ -181,6 +181,20 @@ class SettingsManager:
         self.data["autoclose_progress"] = bool(val)
         self._save()
 
+    def get_reduced_motion(self) -> bool:
+        return bool(self.data.get("reduced_motion", False))
+
+    def set_reduced_motion(self, val: bool) -> None:
+        self.data["reduced_motion"] = bool(val)
+        self._save()
+
+    def get_opaque_mode(self) -> bool:
+        return bool(self.data.get("opaque_mode", False))
+
+    def set_opaque_mode(self, val: bool) -> None:
+        self.data["opaque_mode"] = bool(val)
+        self._save()
+
     def get_language(self) -> str:
         return str(self.data.get("language", "id"))
 

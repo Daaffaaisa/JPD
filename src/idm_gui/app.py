@@ -33,6 +33,10 @@ from idm_gui.i18n import (
 from idm_gui.glass_table import GlassTableView
 from idm_gui.theme import (
     THEME,
+    GLASS_FILL_RGBA,
+    GLASS_BORDER_RGBA,
+    TABLE_SURFACE_RGBA,
+    SUNKEN_SURFACE_RGBA,
     setup_global_ttk_theme,
     create_modern_button,
     draw_round_rectangle,
@@ -42,14 +46,18 @@ from idm_gui.theme import (
     RADIUS_LG,
     RADIUS_XL,
     apply_window_icon,
+    apply_dark_titlebar,
+    bind_dark_titlebar_lifecycle,
     _apply_win32_native_icon,
     get_app_png_path,
     interpolate_color,
     is_reduced_motion,
+    is_opaque_mode,
     AmbientMeshEngine,
     GlassSearchEntry,
     GlassThinScrollbar,
     scale_px,
+    get_widget_root_coords,
     Tooltip,
     FONT_DISPLAY,
     FONT_FAMILY,
@@ -218,7 +226,7 @@ class _CanvasTextAdapter:
         return ""
 
 
-def _apply_canvas_glass_backdrop(canvas: tk.Canvas, tint_rgba: tuple[int, int, int, int] = (8, 12, 20, 165)) -> bool:
+def _apply_canvas_glass_backdrop(canvas: tk.Canvas, tint_rgba: tuple[int, int, int, int] = GLASS_FILL_RGBA) -> bool:
     """Renders a coordinate-aligned AmbientMeshEngine backdrop onto a Canvas without rounded mask/border."""
     try:
         w = canvas.winfo_width()
@@ -226,17 +234,17 @@ def _apply_canvas_glass_backdrop(canvas: tk.Canvas, tint_rgba: tuple[int, int, i
         if w < 4 or h < 4:
             return False
         top = canvas.winfo_toplevel()
-        rx = max(0, canvas.winfo_rootx() - top.winfo_rootx())
-        ry = max(0, canvas.winfo_rooty() - top.winfo_rooty())
+        rx, ry, win_w, win_h = get_widget_root_coords(canvas)
         sliding = bool(getattr(top, "_sidebar_animating", False))
+        opaque = is_opaque_mode()
         prev_key = getattr(canvas, "_bg_mesh_key", None)
         if sliding and prev_key is not None and canvas.find_withtag("bg_mesh"):
-            pw, ph, prx, pry, ptint = prev_key
-            if pw >= w and ph == h and abs(prx - rx) <= 16 and abs(pry - ry) <= 4 and ptint == tint_rgba:
+            pw, ph, prx, pry, pww, pwh, ptint, popq = prev_key
+            if pw >= w and ph == h and abs(prx - rx) <= 16 and abs(pry - ry) <= 4 and pww == win_w and pwh == win_h and ptint == tint_rgba and popq == opaque:
                 canvas.tag_lower("bg_mesh")
                 return True
         req_w = max(w, 210) if sliding else w
-        key = (req_w, h, rx, ry, tint_rgba)
+        key = (req_w, h, rx, ry, win_w, win_h, tint_rgba, opaque)
         if key != prev_key or getattr(canvas, "_bg_mesh_photo", None) is None:
             canvas._bg_mesh_photo = AmbientMeshEngine.get_shared().create_glass_backdrop(  # type: ignore[attr-defined]
                 w=req_w,
@@ -244,6 +252,8 @@ def _apply_canvas_glass_backdrop(canvas: tk.Canvas, tint_rgba: tuple[int, int, i
                 root_x=rx,
                 root_y=ry,
                 tint_rgba=tint_rgba,
+                win_w=win_w,
+                win_h=win_h,
             )
             canvas._bg_mesh_key = key  # type: ignore[attr-defined]
             old_bg = canvas.find_withtag("bg_mesh")
@@ -342,10 +352,10 @@ class GlassButtonCanvas(tk.Canvas):
         radius: int = 8,
         font: Any = (FONT_FAMILY, 8),
         tooltip: Optional[str] = None,
-        tint_rgba: tuple[int, int, int, int] = (8, 12, 20, 165),
-        fill_normal: str = "#16253d",
-        fill_hover: str = "#1f3558",
-        border_normal: str = "#2a4268",
+        tint_rgba: tuple[int, int, int, int] = GLASS_FILL_RGBA,
+        fill_normal: str = "#151b26",
+        fill_hover: str = "#1d2534",
+        border_normal: str = THEME["border"],
         border_hover: str = THEME["accent_glow"],
     ):
         bg_col = parent.cget("bg") if hasattr(parent, "cget") else THEME["tree_bg"]
@@ -393,10 +403,10 @@ class GlassButtonCanvas(tk.Canvas):
 
         fill = self.fill_hover if (self._hovered or self._pressed) else self.fill_normal
         border = self.border_hover if (self._hovered or self._pressed) else self.border_normal
-        glint_col = "#64748b" if not self._hovered else "#93c5fd"
-        text_col = "#ffffff"
+        glint_col = THEME["border_light"] if not self._hovered else "#8be0fa"
+        text_col = THEME["text_primary"]
         if a is not None:
-            base = "#0a1222"
+            base = THEME["surface_alt"]
             fill = interpolate_color(base, fill, a)
             border = interpolate_color(base, border, a)
             glint_col = interpolate_color(base, glint_col, a)
@@ -499,7 +509,7 @@ class TactileCard(tk.Canvas):
         self.lbl_title = _CanvasTextAdapter(self, self.item_title)
         self.lbl_val = _CanvasTextAdapter(self, self.item_val)
 
-        self._panel_cache_key: Optional[tuple[int, int, int, int, bool]] = None
+        self._panel_cache_key: Optional[tuple[Any, ...]] = None
         self._sliding = False
         self._redraw_debounce_id: Optional[str] = None
         self.bind("<Configure>", self._schedule_redraw)
@@ -531,13 +541,8 @@ class TactileCard(tk.Canvas):
         h = self.winfo_height()
         if w < 30 or h < 30:
             return
-        try:
-            top = self.winfo_toplevel()
-            root_x = max(0, self.winfo_rootx() - top.winfo_rootx())
-            root_y = max(0, self.winfo_rooty() - top.winfo_rooty())
-        except Exception:
-            root_x, root_y = 0, 0
-        key = (w, h, root_x, root_y, fast)
+        root_x, root_y, win_w, win_h = get_widget_root_coords(self)
+        key = (w, h, root_x, root_y, win_w, win_h, fast, is_opaque_mode())
         if not force and key == self._panel_cache_key and getattr(self, "_panel_photo", None) is not None and self.find_withtag("card_bg"):
             return
         self._panel_cache_key = key
@@ -550,11 +555,13 @@ class TactileCard(tk.Canvas):
                 r=r,
                 root_x=root_x,
                 root_y=root_y,
-                tint_rgba=(10, 16, 28, 105),
-                border_rgba=(70, 110, 170, 190),
+                tint_rgba=GLASS_FILL_RGBA,
+                border_rgba=GLASS_BORDER_RGBA,
                 specular=True,
-                caustic=True,
+                caustic=False,
                 fast=fast,
+                win_w=win_w,
+                win_h=win_h,
             )
             self.create_image(0, 0, image=self._panel_photo, anchor=tk.NW, tags="card_bg")
         except Exception:
@@ -739,13 +746,8 @@ class TactileStatBar(tk.Canvas):
         h = self.winfo_height()
         if w < 120 or h < 30:
             return
-        try:
-            top = self.winfo_toplevel()
-            rx = max(0, self.winfo_rootx() - top.winfo_rootx())
-            ry = max(0, self.winfo_rooty() - top.winfo_rooty())
-        except Exception:
-            rx, ry = 0, 0
-        key = (w, h, rx, ry, fast)
+        rx, ry, win_w, win_h = get_widget_root_coords(self)
+        key = (w, h, rx, ry, win_w, win_h, fast, is_opaque_mode())
         if not force and key == self._cache_key and self.find_withtag("card_bg"):
             return
         self._cache_key = key
@@ -767,11 +769,13 @@ class TactileStatBar(tk.Canvas):
                     r=self.r,
                     root_x=rx + sx,
                     root_y=ry,
-                    tint_rgba=(10, 16, 28, 105),
-                    border_rgba=(70, 110, 170, 190),
+                    tint_rgba=GLASS_FILL_RGBA,
+                    border_rgba=GLASS_BORDER_RGBA,
                     specular=True,
-                    caustic=True,
+                    caustic=False,
                     fast=fast,
+                    win_w=win_w,
+                    win_h=win_h,
                 )
                 self._slot_photos[idx] = photo
                 self.create_image(sx, 0, image=photo, anchor=tk.NW, tags="card_bg")
@@ -846,9 +850,9 @@ class TactileStorageCard(tk.Canvas):
             radius=8,
             font=(FONT_FAMILY, 8, "bold"),
             tooltip=tr("tip_folder"),
-            tint_rgba=(12, 22, 38, 145),
-            fill_normal="#172844",
-            fill_hover="#20385e",
+            tint_rgba=GLASS_FILL_RGBA,
+            fill_normal=THEME["secondary_bg"],
+            fill_hover=THEME["secondary_hover"],
         )
         self.tooltip_open = self.btn_open.tooltip_obj
         self.btn_win_id = self.create_window(10, 48, window=self.btn_open, anchor=tk.NW, width=180, height=26)
@@ -876,7 +880,7 @@ class TactileStorageCard(tk.Canvas):
                 self.itemconfigure("card_bg", state="normal")
                 self.itemconfigure("card_fg", state="normal")
                 self.itemconfigure(self.btn_win_id, state="normal")
-                base = "#0a1222"
+                base = THEME["surface_alt"]
                 self.itemconfigure(self.item_title, fill=interpolate_color(base, self.lbl_title.cget("fg"), new_alpha))
                 self.itemconfigure(self.item_path, fill=interpolate_color(base, self.lbl_path.cget("fg"), new_alpha))
                 self.btn_open.set_fade(new_alpha)
@@ -895,14 +899,13 @@ class TactileStorageCard(tk.Canvas):
             self._bg_mesh_key = None  # type: ignore[attr-defined]
             self._card_cache_key = None
 
-        _apply_canvas_glass_backdrop(self, tint_rgba=(8, 12, 20, 165))
+        _apply_canvas_glass_backdrop(self, tint_rgba=GLASS_FILL_RGBA)
         drew_panel = False
         try:
             top = self.winfo_toplevel()
-            rx = max(0, self.winfo_rootx() - top.winfo_rootx())
-            ry = max(0, self.winfo_rooty() - top.winfo_rooty())
+            rx, ry, win_w, win_h = get_widget_root_coords(self)
             fast_mode = bool(getattr(top, "_sidebar_animating", False))
-            key = (w, h, rx, ry, fast_mode)
+            key = (w, h, rx, ry, win_w, win_h, fast_mode, is_opaque_mode())
             if force or key != self._card_cache_key or self._card_photo is None or not self.find_withtag("card_bg"):
                 old_bg = self.find_withtag("card_bg")
                 self._card_photo = AmbientMeshEngine.get_shared().create_glass_panel(
@@ -911,11 +914,13 @@ class TactileStorageCard(tk.Canvas):
                     r=self.r,
                     root_x=rx,
                     root_y=ry,
-                    tint_rgba=(12, 22, 38, 145),
-                    border_rgba=(60, 95, 150, 175),
+                    tint_rgba=GLASS_FILL_RGBA,
+                    border_rgba=GLASS_BORDER_RGBA,
                     specular=True,
-                    caustic=True,
+                    caustic=False,
                     fast=fast_mode,
+                    win_w=win_w,
+                    win_h=win_h,
                 )
                 self._card_cache_key = key
                 self.create_image(0, 0, image=self._card_photo, anchor=tk.NW, tags="card_bg")
@@ -1030,10 +1035,8 @@ class SidebarGlassContainer(tk.Canvas):
 
         r = min(self.r, max(8, w // 2 - 2))
         try:
-            top = self.winfo_toplevel()
-            rx = max(0, self.winfo_rootx() - top.winfo_rootx())
-            ry = max(0, self.winfo_rooty() - top.winfo_rooty())
-            key = (w, h, r, rx, ry, fast)
+            rx, ry, win_w, win_h = get_widget_root_coords(self)
+            key = (w, h, r, rx, ry, win_w, win_h, fast, is_opaque_mode())
             if not force and key == self._panel_cache_key and self._panel_photo is not None and self.find_withtag("card_bg"):
                 return
             if force or key != self._panel_cache_key or self._panel_photo is None:
@@ -1046,8 +1049,10 @@ class SidebarGlassContainer(tk.Canvas):
                         r=r,
                         root_x=rx,
                         root_y=ry,
-                        tint_rgba=(8, 12, 20, 165),
-                        border_rgba=(60, 95, 150, 180),
+                        tint_rgba=GLASS_FILL_RGBA,
+                        border_rgba=GLASS_BORDER_RGBA,
+                        win_w=win_w,
+                        win_h=win_h,
                     )
                 else:
                     self._panel_photo = engine.create_glass_panel(
@@ -1056,11 +1061,13 @@ class SidebarGlassContainer(tk.Canvas):
                         r=r,
                         root_x=rx,
                         root_y=ry,
-                        tint_rgba=(8, 12, 20, 165),
-                        border_rgba=(60, 95, 150, 180),
+                        tint_rgba=GLASS_FILL_RGBA,
+                        border_rgba=GLASS_BORDER_RGBA,
                         specular=True,
-                        caustic=True,
+                        caustic=False,
                         fast=False,
+                        win_w=win_w,
+                        win_h=win_h,
                     )
                 self._panel_cache_key = key
             old_bg = self.find_withtag("card_bg")
@@ -1122,7 +1129,7 @@ class SidebarSectionCanvas(tk.Canvas):
         a = self._fade_alpha
         label_visible = getattr(self.label_adapter, "_visible", True)
         try:
-            base = "#0d1b32"
+            base = THEME["surface_alt"]
             if a is None:
                 self.itemconfigure(
                     self.item_text,
@@ -1149,7 +1156,7 @@ class SidebarSectionCanvas(tk.Canvas):
     def _redraw(self, force: bool = False):
         if force:
             self._bg_mesh_key = None  # type: ignore[attr-defined]
-        _apply_canvas_glass_backdrop(self, tint_rgba=(8, 12, 20, 165))
+        _apply_canvas_glass_backdrop(self, tint_rgba=GLASS_FILL_RGBA)
         self.delete("sec_div")
         w = self.winfo_width()
         if self.show_divider and w > 24:
@@ -1177,7 +1184,7 @@ class TactileTableContainer(tk.Canvas):
         self.inner_frame = tk.Frame(self, bg=THEME["tree_bg"])
         self.win_id = self.create_window(pad, pad, window=self.inner_frame, anchor=tk.NW)
 
-        self._panel_cache_key: Optional[tuple[int, int, int, int, bool]] = None
+        self._panel_cache_key: Optional[tuple[Any, ...]] = None
         self._sliding = False
         self._redraw_debounce_id: Optional[str] = None
         self.bind("<Configure>", self._on_configure)
@@ -1224,13 +1231,8 @@ class TactileTableContainer(tk.Canvas):
         self.itemconfigure(self.win_id, width=max(10, w - (pad * 2)), height=max(10, h - (pad * 2)))
 
         r = self.r
-        try:
-            top = self.winfo_toplevel()
-            root_x = max(0, self.winfo_rootx() - top.winfo_rootx())
-            root_y = max(0, self.winfo_rooty() - top.winfo_rooty())
-        except Exception:
-            root_x, root_y = 0, 0
-        key = (w, h, root_x, root_y, fast)
+        root_x, root_y, win_w, win_h = get_widget_root_coords(self)
+        key = (w, h, root_x, root_y, win_w, win_h, fast, is_opaque_mode())
         if not force and key == self._panel_cache_key and getattr(self, "_panel_photo", None) is not None and self.find_withtag("card_bg"):
             return
         self._panel_cache_key = key
@@ -1243,11 +1245,13 @@ class TactileTableContainer(tk.Canvas):
                 r=r,
                 root_x=root_x,
                 root_y=root_y,
-                tint_rgba=(8, 12, 20, 165),
-                border_rgba=(60, 95, 150, 180),
+                tint_rgba=TABLE_SURFACE_RGBA,
+                border_rgba=GLASS_BORDER_RGBA,
                 specular=True,
-                caustic=True,
+                caustic=False,
                 fast=fast,
+                win_w=win_w,
+                win_h=win_h,
             )
             self.create_image(0, 0, image=self._panel_photo, anchor=tk.NW, tags="card_bg")
         except Exception:
@@ -1293,7 +1297,7 @@ class SidebarNavScroller(tk.Frame):
             width=6,
             bg=bg,
             glass_backdrop=True,
-            tint_rgba=(8, 12, 20, 165),
+            tint_rgba=GLASS_FILL_RGBA,
         )
         self._scrollbar_packed = False
         self.canvas.configure(yscrollcommand=self._on_scroll)
@@ -1312,24 +1316,26 @@ class SidebarNavScroller(tk.Frame):
             if w < 10 or h < 10:
                 return
             top = self.canvas.winfo_toplevel()
-            rx = max(0, self.canvas.winfo_rootx() - top.winfo_rootx())
-            ry = max(0, self.canvas.winfo_rooty() - top.winfo_rooty())
+            rx, ry, win_w, win_h = get_widget_root_coords(self.canvas)
             cy0 = int(self.canvas.canvasy(0))
             sliding = bool(getattr(top, "_sidebar_animating", False))
+            opaque = is_opaque_mode()
             if sliding and self._bg_cache_key is not None and self.canvas.find_withtag("glass_bg"):
-                pw, ph, prx, pry, pcy = self._bg_cache_key
-                if pw >= w and ph == h and abs(prx - rx) <= 16 and abs(pry - ry) <= 4 and pcy == cy0:
+                pw, ph, prx, pry, pww, pwh, pcy, popq = self._bg_cache_key
+                if pw >= w and ph == h and abs(prx - rx) <= 16 and abs(pry - ry) <= 4 and pww == win_w and pwh == win_h and pcy == cy0 and popq == opaque:
                     self.canvas.tag_lower("glass_bg")
                     return
             req_w = max(w, 210) if sliding else w
-            key = (req_w, h, rx, ry, cy0)
+            key = (req_w, h, rx, ry, win_w, win_h, cy0, opaque)
             if force or key != self._bg_cache_key or self._bg_photo is None:
                 self._bg_photo = AmbientMeshEngine.get_shared().create_glass_backdrop(
                     w=req_w,
                     h=h,
                     root_x=rx,
                     root_y=ry,
-                    tint_rgba=(8, 12, 20, 165),
+                    tint_rgba=GLASS_FILL_RGBA,
+                    win_w=win_w,
+                    win_h=win_h,
                 )
                 self._bg_cache_key = key
                 old_bg = self.canvas.find_withtag("glass_bg")
@@ -1510,21 +1516,21 @@ class SidebarNavItem(tk.Canvas):
         mid_y = h // 2
         compact_layout = self.is_compact or w < 100
         a = self._fade_alpha
-        fade_base = "#0a1222"
+        fade_base = THEME["surface_alt"]
 
         sliding = False
         try:
             sliding = bool(getattr(self.winfo_toplevel(), "_sidebar_animating", False))
         except Exception:
             pass
-        nav_state = (w, compact_layout, self.is_active, self.is_hovered, self.count, a, self.raw_text)
+        nav_state = (w, compact_layout, self.is_active, self.is_hovered, self.count, a, self.raw_text, is_opaque_mode())
         if not force and sliding and nav_state == getattr(self, "_last_nav_state", None):
             if (compact_layout or (a is not None and a <= 0.03)) and self.find_withtag("nav_fg") and self.find_withtag("bg_mesh"):
                 return
         self._last_nav_state = nav_state
 
         self.delete("nav_fg")
-        _apply_canvas_glass_backdrop(self, tint_rgba=(8, 12, 20, 165))
+        _apply_canvas_glass_backdrop(self, tint_rgba=GLASS_FILL_RGBA)
 
         # 1. Translucent rounded glass pill for active or hovered state
         if compact_layout:
@@ -1533,18 +1539,16 @@ class SidebarNavItem(tk.Canvas):
         else:
             px1, py1, px2, py2 = 4, 2, w - 4, h - 2
         if self.is_active and (a is None or a > 0.03):
-            pill_fill = interpolate_color(fade_base, "#132b4f", a) if a is not None else "#132b4f"
-            pill_outline = interpolate_color(fade_base, THEME["accent_glow"], a) if a is not None else THEME["accent_glow"]
-            pill_rim = interpolate_color(fade_base, "#93c5fd", a) if a is not None else "#93c5fd"
+            pill_fill = interpolate_color(fade_base, THEME["nav_active_fill"], a) if a is not None else THEME["nav_active_fill"]
+            pill_outline = interpolate_color(fade_base, THEME["nav_active_border"], a) if a is not None else THEME["nav_active_border"]
+            pill_bar = interpolate_color(fade_base, THEME["accent_glow"], a) if a is not None else THEME["accent_glow"]
             draw_round_rectangle(self, px1, py1, px2, py2, r=10, fill=pill_fill, outline=pill_outline, width=1, tags="nav_fg")
-            if px2 - px1 > 24 and (a is None or a > 0.15):
-                self.create_line(px1 + 10, py1 + 1, px2 - 10, py1 + 1, fill=pill_rim, width=1, tags="nav_fg")
             if not compact_layout:
-                # Subtle glowing cyan capsule indicator inside the left edge of the pill
-                draw_round_rectangle(self, px1 + 5, 7, px1 + 8, h - 7, r=1, fill=pill_outline, outline="", tags="nav_fg")
+                # Subtle cyan left indicator pip matching active nav design
+                draw_round_rectangle(self, px1 + 5, 7, px1 + 8, h - 7, r=1, fill=pill_bar, outline="", tags="nav_fg")
         elif self.is_hovered and (a is None or a > 0.05):
-            hov_fill = interpolate_color(fade_base, "#10203a", a) if a is not None else "#10203a"
-            hov_outline = interpolate_color(fade_base, "#284268", a) if a is not None else "#284268"
+            hov_fill = interpolate_color(fade_base, "#171e2b", a) if a is not None else "#171e2b"
+            hov_outline = interpolate_color(fade_base, THEME["border"], a) if a is not None else THEME["border"]
             draw_round_rectangle(self, px1, py1, px2, py2, r=10, fill=hov_fill, outline=hov_outline, width=1, tags="nav_fg")
 
         # 2. Category / library icon (stays anchored smoothly across collapse/expand glide)
@@ -1554,12 +1558,12 @@ class SidebarNavItem(tk.Canvas):
             icon_fg = interpolate_color(THEME["text_secondary"], THEME["accent_glow"], a)
         self.create_text(icon_x, mid_y, text=self.icon_glyph, fill=icon_fg, font=(FONT_DISPLAY, 10), anchor=tk.CENTER, tags="nav_fg")
 
-        # 3. Compact mode red notification dot (only when count > 0)
+        # 3. Compact mode notification dot (only when count > 0)
         if compact_layout:
             if self.count > 0 and (a is None or a > 0.04):
                 pip_fill = interpolate_color(fade_base, THEME["danger"], a) if a is not None else THEME["danger"]
                 dx = icon_x + 7
-                self.create_oval(dx, 5, dx + 7, 12, fill=pip_fill, outline="#080c14", width=1, tags="nav_fg")
+                self.create_oval(dx, 5, dx + 7, 12, fill=pip_fill, outline=THEME["tree_bg"], width=1, tags="nav_fg")
             return
 
         # 4. Expanded label text + always-visible rounded count badge capsule
@@ -1570,11 +1574,11 @@ class SidebarNavItem(tk.Canvas):
         bx2 = w - 12
         bx1 = bx2 - badge_w
         by1, by2 = 8, h - 8
-        badge_bg = self._fade_badge_bg_override or "#09111f"
-        badge_outline = THEME["accent_glow"] if self.is_active else "#203452"
+        badge_bg = self._fade_badge_bg_override or THEME["input_bg"]
+        badge_outline = THEME["nav_active_border"] if self.is_active else THEME["border"]
         badge_fg = self._fade_badge_fg_override or (THEME["accent_glow"] if self.is_active else THEME["text_tertiary"])
         if a is not None:
-            badge_bg = self._fade_badge_bg_override or interpolate_color(fade_base, "#09111f", a)
+            badge_bg = self._fade_badge_bg_override or interpolate_color(fade_base, THEME["input_bg"], a)
             badge_outline = interpolate_color(fade_base, badge_outline, a)
             badge_fg = self._fade_badge_fg_override or interpolate_color(fade_base, badge_fg, a)
 
@@ -1585,7 +1589,7 @@ class SidebarNavItem(tk.Canvas):
         avail_w = max(20, bx1 - text_x - 6)
         txt_font = (FONT_DISPLAY if self.is_active else FONT_FAMILY, 9, "bold" if self.is_active else "normal")
         disp_text = self._fit_label(self.raw_text, avail_w, txt_font)
-        text_fg = self._fade_fg_override or ("#ffffff" if self.is_active else THEME["text_secondary"])
+        text_fg = self._fade_fg_override or (THEME["text_primary"] if self.is_active else THEME["text_secondary"])
         if a is not None and not self._fade_fg_override:
             text_fg = interpolate_color(fade_base, text_fg, a)
         self.create_text(text_x, mid_y, text=disp_text, fill=text_fg, font=txt_font, anchor=tk.W, tags="nav_fg")
@@ -1639,12 +1643,12 @@ class SidebarNavItem(tk.Canvas):
         else:
             a = max(0.0, min(1.0, float(alpha)))
             self._fade_alpha = a
-            bg_col = "#132b4f" if self.is_active else "#0a1222"
-            target_fg = "#ffffff" if self.is_active else THEME["text_secondary"]
+            bg_col = THEME["nav_active_fill"] if self.is_active else THEME["surface_alt"]
+            target_fg = THEME["text_primary"] if self.is_active else THEME["text_secondary"]
             target_badge_fg = THEME["accent_glow"] if self.is_active else THEME["text_tertiary"]
             self._fade_fg_override = interpolate_color(bg_col, target_fg, a)
             self._fade_badge_fg_override = interpolate_color(bg_col, target_badge_fg, a)
-            self._fade_badge_bg_override = interpolate_color(bg_col, "#09111f", a)
+            self._fade_badge_bg_override = interpolate_color(bg_col, THEME["input_bg"], a)
         if redraw:
             self._redraw()
 
@@ -1978,10 +1982,10 @@ class _SidebarTransitionOverlay:
 
         eng = AmbientMeshEngine.get_shared()
         self._photos = {
-            "mesh_kpi": eng.create_glass_backdrop(cw, stat_h, pan_rx, pan_ry, (10, 16, 28, 105), ),
-            "mesh_body": eng.create_glass_backdrop(cw, max(2, ch - stat_h - stat_gap), pan_rx, pan_ry + stat_h + stat_gap, (8, 12, 20, 165)),
-            "kpi_c": eng.get_corner_cutout_overlays(RADIUS_LG, THEME["bg_dark"], (70, 110, 170, 190), True, True, self.canvas),
-            "tbl_c": eng.get_corner_cutout_overlays(RADIUS_LG, THEME["bg_dark"], (60, 95, 150, 180), True, True, self.canvas),
+            "mesh_kpi": eng.create_glass_backdrop(cw, stat_h, pan_rx, pan_ry, GLASS_FILL_RGBA),
+            "mesh_body": eng.create_glass_backdrop(cw, max(2, ch - stat_h - stat_gap), pan_rx, pan_ry + stat_h + stat_gap, TABLE_SURFACE_RGBA),
+            "kpi_c": eng.get_corner_cutout_overlays(RADIUS_LG, THEME["bg_dark"], GLASS_BORDER_RGBA, True, False, self.canvas),
+            "tbl_c": eng.get_corner_cutout_overlays(RADIUS_LG, THEME["bg_dark"], GLASS_BORDER_RGBA, True, False, self.canvas),
             "sb_tops": {},
             "empty_cards": {},
         }
@@ -2272,18 +2276,18 @@ class _SidebarTransitionOverlay:
         inner_x = sb_x + pad_x
         inner_w = max(10, sb_w - (pad_x * 2))
         a = None if fade_a >= 0.99 else max(0.0, min(1.0, float(fade_a)))
-        fade_base = "#0a1222"
+        fade_base = THEME["surface_alt"]
 
         # 1. Header: Hamburger button + faded NAVIGATION label
         hx = inner_x + (8 if compact_inner else 6)
         hy = pad_y + 4
         if hx + 30 > -32:
-            self._draw_pill_outline(hx, hy, hx + 30, hy + 30, 9, "#16253d", "#2a4268", tags="ov_sb")
-            c.create_line(hx + 11, hy + 1, hx + 19, hy + 1, fill="#64748b", width=1, tags="ov_sb")
-            c.create_text(hx + 15, hy + 15, text="☰", fill="#ffffff", font=(FONT_DISPLAY, 10), anchor=tk.CENTER, tags="ov_sb")
+            self._draw_pill_outline(hx, hy, hx + 30, hy + 30, 9, THEME["secondary_bg"], THEME["border"], tags="ov_sb")
+            c.create_line(hx + 11, hy + 1, hx + 19, hy + 1, fill=THEME["border_light"], width=1, tags="ov_sb")
+            c.create_text(hx + 15, hy + 15, text="☰", fill=THEME["text_primary"], font=(FONT_DISPLAY, 10), anchor=tk.CENTER, tags="ov_sb")
 
         if (not compact_inner) and (a is None or a > 0.04) and inner_x + 44 < sb_right:
-            tfg = snap["nav_title_fg"] if a is None else interpolate_color("#0d1b32", snap["nav_title_fg"], a)
+            tfg = snap["nav_title_fg"] if a is None else interpolate_color(fade_base, snap["nav_title_fg"], a)
             c.create_text(inner_x + 44, pad_y + 19, text=snap["nav_title"], fill=tfg, font=(FONT_DISPLAY, 8, "bold"), anchor=tk.W, tags="ov_sb")
 
         # 2. Nav items + Section headers clipped vertically inside scroller band
@@ -2297,7 +2301,7 @@ class _SidebarTransitionOverlay:
             mid_y = ey + (eh // 2)
             if entry["kind"] == "sec":
                 if not compact_inner and (a is None or a > 0.04):
-                    sec_base = "#0d1b32"
+                    sec_base = fade_base
                     if entry["show_divider"]:
                         div_col = THEME["glass_border"] if a is None else interpolate_color(sec_base, THEME["glass_border"], a)
                         if inner_x + 10 < inner_x + inner_w - 10:
@@ -2321,17 +2325,15 @@ class _SidebarTransitionOverlay:
 
             if px2 > -40 and px2 - px1 >= 10:
                 if is_active and (a is None or a > 0.03):
-                    pfill = "#132b4f" if a is None else interpolate_color(fade_base, "#132b4f", a)
-                    pout = THEME["accent_glow"] if a is None else interpolate_color(fade_base, THEME["accent_glow"], a)
-                    prim = "#93c5fd" if a is None else interpolate_color(fade_base, "#93c5fd", a)
+                    pfill = THEME["nav_active_fill"] if a is None else interpolate_color(fade_base, THEME["nav_active_fill"], a)
+                    pout = THEME["nav_active_border"] if a is None else interpolate_color(fade_base, THEME["nav_active_border"], a)
+                    pbar = THEME["accent_glow"] if a is None else interpolate_color(fade_base, THEME["accent_glow"], a)
                     self._draw_pill_outline(px1, ey + 2, px2, ey + eh - 2, 10, pfill, pout, tags="ov_sb")
-                    if px2 - px1 > 24 and (a is None or a > 0.15):
-                        c.create_line(px1 + 10, ey + 3, px2 - 10, ey + 3, fill=prim, width=1, tags="ov_sb")
                     if not compact_inner and px2 - px1 > 16:
-                        c.create_rectangle(px1 + 5, ey + 7, px1 + 8, ey + eh - 7, fill=pout, outline="", tags="ov_sb")
+                        c.create_rectangle(px1 + 5, ey + 7, px1 + 8, ey + eh - 7, fill=pbar, outline="", tags="ov_sb")
                 elif is_hovered and (a is None or a > 0.05):
-                    hfill = "#10203a" if a is None else interpolate_color(fade_base, "#10203a", a)
-                    hout = "#284268" if a is None else interpolate_color(fade_base, "#284268", a)
+                    hfill = "#171e2b" if a is None else interpolate_color(fade_base, "#171e2b", a)
+                    hout = THEME["border"] if a is None else interpolate_color(fade_base, THEME["border"], a)
                     self._draw_pill_outline(px1, ey + 2, px2, ey + eh - 2, 10, hfill, hout, tags="ov_sb")
 
             icon_x = inner_x + (((inner_w // 2) if inner_w <= 54 else 23) if compact_inner else 24)
@@ -2345,15 +2347,15 @@ class _SidebarTransitionOverlay:
                 if count > 0 and (a is None or a > 0.04):
                     pip_fill = THEME["danger"] if a is None else interpolate_color(fade_base, THEME["danger"], a)
                     dx = icon_x + 7
-                    c.create_oval(dx, ey + 5, dx + 7, ey + 12, fill=pip_fill, outline="#080c14", width=1, tags="ov_sb")
+                    c.create_oval(dx, ey + 5, dx + 7, ey + 12, fill=pip_fill, outline=THEME["tree_bg"], width=1, tags="ov_sb")
             elif (a is None or a > 0.03) and inner_w >= 80:
                 badge_str = str(count)
                 badge_w = max(24, len(badge_str) * 7 + 12)
                 bx2 = inner_x + inner_w - 12
                 bx1 = bx2 - badge_w
-                bg_base = "#132b4f" if is_active else "#0a1222"
-                bbg = "#09111f" if a is None else interpolate_color(bg_base, "#09111f", a)
-                bout = (THEME["accent_glow"] if is_active else "#203452")
+                bg_base = THEME["nav_active_fill"] if is_active else fade_base
+                bbg = THEME["input_bg"] if a is None else interpolate_color(bg_base, THEME["input_bg"], a)
+                bout = (THEME["nav_active_border"] if is_active else THEME["border"])
                 if a is not None:
                     bout = interpolate_color(fade_base, bout, a)
                 bfg = THEME["accent_glow"] if is_active else THEME["text_tertiary"]
@@ -2367,7 +2369,7 @@ class _SidebarTransitionOverlay:
                 if avail_w > 12:
                     t_spec = (FONT_DISPLAY if is_active else FONT_FAMILY, 9, "bold" if is_active else "normal")
                     disp = self._fit_text(entry["text"], avail_w, t_spec)
-                    tfg = "#ffffff" if is_active else THEME["text_secondary"]
+                    tfg = THEME["text_primary"] if is_active else THEME["text_secondary"]
                     if a is not None:
                         tfg = interpolate_color(bg_base, tfg, a)
                     c.create_text(text_x, mid_y, text=disp, fill=tfg, font=t_spec, anchor=tk.W, tags="ov_sb")
@@ -2377,20 +2379,20 @@ class _SidebarTransitionOverlay:
         if compact_inner:
             if a is None or a > 0.03:
                 cx1, cy1 = inner_x + 6, sby + 49
-                fill = "#16253d" if a is None else interpolate_color(fade_base, "#16253d", a)
-                brd = "#2a4268" if a is None else interpolate_color(fade_base, "#2a4268", a)
-                tfg = "#ffffff" if a is None else interpolate_color(fade_base, "#ffffff", a)
+                fill = THEME["secondary_bg"] if a is None else interpolate_color(fade_base, THEME["secondary_bg"], a)
+                brd = THEME["border"] if a is None else interpolate_color(fade_base, THEME["border"], a)
+                tfg = THEME["text_primary"] if a is None else interpolate_color(fade_base, THEME["text_primary"], a)
                 self._draw_pill_outline(cx1, cy1, cx1 + 34, cy1 + 34, 9, fill, brd, tags="ov_sb")
                 if a is None or a > 0.15:
-                    gl = "#64748b" if a is None else interpolate_color(fade_base, "#64748b", a)
+                    gl = THEME["border_light"] if a is None else interpolate_color(fade_base, THEME["border_light"], a)
                     c.create_line(cx1 + 11, cy1 + 1, cx1 + 23, cy1 + 1, fill=gl, width=1, tags="ov_sb")
                 c.create_text(cx1 + 17, cy1 + 17, text="📁", fill=tfg, font=(FONT_DISPLAY, 11), anchor=tk.CENTER, tags="ov_sb")
         else:
             if (a is None or a > 0.03) and inner_w >= 70:
                 cx1, cy1, cx2, cy2 = inner_x, sby + 3, inner_x + inner_w, sby + 87
                 if cx2 > -20:
-                    cfill = "#0c1626" if a is None else interpolate_color(fade_base, "#0c1626", a)
-                    cbrd = "#3c5f96" if a is None else interpolate_color(fade_base, "#3c5f96", a)
+                    cfill = THEME["surface_alt"] if a is None else interpolate_color(fade_base, THEME["surface_alt"], a)
+                    cbrd = THEME["border"] if a is None else interpolate_color(fade_base, THEME["border"], a)
                     self._draw_pill_outline(cx1, cy1, cx2, cy2, RADIUS_SM, cfill, cbrd, tags="ov_sb")
                     st_col = THEME["text_tertiary"] if a is None else interpolate_color(fade_base, THEME["text_tertiary"], a)
                     sp_col = THEME["text_secondary"] if a is None else interpolate_color(fade_base, THEME["text_secondary"], a)
@@ -2399,9 +2401,9 @@ class _SidebarTransitionOverlay:
                     c.create_text(cx1 + 12, cy1 + 33, text=path_txt, fill=sp_col, font=(FONT_FAMILY, 8), anchor=tk.W, tags="ov_sb")
                     bx1, by1, bx2, by2 = cx1 + 10, cy1 + 48, cx2 - 10, cy1 + 74
                     if bx2 - bx1 > 20:
-                        bfill = "#172844" if a is None else interpolate_color(fade_base, "#172844", a)
-                        bbrd = "#2a4268" if a is None else interpolate_color(fade_base, "#2a4268", a)
-                        btfg = "#ffffff" if a is None else interpolate_color(fade_base, "#ffffff", a)
+                        bfill = THEME["secondary_bg"] if a is None else interpolate_color(fade_base, THEME["secondary_bg"], a)
+                        bbrd = THEME["border"] if a is None else interpolate_color(fade_base, THEME["border"], a)
+                        btfg = THEME["text_primary"] if a is None else interpolate_color(fade_base, THEME["text_primary"], a)
                         self._draw_pill_outline(bx1, by1, bx2, by2, 8, bfill, bbrd, tags="ov_sb")
                         bdisp = self._fit_text(snap["storage_btn"], max(16, (bx2 - bx1) - 12), (FONT_FAMILY, 8, "bold"))
                         c.create_text((bx1 + bx2) // 2, (by1 + by2) // 2, text=bdisp, fill=btfg, font=(FONT_FAMILY, 8, "bold"), anchor=tk.CENTER, tags="ov_sb")
@@ -2449,14 +2451,14 @@ class _SidebarTransitionOverlay:
 
         if snap["is_empty"]:
             h["empty"] = {
-                "card": draw_round_rectangle(c, 0, 0, 420, 176, r=RADIUS_LG, fill="", outline="#466eaa", width=1, tags="ov_rp"),
-                "rim_t": c.create_line(0, 0, 10, 0, fill="#dce9ff", width=1, tags="ov_rp"),
-                "rim_b": c.create_line(0, 0, 10, 0, fill=THEME["glass_refraction"], width=1, tags="ov_rp"),
+                "card": draw_round_rectangle(c, 0, 0, 420, 176, r=RADIUS_LG, fill="", outline=THEME["border"], width=1, tags="ov_rp"),
+                "rim_t": c.create_line(0, 0, 10, 0, fill=THEME["border_light"], width=1, tags="ov_rp"),
+                "rim_b": c.create_line(0, 0, 10, 0, fill=THEME["border"], width=1, tags="ov_rp"),
                 "glyph": c.create_text(0, 0, text="📥", font=(FONT_DISPLAY, 24), fill=THEME["accent_glow"], anchor=tk.CENTER, tags="ov_rp"),
                 "title": c.create_text(0, 0, text=snap["empty_title"], font=(FONT_DISPLAY, 11, "bold"), fill=THEME["text_primary"], anchor=tk.CENTER, tags="ov_rp"),
                 "desc": c.create_text(0, 0, text=snap["empty_desc"], font=(FONT_DISPLAY, 8), fill=THEME["text_tertiary"], anchor=tk.CENTER, width=360, justify=tk.CENTER, tags="ov_rp"),
                 "btn": draw_round_rectangle(c, 0, 0, 180, 30, r=15, fill=THEME["accent_primary"], outline=THEME["accent_glow"], width=1, tags="ov_rp"),
-                "btn_txt": c.create_text(0, 0, text=snap["empty_btn"], font=(FONT_DISPLAY, 8, "bold"), fill="#ffffff", anchor=tk.CENTER, tags="ov_rp"),
+                "btn_txt": c.create_text(0, 0, text=snap["empty_btn"], font=(FONT_DISPLAY, 8, "bold"), fill=THEME["accent_fg"], anchor=tk.CENTER, tags="ov_rp"),
                 "last_w": 420,
             }
         else:
@@ -2465,13 +2467,13 @@ class _SidebarTransitionOverlay:
             for row in snap["rows"]:
                 row_idx, rel_y, is_sel, is_hov, icon, fn_clean, size_str, clean_st, st_col, pct_f, pct_txt, speed_str, url_str = row
                 if is_sel:
-                    bg_id = c.create_rectangle(0, 0, 10, 10, fill="#15355a", outline=THEME["accent_primary"], tags="ov_rp")
+                    bg_id = c.create_rectangle(0, 0, 10, 10, fill=THEME["selected_fill"], outline=THEME["selected_border"], tags="ov_rp")
                     pip_id = c.create_rectangle(0, 0, 10, 10, fill=THEME["accent_glow"], outline="", tags="ov_rp")
                 elif is_hov:
-                    bg_id = c.create_rectangle(0, 0, 10, 10, fill="#1a2c48", outline=THEME["glass_border"], tags="ov_rp")
+                    bg_id = c.create_rectangle(0, 0, 10, 10, fill="#171e2b", outline=THEME["border"], tags="ov_rp")
                     pip_id = None
                 else:
-                    rfill = "#111c2f" if (row_idx % 2 == 0) else "#0c1526"
+                    rfill = THEME["surface_alt"] if (row_idx % 2 == 0) else THEME["surface_canvas"]
                     bg_id = c.create_rectangle(0, 0, 10, 10, fill=rfill, outline="", tags="ov_rp")
                     pip_id = None
                 h["rows"].append({
@@ -2484,7 +2486,7 @@ class _SidebarTransitionOverlay:
                     "size": c.create_text(0, 0, text=size_str, font=("Consolas", 9), fill=THEME["text_secondary"], anchor=tk.E, tags="ov_rp"),
                     "dot": c.create_text(0, 0, text="●", font=(FONT_DISPLAY, 7, "bold"), fill=st_col, anchor=tk.W, tags="ov_rp"),
                     "status": c.create_text(0, 0, text=clean_st, font=(FONT_DISPLAY, 8, "bold"), fill=st_col, anchor=tk.W, tags="ov_rp"),
-                    "p_bg": c.create_rectangle(0, 0, 64, 7, fill="#0c1422", outline="#1a273c", width=1, tags="ov_rp"),
+                    "p_bg": c.create_rectangle(0, 0, 64, 7, fill=THEME["progress_bg"], outline=THEME["border"], width=1, tags="ov_rp"),
                     "p_fill": c.create_rectangle(0, 0, 1, 5, fill=st_col, outline="", tags="ov_rp") if pct_f > 0 else None,
                     "p_txt": c.create_text(0, 0, text=pct_txt, font=("Consolas", 8), fill=THEME["text_secondary"], anchor=tk.W, tags="ov_rp"),
                     "speed": c.create_text(0, 0, text=speed_str, font=("Consolas", 9), fill=THEME["text_secondary"], anchor=tk.E, tags="ov_rp"),
@@ -2582,7 +2584,7 @@ class _SidebarTransitionOverlay:
             y1 = cy - (card_h // 2)
             if card_w != em["last_w"]:
                 c.delete(em["card"])
-                em["card"] = draw_round_rectangle(c, x1, y1, x1 + card_w, y1 + card_h, r=RADIUS_LG, fill="", outline="#466eaa", width=1, tags="ov_rp")
+                em["card"] = draw_round_rectangle(c, x1, y1, x1 + card_w, y1 + card_h, r=RADIUS_LG, fill="", outline=THEME["border"], width=1, tags="ov_rp")
                 c.tag_lower(em["card"], em["rim_t"])
                 em["last_w"] = card_w
             else:
@@ -2713,7 +2715,7 @@ class _SidebarTransitionOverlay:
                 sb_top = self._photos["sb_tops"].get(tkey)
                 if sb_top is None:
                     sb_top = AmbientMeshEngine.get_shared().create_glass_backdrop(
-                        vis_w, stat_h + stat_gap, pan_rx + vis_x, pan_ry, (8, 12, 20, 165)
+                        vis_w, stat_h + stat_gap, pan_rx + vis_x, pan_ry, GLASS_FILL_RGBA
                     )
                     self._photos["sb_tops"][tkey] = sb_top
                 c.itemconfigure(self._sb_top_id, image=sb_top, state="normal")
@@ -2770,22 +2772,19 @@ class IDMGUIApp:
         self.root.minsize(640, 430)
         self.root.configure(bg=THEME["bg_dark"])
 
-        # Ensure scaling matches monitor DPI for razor-sharp HD rendering on 1080p, 2K, 4K
+        # Ensure scaling matches monitor DPI and DWM dark titlebar stays active across lifecycle
         if sys.platform == "win32":
             try:
                 import ctypes
                 hwnd = self.root.winfo_id()
-                dpi = ctypes.windll.user32.GetDpiForWindow(hwnd)
-                if dpi > 0:
-                    self.root.tk.call("tk", "scaling", dpi / 72.0)
-                # Apply Windows 11 Immersive Dark Titlebar (DWMWA_USE_IMMERSIVE_DARK_MODE = 20)
-                dwmapi = getattr(ctypes.windll, "dwmapi", None)
-                if dwmapi:
-                    top_hwnd = ctypes.windll.user32.GetAncestor(hwnd, 2)
-                    dark_mode = ctypes.c_int(1)
-                    dwmapi.DwmSetWindowAttribute(top_hwnd, 20, ctypes.byref(dark_mode), ctypes.sizeof(dark_mode))
+                if isinstance(hwnd, int) and hwnd > 0:
+                    dpi = ctypes.windll.user32.GetDpiForWindow(hwnd)
+                    if dpi > 0:
+                        self.root.tk.call("tk", "scaling", dpi / 72.0)
             except Exception:
                 pass
+            bind_dark_titlebar_lifecycle(self.root)
+            apply_dark_titlebar(self.root)
 
         apply_window_icon(self.root)
 
@@ -3141,7 +3140,7 @@ class IDMGUIApp:
             if os.path.exists(png_p):
                 tray_img = Image.open(png_p).resize((32, 32))
             else:
-                tray_img = Image.new("RGBA", (32, 32), color="#2563eb")
+                tray_img = Image.new("RGBA", (32, 32), color=THEME["accent_primary"])
 
             tray_menu = self._build_tray_menu()
 
@@ -3164,7 +3163,9 @@ class IDMGUIApp:
                 self.root.lift()
                 self.root.focus_force()
                 self.root.state("normal")
+                apply_dark_titlebar(self.root)
                 _apply_win32_native_icon(self.root)
+                self.root.after(25, lambda: apply_dark_titlebar(self.root))
                 self.root.after(10, self._tick_ui)
             except Exception:
                 pass
@@ -3277,7 +3278,7 @@ class IDMGUIApp:
         setup_global_ttk_theme()
 
     def _build_menu(self):
-        self.menubar = tk.Menu(self.root, bg=THEME["surface"], fg=THEME["text_primary"], activebackground=THEME["accent_primary"], activeforeground="#ffffff", bd=0)
+        self.menubar = tk.Menu(self.root, bg=THEME["surface"], fg=THEME["text_primary"], activebackground=THEME["accent_primary"], activeforeground=THEME["accent_fg"], bd=0)
 
         # 1. Menu Tugas (Tasks)
         tasks_menu = tk.Menu(self.menubar, tearoff=0)
@@ -3371,7 +3372,7 @@ class IDMGUIApp:
             bg=THEME["surface"],
             fg=THEME["text_primary"],
             activebackground=THEME["accent_primary"],
-            activeforeground="#ffffff",
+            activeforeground=THEME["accent_fg"],
             bd=1,
             relief=tk.FLAT,
         )
@@ -3397,7 +3398,7 @@ class IDMGUIApp:
             bg=THEME["surface"],
             fg=THEME["text_primary"],
             activebackground=THEME["accent_primary"],
-            activeforeground="#ffffff",
+            activeforeground=THEME["accent_fg"],
             bd=1,
             relief=tk.SOLID,
         )
@@ -3725,7 +3726,7 @@ class IDMGUIApp:
         self.sidebar_header.pack(side=tk.TOP, fill=tk.X, pady=0)
         self.sidebar_header.bind(
             "<Configure>",
-            lambda _e: _apply_canvas_glass_backdrop(self.sidebar_header, tint_rgba=(8, 12, 20, 165)),
+            lambda _e: _apply_canvas_glass_backdrop(self.sidebar_header, tint_rgba=GLASS_FILL_RGBA),
             add="+",
         )
 
@@ -3957,6 +3958,22 @@ class IDMGUIApp:
         cur_l = getattr(self, "_active_lang", None) or self.settings.get_language()
         if new_lang != cur_l:
             self.set_language(new_lang)
+        self.refresh_theme_surfaces()
+
+    def refresh_theme_surfaces(self):
+        """Invalidates mesh/glass caches and refreshes panels (e.g. opaque_mode toggle)."""
+        try:
+            AmbientMeshEngine.get_shared().invalidate_caches()
+            self._refresh_sidebar_glass(force=True)
+            self._refresh_right_glass(force=True)
+            if hasattr(self, "tree"):
+                self.tree._header_glass_key = None
+                self.tree._viewport_glass_key = None
+                self.tree._empty_card_key = None
+                self.tree._redraw_header()
+                self.tree._render_viewport()
+        except Exception:
+            pass
 
     def open_options_dialog(self, initial_category: Optional[str] = None):
         dlg = OptionsDialog(self.root, settings_manager=settings, on_save_callback=self._on_options_saved)
@@ -4857,7 +4874,7 @@ class IDMGUIApp:
                 messagebox.showerror(tr("delete_error_title"), tr("delete_error_msg", err=e), parent=self.root)
 
     def _on_sidebar_bottom_configure(self, width: int):
-        _apply_canvas_glass_backdrop(self.sidebar_bottom, tint_rgba=(8, 12, 20, 165))
+        _apply_canvas_glass_backdrop(self.sidebar_bottom, tint_rgba=GLASS_FILL_RGBA)
         if not self.sidebar_compact and width >= 120:
             self.storage_card.place(x=0, y=3, width=width, height=84)
 
@@ -4909,7 +4926,7 @@ class IDMGUIApp:
                         self.sidebar_header.itemconfigure(
                             self.lbl_sidebar_title.item_id,
                             state="normal",
-                            fill=interpolate_color("#0d1b32", target_fg, a),
+                            fill=interpolate_color(THEME["surface_alt"], target_fg, a),
                         )
             if hasattr(self, "frame_sec_pustaka"):
                 self.frame_sec_pustaka.set_fade(a)
@@ -4991,30 +5008,36 @@ class IDMGUIApp:
             except Exception:
                 pass
 
-    def _refresh_right_glass(self):
+    def _refresh_right_glass(self, force: bool = False):
         for attr in ("stat_bar", "table_container"):
             widget = getattr(self, attr, None)
             if widget is not None and hasattr(widget, "_redraw"):
                 try:
-                    widget._redraw(fast=False)
+                    widget._redraw(force=force, fast=False)
                 except Exception:
                     pass
 
-    def _refresh_sidebar_glass(self):
+    def _refresh_sidebar_glass(self, force: bool = False):
         try:
             if hasattr(self.sidebar_frame, "set_animating"):
                 self.sidebar_frame.set_animating(False)
-                self.sidebar_frame._redraw(force=False, fast=False)
-            _apply_canvas_glass_backdrop(self.sidebar_header, tint_rgba=(8, 12, 20, 165))
-            _apply_canvas_glass_backdrop(self.sidebar_bottom, tint_rgba=(8, 12, 20, 165))
-            self.nav_scroller._redraw_backdrop(force=False)
+                self.sidebar_frame._redraw(force=force, fast=False)
+            if force:
+                for w in (self.sidebar_header, self.sidebar_bottom, self.btn_hamburger, self.btn_compact_folder):
+                    try:
+                        w._bg_mesh_key = None  # type: ignore[attr-defined]
+                    except Exception:
+                        pass
+            _apply_canvas_glass_backdrop(self.sidebar_header, tint_rgba=GLASS_FILL_RGBA)
+            _apply_canvas_glass_backdrop(self.sidebar_bottom, tint_rgba=GLASS_FILL_RGBA)
+            self.nav_scroller._redraw_backdrop(force=force)
             self.btn_hamburger._redraw()
             self.btn_compact_folder._redraw()
-            self.storage_card._redraw(force=False)
-            self.frame_sec_pustaka._redraw(force=False)
-            self.frame_sec_kategori._redraw(force=False)
+            self.storage_card._redraw(force=force)
+            self.frame_sec_pustaka._redraw(force=force)
+            self.frame_sec_kategori._redraw(force=force)
             for item in self.sidebar_items.values():
-                item._redraw(force=False)
+                item._redraw(force=force)
         except Exception:
             pass
 
@@ -5058,6 +5081,26 @@ class IDMGUIApp:
         ov = getattr(self, "_transition_overlay", None)
         if ov is not None and ov.active and (cw, ch) != ov.anim_dims:
             self._apply_sidebar_compact_immediate()
+        if not getattr(self.root, "_sidebar_animating", False):
+            prev = getattr(self, "_last_paned_dims", None)
+            if prev != (cw, ch):
+                self._last_paned_dims = (cw, ch)
+                if getattr(self, "_resize_glass_sync_id", None) is not None:
+                    try:
+                        self.root.after_cancel(self._resize_glass_sync_id)
+                    except Exception:
+                        pass
+                self._resize_glass_sync_id = self.root.after_idle(self._sync_glass_after_resize)
+
+    def _sync_glass_after_resize(self):
+        self._resize_glass_sync_id = None
+        if getattr(self.root, "_sidebar_animating", False):
+            return
+        try:
+            self._refresh_sidebar_glass(force=False)
+            self._refresh_right_glass(force=False)
+        except Exception:
+            pass
 
     def _commit_sidebar_real_layout(self, show_sidebar: bool, target_w: int):
         """Update the underlying permanent place()-managed panes cleanly (behind any active overlay)."""

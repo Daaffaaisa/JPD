@@ -13,81 +13,104 @@ import tkinter as tk
 from tkinter import ttk
 import tkinter.font as tkfont
 
-# Liquid Glass Design System Tokens (Apple-grade Translucent & Frosted Glass)
+# Design Tokens — Just Press Download Final Redesign
 THEME = {
-    # Surfaces (Liquid Glass Translucent Hierarchy)
-    "bg_dark": "#07090e",          # Deep abyss backdrop
-    "surface": "#121b2d",          # L2 Frosted Glass: Toolbar, cards, dialogs
-    "surface_alt": "#0d1524",      # L1 Inset Nav Glass: Sidebar navigation
-    "surface_canvas": "#070a10",   # Deepest abyss canvas for table viewport
-    "input_bg": "#090f1a",         # Inset dark glass for inputs & counter badges
-    # Ambient Mesh Lighting Orbs (Luminous Chromatic Ambient Glow)
-    "mesh_sapphire": "#2563eb",    # Luminous vibrant sapphire blue
-    "mesh_violet": "#8b5cf6",      # Luminous vibrant royal violet
-    "mesh_teal": "#06b6d4",        # Luminous vibrant electric cyan/teal
-    # Glass Rims & Specular Refraction
-    "glass_rim": "#ffffff",        # 1px overhead specular highlight
-    "glass_refraction": "#38bdf8", # 1px cyan edge refraction
-    "glass_border": "#1e2e46",     # Muted glass structural border
-    "glass_border_hover": "#38bdf8", # Glow ring on hover
-    "glass_shadow_ambient": "#010204", # Diffused soft ambient shadow
-    "glass_shadow_contact": "#03050a", # Close contact shadow
-    "glass_shadow": "#020306",     # Legacy alias
+    # Surfaces
+    "bg_dark": "#0a0d14",              # Base canvas / window backdrop
+    "surface": "#121722",              # Neutral opaque fallback for glass panels & modals
+    "surface_alt": "#0e131d",          # Secondary inset panel surface
+    "surface_canvas": "#0c1019",       # Table surface rgba(12,16,25,.66) composited on #0a0d14
+    "input_bg": "#080b11",             # Sunken rgba(0,0,0,.25) input / source container
+    # Ambient Mesh Orbs
+    "mesh_sapphire": "#3678ff",        # Top-left blue orb rgba(54,120,255,.34)
+    "mesh_violet": "#8c5aff",          # Bottom-right violet orb rgba(140,90,255,.28)
+    "mesh_teal": "#14b8a6",            # Subtle center teal rgba(20,184,166,.11)
+    # Glass Rims & Borders (rgba(255,255,255,.09) / subtle inner highlight)
+    "glass_rim": "#eef2f8",
+    "glass_refraction": "#56ccf2",
+    "glass_border": "#222936",
+    "glass_border_hover": "#56ccf2",
+    "glass_shadow_ambient": "#030508",
+    "glass_shadow_contact": "#05070c",
+    "glass_shadow": "#04060a",
     # Focus Ring Tokens
-    "focus_ring": "#38bdf8",       # Luminous sapphire focus ring
-    "focus_ring_outer": "#1e3a5f", # Outer soft focus ring halo
+    "focus_ring": "#56ccf2",
+    "focus_ring_outer": "#173c4d",
     # Disabled State Tokens
-    "disabled_text": "#526075",    # Slate-500 dimmed text
-    "disabled_bg": "#090e18",      # Inactive glass surface
-    "disabled_border": "#151f2e",  # Inactive glass border
+    "disabled_text": "#596579",
+    "disabled_bg": "#0b0f17",
+    "disabled_border": "#19202c",
     # Borders & Dividers
-    "border": "#1e2e46",           # Slate-700 glass hairline border
-    "border_light": "#2a3d5b",     # Muted slate glass divider
-    # Typography (High Contrast Glass Readable - Verified WCAG AA/AAA)
-    "text_primary": "#ffffff",     # Pure crisp high-contrast white (19.57:1)
-    "text_secondary": "#cbd5e1",   # Slate-300: High-contrast cool secondary labels (13.18:1)
-    "text_tertiary": "#94a3b8",    # Slate-400: Captions & metadata (7.63:1)
-    "text_subtle": "#7c8ba1",      # Slate-450: URL & subtle metadata (> 4.5:1 WCAG AA: 5.65:1)
-    "text_disabled": "#526075",    # Dimmed disabled text
-    # Semantic Colors (Single Brand Accent + Status)
-    "accent_primary": "#007aff",   # Apple Sapphire Blue CTA
-    "accent_hover": "#0284c7",     # Vivid Cyan-Blue hover
-    "accent_active": "#0369a1",    # Pressed deep sapphire
-    "accent_glow": "#38bdf8",      # Neon cyan edge glow
-    "secondary_bg": "#162338",     # Frosted secondary glass button
-    "secondary_hover": "#1e3250",  # Luminous secondary hover
-    "success": "#10b981",          # Emerald-500: Active speed / complete
-    "success_glow": "#34d399",     # Emerald neon specular
-    "warning": "#f59e0b",          # Amber-500: Security warning
-    # Destructive Action Tokens (Delete)
-    "danger": "#f43f5e",           # Rose-500: Destructive action
-    "danger_glow": "#f43f5e",      # Rose neon edge glow
-    "danger_surface": "#4c0519",   # Deep translucent rose glass
-    "danger_hover": "#881337",     # Rose-800 hover
-    "danger_active": "#300310",    # Pressed deep rose
-    "danger_border": "#be123c",    # Rose-700 structural border
-    "danger_rim": "#fda4af",       # Rose specular rim
-    "danger_text": "#ffffff",      # White on destructive buttons
+    "border": "#202734",
+    "border_light": "#2d3544",
+    # Typography (WCAG AA+ over #0c1019 / #0a0d14)
+    "text_primary": "#eef2f8",
+    "text_secondary": "#aab5c7",
+    "text_muted": "#8794aa",
+    "text_tertiary": "#8794aa",
+    "text_subtle": "#8794aa",
+    "text_disabled": "#596579",
+    # Single Accent (Cyan) & Semantics
+    "accent_primary": "#56ccf2",
+    "accent_hover": "#74d8f7",
+    "accent_active": "#39b5dd",
+    "accent_glow": "#56ccf2",
+    "accent_fg": "#04141c",
+    "secondary_bg": "#151b26",
+    "secondary_hover": "#1d2534",
+    "success": "#4fdc9a",
+    "success_glow": "#4fdc9a",
+    "warning": "#f6bd5a",
+    # Destructive / Failed Action Tokens
+    "danger": "#ff7a86",
+    "danger_glow": "#ff7a86",
+    "danger_surface": "#2f151e",
+    "danger_hover": "#481c29",
+    "danger_active": "#240f17",
+    "danger_border": "#ff7a86",
+    "danger_rim": "#ffb3ba",
+    "danger_text": "#eef2f8",
+    # Download Statuses
+    "status_downloading": "#56ccf2",
+    "status_completed": "#4fdc9a",
+    "status_paused": "#f6bd5a",
+    "status_failed": "#ff7a86",
+    "status_queued": "#aab5c7",
+    # Selected Row & Active Nav (rgba(86,204,242,.10-.12) + border rgba(.32-.34))
+    "selected_fill": "#132533",
+    "selected_border": "#2c6b82",
+    "nav_active_fill": "#152836",
+    "nav_active_border": "#2b677d",
     # Component specifics
-    "tree_bg": "#080c14",
-    "tree_fg": "#f8fafc",
-    "tree_select": "#007aff",
-    "tree_heading_bg": "#121b2d",
-    "tree_heading_fg": "#ffffff",
-    "progress_bg": "#090f1a",
-    "progress_fill": "#007aff",
-    "progress_stripe": "#38bdf8",
-    "part_divider": "#f43f5e",
+    "tree_bg": "#0c1019",
+    "tree_fg": "#eef2f8",
+    "tree_select": "#132533",
+    "tree_heading_bg": "#0c1019",
+    "tree_heading_fg": "#8794aa",
+    "progress_bg": "#151b26",
+    "progress_fill": "#56ccf2",
+    "progress_stripe": "#8be0fa",
+    "part_divider": "#ff7a86",
 }
 
-# Radius Tokens (Apple Glass Curvature Hierarchy)
+# RGBA Compositor Tokens
+GLASS_FILL_RGBA = (255, 255, 255, 11)    # rgba(255,255,255,.045)
+GLASS_BORDER_RGBA = (255, 255, 255, 23)  # rgba(255,255,255,.09)
+TABLE_SURFACE_RGBA = (12, 16, 25, 168)   # rgba(12,16,25,.66)
+SUNKEN_SURFACE_RGBA = (0, 0, 0, 64)      # rgba(0,0,0,.25)
+
+# Radius Tokens
 RADIUS_XS = 8
-RADIUS_SM = 12
-RADIUS_MD = 16
+RADIUS_SM = 11
+RADIUS_MD = 12
 RADIUS_LG = 20
 RADIUS_XL = 24
 RADIUS_2XL = 28
 RADIUS_PILL = 9999
+RADIUS_PANEL = 20
+RADIUS_BTN = 10
+RADIUS_ROW = 12
+RADIUS_TILE = 11
 
 # Motion Tokens
 MOTION_HOVER_MS = 160
@@ -95,12 +118,23 @@ MOTION_SPRING_TRAY = 0.22
 
 
 def is_reduced_motion() -> bool:
-    """Checks if the user prefers reduced motion (via env or config)."""
+    """Checks if the user prefers reduced motion (via env or settings)."""
     if os.environ.get("REDUCED_MOTION", "").lower() in ("1", "true", "yes"):
         return True
     try:
         from idm_gui.settings import settings
-        return bool(settings.data.get("reduced_motion", False))
+        return bool(settings.get_reduced_motion())
+    except Exception:
+        return False
+
+
+def is_opaque_mode() -> bool:
+    """Checks if opaque mode (no glass transparency) is enabled."""
+    if os.environ.get("OPAQUE_MODE", "").lower() in ("1", "true", "yes"):
+        return True
+    try:
+        from idm_gui.settings import settings
+        return bool(settings.get_opaque_mode())
     except Exception:
         return False
 
@@ -113,7 +147,9 @@ def get_window_dpi(window: Any = None) -> int:
             user32 = ctypes.windll.user32
             hwnd = 0
             if window and hasattr(window, "winfo_id"):
-                hwnd = window.winfo_id()
+                raw_hwnd = window.winfo_id()
+                if isinstance(raw_hwnd, int) and raw_hwnd > 0:
+                    hwnd = raw_hwnd
             if hwnd > 0 and hasattr(user32, "GetDpiForWindow"):
                 dpi = user32.GetDpiForWindow(hwnd)
                 if dpi > 0:
@@ -137,14 +173,30 @@ def scale_px(val: int, window: Any = None, scale: Optional[float] = None) -> int
     s = scale if scale is not None else get_dpi_scale(window)
     return max(1, int(round(val * s)))
 
-# Typography selection with native Windows ClearType subpixel hinting
-FONT_DISPLAY = "Segoe UI" if sys.platform == "win32" else "SF Pro Display"
-FONT_FAMILY = "Segoe UI" if sys.platform == "win32" else "SF Pro Text"
+
+def get_widget_root_coords(widget: Any) -> tuple[int, int, int, int]:
+    """Returns (root_x, root_y, win_w, win_h) relative to toplevel for aligned mesh slicing."""
+    try:
+        top = widget.winfo_toplevel()
+        rx = max(0, widget.winfo_rootx() - top.winfo_rootx())
+        ry = max(0, widget.winfo_rooty() - top.winfo_rooty())
+        tw = int(top.winfo_width())
+        th = int(top.winfo_height())
+        if tw < 200 or th < 150:
+            tw, th = 0, 0
+        return rx, ry, tw, th
+    except Exception:
+        return 0, 0, 0, 0
+
+# Typography selection: Inter / Segoe UI Variable Text with Windows ClearType hinting
+FONT_DISPLAY = "Segoe UI Variable Display" if sys.platform == "win32" else "Inter"
+FONT_FAMILY = "Segoe UI Variable Text" if sys.platform == "win32" else "Inter"
 FONT_TITLE = (FONT_DISPLAY, 12, "bold")
 FONT_HEADING = (FONT_DISPLAY, 10, "bold")
 FONT_BODY = (FONT_FAMILY, 10)
 FONT_SMALL = (FONT_FAMILY, 9)
 FONT_CODE = ("Consolas", 10)
+FONT_TABULAR = (FONT_FAMILY, 9)
 
 
 def get_app_icon_path() -> Optional[str]:
@@ -209,18 +261,22 @@ def _apply_win32_native_icon(window: Any):
         IMAGE_ICON = 1
         LR_LOADFROMFILE = 0x00000010
 
-        hwnd = window.winfo_id()
+        hwnd = window.winfo_id() if hasattr(window, "winfo_id") else 0
+        if not isinstance(hwnd, int) or hwnd <= 0:
+            return
         top_hwnd = user32.GetAncestor(hwnd, GA_ROOT)
         frame_hwnd = None
         if hasattr(window, "wm_frame"):
             try:
-                frame_hwnd = int(window.wm_frame(), 16)
+                raw_frame = window.wm_frame()
+                if isinstance(raw_frame, str) and raw_frame:
+                    frame_hwnd = int(raw_frame, 16)
             except Exception:
                 frame_hwnd = None
 
         targets = set()
         for h in (frame_hwnd, top_hwnd, hwnd):
-            if h and h > 0:
+            if isinstance(h, int) and h > 0:
                 targets.add(h)
 
         for target in targets:
@@ -242,8 +298,179 @@ def _apply_win32_native_icon(window: Any):
         pass
 
 
+def _collect_win32_frame_handles(window: Any) -> list[int]:
+    """Collects valid integer Win32 HWND candidates for a Tk/Toplevel window."""
+    if sys.platform != "win32" or window is None or not hasattr(window, "winfo_id"):
+        return []
+    try:
+        hwnd = window.winfo_id()
+    except Exception:
+        return []
+    if not isinstance(hwnd, int) or hwnd <= 0:
+        return []
+    import ctypes
+    user32 = ctypes.windll.user32
+    candidates: list[int] = []
+    if hasattr(window, "wm_frame"):
+        try:
+            raw_frame = window.wm_frame()
+            if isinstance(raw_frame, str) and raw_frame and raw_frame != "0x0":
+                fh = int(raw_frame, 16)
+                if fh > 0:
+                    candidates.append(fh)
+        except Exception:
+            pass
+    try:
+        top_hwnd = int(user32.GetAncestor(hwnd, 2) or 0)
+        if top_hwnd > 0:
+            candidates.append(top_hwnd)
+    except Exception:
+        pass
+    try:
+        parent_hwnd = int(user32.GetParent(hwnd) or 0)
+        if parent_hwnd > 0:
+            candidates.append(parent_hwnd)
+    except Exception:
+        pass
+    candidates.append(hwnd)
+    # Deduplicate preserving order (outer frame first)
+    seen: set[int] = set()
+    ordered: list[int] = []
+    for h in candidates:
+        if h > 0 and h not in seen:
+            seen.add(h)
+            ordered.append(h)
+    return ordered
+
+
+def apply_dark_titlebar(window: Any) -> bool:
+    """Enables Win32 DWM immersive dark titlebar (attr 20 with attr 19 fallback) and redraws frame."""
+    if sys.platform != "win32":
+        return False
+    handles = _collect_win32_frame_handles(window)
+    if not handles:
+        return False
+    try:
+        import ctypes
+        dwmapi = getattr(ctypes.windll, "dwmapi", None)
+        user32 = ctypes.windll.user32
+        if not dwmapi:
+            return False
+
+        dark_val = ctypes.c_int(1)
+        applied_ok = False
+        applied_attrs: list[int] = []
+
+        SWP_NOSIZE = 0x0001
+        SWP_NOMOVE = 0x0002
+        SWP_NOZORDER = 0x0004
+        SWP_NOACTIVATE = 0x0010
+        SWP_FRAMECHANGED = 0x0020
+        RDW_INVALIDATE = 0x0001
+        RDW_FRAME = 0x0400
+
+        for h in handles:
+            already_dark = False
+            for check_attr in (20, 19):
+                try:
+                    cur_val = ctypes.c_int(0)
+                    if dwmapi.DwmGetWindowAttribute(h, check_attr, ctypes.byref(cur_val), ctypes.sizeof(cur_val)) == 0 and cur_val.value == 1:
+                        already_dark = True
+                        applied_ok = True
+                        applied_attrs.append(check_attr)
+                        break
+                except Exception:
+                    continue
+
+            attr_used = None
+            for attr in (20, 19):
+                try:
+                    hr = dwmapi.DwmSetWindowAttribute(h, attr, ctypes.byref(dark_val), ctypes.sizeof(dark_val))
+                    if hr == 0:
+                        attr_used = attr
+                        applied_ok = True
+                        break
+                except Exception:
+                    continue
+            if attr_used is not None:
+                if attr_used not in applied_attrs:
+                    applied_attrs.append(attr_used)
+                # Only force frame redraw when transitioning into dark mode (or uncached handle)
+                if not already_dark:
+                    try:
+                        if hasattr(user32, "IsWindowVisible") and user32.IsWindowVisible(h):
+                            user32.SetWindowPos(
+                                h,
+                                0,
+                                0,
+                                0,
+                                0,
+                                0,
+                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                            )
+                            if hasattr(user32, "RedrawWindow"):
+                                user32.RedrawWindow(h, None, None, RDW_FRAME | RDW_INVALIDATE)
+                    except Exception:
+                        pass
+
+        try:
+            setattr(window, "_dark_titlebar_attr_applied", applied_attrs[0] if applied_attrs else None)
+            setattr(window, "_dark_titlebar_applied", bool(applied_ok))
+        except Exception:
+            pass
+        return applied_ok
+    except Exception:
+        return False
+
+
+def bind_dark_titlebar_lifecycle(window: Any):
+    """Keeps DWM dark titlebar active on initial map, restore from minimize, and tray restore."""
+    if sys.platform != "win32" or window is None:
+        return
+    if getattr(window, "_dark_titlebar_bound", False):
+        return
+    try:
+        setattr(window, "_dark_titlebar_bound", True)
+        setattr(window, "_dark_titlebar_after_id", None)
+
+        def _deferred_apply():
+            try:
+                setattr(window, "_dark_titlebar_after_id", None)
+                if hasattr(window, "winfo_exists") and window.winfo_exists():
+                    apply_dark_titlebar(window)
+            except Exception:
+                pass
+
+        def _reapply(event=None):
+            # Bindings on a Tk/Toplevel propagate to child widgets; filter strictly to window itself.
+            if event is not None and getattr(event, "widget", None) is not window:
+                return
+            apply_dark_titlebar(window)
+            try:
+                if hasattr(window, "after"):
+                    prev_id = getattr(window, "_dark_titlebar_after_id", None)
+                    if prev_id is not None and hasattr(window, "after_cancel"):
+                        try:
+                            window.after_cancel(prev_id)
+                        except Exception:
+                            pass
+                    setattr(window, "_dark_titlebar_after_id", window.after(30, _deferred_apply))
+            except Exception:
+                pass
+
+        if hasattr(window, "bind"):
+            window.bind("<Map>", _reapply, add="+")
+        if hasattr(window, "after_idle"):
+            window.after_idle(_deferred_apply)
+        if hasattr(window, "after"):
+            window.after(40, _deferred_apply)
+    except Exception:
+        pass
+
+
 def apply_window_icon(window: Any):
     """Sets the custom 3D icon.ico and icon.png for the given window (Tk or Toplevel)."""
+    bind_dark_titlebar_lifecycle(window)
     ico = get_app_icon_path()
     png = get_app_png_path()
 
@@ -423,8 +650,8 @@ def draw_liquid_glass_panel(
     t_arg = (tags,) if tags else ()
     # 1. Soft layered ambient drop shadow
     if shadow:
-        s1 = draw_round_rectangle(canvas, x1, y1 + 4, x2, y2 + 4, r=r, fill="#020306", outline="", tags=t_arg)
-        s2 = draw_round_rectangle(canvas, x1, y1 + 2, x2, y2 + 2, r=r, fill="#04060c", outline="", tags=t_arg)
+        s1 = draw_round_rectangle(canvas, x1, y1 + 4, x2, y2 + 4, r=r, fill=THEME["glass_shadow_ambient"], outline="", tags=t_arg)
+        s2 = draw_round_rectangle(canvas, x1, y1 + 2, x2, y2 + 2, r=r, fill=THEME["glass_shadow_contact"], outline="", tags=t_arg)
         item_ids.extend([s1, s2])
     # 2. Main frosted glass body with structural border
     main_body = draw_round_rectangle(canvas, x1, y1, x2, y2, r=r, fill=fill, outline=border, width=width, tags=t_arg)
@@ -482,8 +709,8 @@ def draw_skeleton_shimmer(
     y2: int,
     r: int = RADIUS_SM,
     phase: float = 0.5,
-    base_color: str = "#0d1524",
-    shimmer_color: str = "#1e2e4a",
+    base_color: str = "#111723",
+    shimmer_color: str = "#1c2638",
     tags: str = "",
 ):
     """Draws a shimmering skeleton loader bar with animated specular wave."""
@@ -516,48 +743,48 @@ def get_hd_icon_image(name: str, size: int = 15) -> Optional[Any]:
         im = Image.new("RGBA", (s, s), (0, 0, 0, 0))
         d = ImageDraw.Draw(im)
 
-        if name == "resume":  # Sleek filled play triangle in vibrant emerald
-            d.polygon([(s * 0.22, s * 0.16), (s * 0.84, s * 0.50), (s * 0.22, s * 0.84)], fill="#10b981")
-            d.line([(s * 0.22, s * 0.16), (s * 0.84, s * 0.50)], fill="#6ee7b7", width=max(1, int(s * 0.05)))
-        elif name == "pause":  # Two rounded vertical pause bars in amber gold
+        if name == "resume":  # Filled play triangle in status completed green
+            d.polygon([(s * 0.22, s * 0.16), (s * 0.84, s * 0.50), (s * 0.22, s * 0.84)], fill=THEME["success"])
+            d.line([(s * 0.22, s * 0.16), (s * 0.84, s * 0.50)], fill="#9ef0c8", width=max(1, int(s * 0.05)))
+        elif name == "pause":  # Two rounded vertical pause bars in paused amber
             w_bar = s * 0.22
             gap = s * 0.16
             r = s * 0.06
             x1 = (s - (w_bar * 2 + gap)) / 2
-            d.rounded_rectangle([x1, s * 0.16, x1 + w_bar, s * 0.84], radius=r, fill="#f59e0b")
-            d.line([x1 + 1, s * 0.16, x1 + w_bar - 1, s * 0.16], fill="#fde68a", width=max(1, int(s * 0.04)))
+            d.rounded_rectangle([x1, s * 0.16, x1 + w_bar, s * 0.84], radius=r, fill=THEME["warning"])
+            d.line([x1 + 1, s * 0.16, x1 + w_bar - 1, s * 0.16], fill="#fde4b2", width=max(1, int(s * 0.04)))
             x2 = x1 + w_bar + gap
-            d.rounded_rectangle([x2, s * 0.16, x2 + w_bar, s * 0.84], radius=r, fill="#f59e0b")
-            d.line([x2 + 1, s * 0.16, x2 + w_bar - 1, s * 0.16], fill="#fde68a", width=max(1, int(s * 0.04)))
-        elif name == "add":  # Plus badge in white
+            d.rounded_rectangle([x2, s * 0.16, x2 + w_bar, s * 0.84], radius=r, fill=THEME["warning"])
+            d.line([x2 + 1, s * 0.16, x2 + w_bar - 1, s * 0.16], fill="#fde4b2", width=max(1, int(s * 0.04)))
+        elif name == "add":  # Plus glyph in accent foreground
             lw = max(2, int(s * 0.14))
-            d.line([(s * 0.5, s * 0.16), (s * 0.5, s * 0.84)], fill="#ffffff", width=lw)
-            d.line([(s * 0.16, s * 0.5), (s * 0.84, s * 0.5)], fill="#ffffff", width=lw)
-        elif name == "stop":  # Rounded square in crimson/rose
-            d.rounded_rectangle([s * 0.18, s * 0.18, s * 0.82, s * 0.82], radius=s * 0.10, fill="#f43f5e")
-            d.line([(s * 0.20, s * 0.18), (s * 0.80, s * 0.18)], fill="#fda4af", width=max(1, int(s * 0.05)))
-        elif name == "delete":  # Modern diagonal cross in crimson/rose
+            d.line([(s * 0.5, s * 0.16), (s * 0.5, s * 0.84)], fill=THEME["accent_fg"], width=lw)
+            d.line([(s * 0.16, s * 0.5), (s * 0.84, s * 0.5)], fill=THEME["accent_fg"], width=lw)
+        elif name == "stop":  # Rounded square in failed pink-red
+            d.rounded_rectangle([s * 0.18, s * 0.18, s * 0.82, s * 0.82], radius=s * 0.10, fill=THEME["danger"])
+            d.line([(s * 0.20, s * 0.18), (s * 0.80, s * 0.18)], fill="#ffb3ba", width=max(1, int(s * 0.05)))
+        elif name == "delete":  # Modern diagonal cross in failed pink-red
             lw = max(2, int(s * 0.14))
-            d.line([(s * 0.22, s * 0.22), (s * 0.78, s * 0.78)], fill="#ffffff" if False else "#f43f5e", width=lw)
-            d.line([(s * 0.22, s * 0.78), (s * 0.78, s * 0.22)], fill="#ffffff" if False else "#f43f5e", width=lw)
+            d.line([(s * 0.22, s * 0.22), (s * 0.78, s * 0.78)], fill=THEME["danger"], width=lw)
+            d.line([(s * 0.22, s * 0.78), (s * 0.78, s * 0.22)], fill=THEME["danger"], width=lw)
         elif name == "clear":  # Crisp checkmark in emerald
             lw = max(2, int(s * 0.14))
-            d.line([(s * 0.16, s * 0.50), (s * 0.40, s * 0.76)], fill="#10b981", width=lw)
-            d.line([(s * 0.40, s * 0.76), (s * 0.84, s * 0.24)], fill="#10b981", width=lw)
-        elif name == "folder":  # Folder icon in sky blue
-            d.rounded_rectangle([s * 0.14, s * 0.30, s * 0.86, s * 0.82], radius=s * 0.08, fill="#38bdf8")
-            d.polygon([(s * 0.14, s * 0.30), (s * 0.44, s * 0.30), (s * 0.52, s * 0.42), (s * 0.14, s * 0.42)], fill="#7dd3fc")
-        elif name == "settings":  # Gear cogwheel in steel slate
-            d.ellipse([s * 0.24, s * 0.24, s * 0.76, s * 0.76], outline="#94a3b8", width=max(2, int(s * 0.12)))
-            d.ellipse([s * 0.38, s * 0.38, s * 0.62, s * 0.62], fill="#1e293b")
-            d.rectangle([s * 0.44, s * 0.10, s * 0.56, s * 0.26], fill="#94a3b8")
-            d.rectangle([s * 0.44, s * 0.74, s * 0.56, s * 0.90], fill="#94a3b8")
-            d.rectangle([s * 0.10, s * 0.44, s * 0.26, s * 0.56], fill="#94a3b8")
-            d.rectangle([s * 0.74, s * 0.44, s * 0.90, s * 0.56], fill="#94a3b8")
+            d.line([(s * 0.16, s * 0.50), (s * 0.40, s * 0.76)], fill=THEME["success"], width=lw)
+            d.line([(s * 0.40, s * 0.76), (s * 0.84, s * 0.24)], fill=THEME["success"], width=lw)
+        elif name == "folder":  # Folder icon in cyan accent
+            d.rounded_rectangle([s * 0.14, s * 0.30, s * 0.86, s * 0.82], radius=s * 0.08, fill=THEME["accent_primary"])
+            d.polygon([(s * 0.14, s * 0.30), (s * 0.44, s * 0.30), (s * 0.52, s * 0.42), (s * 0.14, s * 0.42)], fill="#9be2f9")
+        elif name == "settings":  # Gear cogwheel in muted steel
+            d.ellipse([s * 0.24, s * 0.24, s * 0.76, s * 0.76], outline=THEME["text_secondary"], width=max(2, int(s * 0.12)))
+            d.ellipse([s * 0.38, s * 0.38, s * 0.62, s * 0.62], fill=THEME["surface"])
+            d.rectangle([s * 0.44, s * 0.10, s * 0.56, s * 0.26], fill=THEME["text_secondary"])
+            d.rectangle([s * 0.44, s * 0.74, s * 0.56, s * 0.90], fill=THEME["text_secondary"])
+            d.rectangle([s * 0.10, s * 0.44, s * 0.26, s * 0.56], fill=THEME["text_secondary"])
+            d.rectangle([s * 0.74, s * 0.44, s * 0.90, s * 0.56], fill=THEME["text_secondary"])
         elif name == "more":  # Double chevron
             lw = max(2, int(s * 0.12))
-            d.line([(s * 0.28, s * 0.25), (s * 0.52, s * 0.50), (s * 0.28, s * 0.75)], fill="#cbd5e1", width=lw)
-            d.line([(s * 0.48, s * 0.25), (s * 0.72, s * 0.50), (s * 0.48, s * 0.75)], fill="#cbd5e1", width=lw)
+            d.line([(s * 0.28, s * 0.25), (s * 0.52, s * 0.50), (s * 0.28, s * 0.75)], fill=THEME["text_secondary"], width=lw)
+            d.line([(s * 0.48, s * 0.25), (s * 0.72, s * 0.50), (s * 0.48, s * 0.75)], fill=THEME["text_secondary"], width=lw)
 
         res = im.resize((size, size), Image.Resampling.LANCZOS)
         _HD_PIL_CACHE[key] = res
@@ -635,12 +862,12 @@ class RoundedButton(tk.Canvas):
             self.bg_normal = THEME["accent_primary"]
             self.bg_hover = THEME["accent_hover"]
             self.bg_active = THEME["accent_active"]
-            self.top_highlight = "#93c5fd"
+            self.top_highlight = "#a7e8fb"
             self.bot_shadow = THEME["glass_shadow_ambient"]
             self.border_col = THEME["accent_primary"]
             self.border_hover = THEME["accent_glow"]
-            self.refraction_col = THEME["accent_glow"]
-            self.fg = "#ffffff"
+            self.refraction_col = ""
+            self.fg = THEME["accent_fg"]
             self.font = FONT_HEADING
         elif kind == "danger":
             self.bg_normal = THEME["danger_surface"]
@@ -650,29 +877,29 @@ class RoundedButton(tk.Canvas):
             self.bot_shadow = THEME["glass_shadow_ambient"]
             self.border_col = THEME["danger_border"]
             self.border_hover = THEME["danger_glow"]
-            self.refraction_col = THEME["danger_glow"]
+            self.refraction_col = ""
             self.fg = THEME["danger_text"]
             self.font = FONT_BODY
         elif kind == "toolbar":
             self.bg_normal = THEME["surface"]
             self.bg_hover = THEME["secondary_hover"]
-            self.bg_active = THEME["accent_primary"]
-            self.top_highlight = "#475569"
+            self.bg_active = THEME["accent_active"]
+            self.top_highlight = THEME["border_light"]
             self.bot_shadow = THEME["glass_shadow_ambient"]
             self.border_col = THEME["glass_border"]
             self.border_hover = THEME["accent_glow"]
-            self.refraction_col = THEME["glass_border_hover"]
+            self.refraction_col = ""
             self.fg = THEME["text_primary"]
             self.font = FONT_BODY
         else:  # secondary
             self.bg_normal = THEME["secondary_bg"]
             self.bg_hover = THEME["secondary_hover"]
-            self.bg_active = "#0f1a2b"
-            self.top_highlight = "#64748b"
+            self.bg_active = "#0f141e"
+            self.top_highlight = THEME["border_light"]
             self.bot_shadow = THEME["glass_shadow_ambient"]
-            self.border_col = "#243650"
+            self.border_col = THEME["border"]
             self.border_hover = THEME["accent_glow"]
-            self.refraction_col = "#1e3a5f"
+            self.refraction_col = ""
             self.fg = THEME["text_primary"]
             self.font = FONT_BODY
 
@@ -1046,7 +1273,7 @@ class GlassThinScrollbar(tk.Canvas):
         command: Optional[Callable] = None,
         width: int = 6,
         glass_backdrop: bool = False,
-        tint_rgba: tuple[int, int, int, int] = (8, 12, 20, 165),
+        tint_rgba: tuple[int, int, int, int] = TABLE_SURFACE_RGBA,
         **kwargs,
     ):
         bg = kwargs.pop("bg", THEME["tree_bg"])  # Match table container background
@@ -1056,10 +1283,10 @@ class GlassThinScrollbar(tk.Canvas):
         self.glass_backdrop = glass_backdrop
         self.tint_rgba = tint_rgba
         self._bg_photo: Optional[Any] = None
-        self._bg_cache_key: Optional[tuple[int, int, int, int]] = None
+        self._bg_cache_key: Optional[tuple[Any, ...]] = None
         self.first = 0.0
         self.last = 1.0
-        self.thumb_color = "#1e3a5f"
+        self.thumb_color = "#283244"
         self.hover_color = THEME["accent_glow"]
         self.active_color = self.thumb_color
         self._fade_id: Optional[str] = None
@@ -1128,7 +1355,7 @@ class GlassThinScrollbar(tk.Canvas):
                     top_w = self.winfo_toplevel()
                     rx = max(0, self.winfo_rootx() - top_w.winfo_rootx())
                     ry = max(0, self.winfo_rooty() - top_w.winfo_rooty())
-                    key = (w_cur, h_cur, rx, ry)
+                    key = (w_cur, h_cur, rx, ry, is_opaque_mode())
                     if key != self._bg_cache_key:
                         self._bg_photo = AmbientMeshEngine.get_shared().create_glass_backdrop(
                             w=w_cur,
@@ -1217,8 +1444,8 @@ class GlassSearchEntry(tk.Canvas):
             r=RADIUS_MD,
             fill=THEME["input_bg"],
             border=border_col,
-            rim_highlight="#2a3d5b" if not self.is_focused else THEME["focus_ring"],
-            refraction=THEME["glass_refraction"],
+            rim_highlight=THEME["border_light"] if not self.is_focused else THEME["focus_ring"],
+            refraction="",
             shadow=False,
             tags="glass_bg",
         )
@@ -1297,11 +1524,13 @@ class AmbientMeshEngine:
 
     _instance: Optional["AmbientMeshEngine"] = None
 
-    def __init__(self, width: int = 2560, height: int = 1440):
+    def __init__(self, width: int = 1280, height: int = 800):
         self.width = width
         self.height = height
         self._mesh_img: Optional[Any] = None
+        self._mesh_img_opaque: Optional[bool] = None
         self._mesh_photo: Optional[Any] = None
+        self._mesh_photo_opaque: Optional[bool] = None
         self._anim_id: Optional[str] = None
         self._t: float = 0.0
         self._is_running: bool = False
@@ -1312,7 +1541,7 @@ class AmbientMeshEngine:
         self._corner_mask_cache: dict[tuple[int, int], Any] = {}
         self._panel_template_cache: dict[tuple[Any, ...], Any] = {}
         self._corner_cutout_cache: dict[tuple[Any, ...], Any] = {}
-        self._tinted_mesh_cache: dict[tuple[int, int, int, int], Any] = {}
+        self._tinted_mesh_cache: dict[tuple[Any, ...], Any] = {}
         self._panel_img_cache: "OrderedDict[tuple[Any, ...], Any]" = OrderedDict()
         self._backdrop_img_cache: "OrderedDict[tuple[Any, ...], Any]" = OrderedDict()
 
@@ -1322,22 +1551,59 @@ class AmbientMeshEngine:
             cls._instance = cls()
         return cls._instance
 
+    def invalidate_caches(self):
+        """Clears cached mesh/panel bitmaps (e.g. when opaque_mode changes)."""
+        self._mesh_img = None
+        self._mesh_img_opaque = None
+        self._mesh_photo = None
+        self._mesh_photo_opaque = None
+        self._tinted_mesh_cache.clear()
+        self._panel_img_cache.clear()
+        self._backdrop_img_cache.clear()
+        self._corner_cutout_cache.clear()
+
     def get_mesh_image(self) -> Any:
-        if self._mesh_img is None:
+        opaque = is_opaque_mode()
+        if self._mesh_img is None or self._mesh_img_opaque != opaque:
             from PIL import Image, ImageDraw, ImageFilter
             w, h = self.width, self.height
-            # Render & Gaussian-blur at half resolution then bilinear upscale (~4x faster init, identical smooth glow)
+            if opaque:
+                self._mesh_img = Image.new("RGB", (w, h), THEME["bg_dark"])
+                self._mesh_img_opaque = True
+                return self._mesh_img
+
+            # Render orbs with explicit alpha compositing at half resolution then bilinear upscale.
             sw, sh = max(320, w // 2), max(240, h // 2)
-            bg = Image.new("RGB", (sw, sh), "#060812")
-            d = ImageDraw.Draw(bg)
-            # Sapphire glow upper-left / center
-            d.ellipse([int(sw * 0.05), -int(sh * 0.15), int(sw * 0.55), int(sh * 0.52)], fill=THEME["mesh_sapphire"])
-            # Prism royal violet lower-right
-            d.ellipse([int(sw * 0.42), int(sh * 0.22), int(sw * 1.08), int(sh * 1.05)], fill=THEME["mesh_violet"])
-            # Electric cyan / teal mid-left & center
-            d.ellipse([int(sw * 0.15), int(sh * 0.18), int(sw * 0.65), int(sh * 0.75)], fill=THEME["mesh_teal"])
-            blurred = bg.filter(ImageFilter.GaussianBlur(radius=42))
-            self._mesh_img = blurred.resize((w, h), Image.Resampling.BILINEAR)
+            base = Image.new("RGBA", (sw, sh), (10, 13, 20, 255))
+
+            def _add_orb(box: list[int], rgba: tuple[int, int, int, int], blur_r: int):
+                nonlocal base
+                layer = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
+                ImageDraw.Draw(layer).ellipse(box, fill=rgba)
+                layer = layer.filter(ImageFilter.GaussianBlur(radius=blur_r))
+                base = Image.alpha_composite(base, layer)
+
+            # Top-left blue orb rgba(54,120,255,.34)
+            _add_orb(
+                [-int(sw * 0.08), -int(sh * 0.22), int(sw * 0.48), int(sh * 0.56)],
+                (54, 120, 255, 87),
+                blur_r=68,
+            )
+            # Bottom-right violet orb rgba(140,90,255,.28)
+            _add_orb(
+                [int(sw * 0.50), int(sh * 0.40), int(sw * 1.12), int(sh * 1.14)],
+                (140, 90, 255, 71),
+                blur_r=72,
+            )
+            # Subtle center teal rgba(20,184,166,.11) — zero bottom-table glow
+            _add_orb(
+                [int(sw * 0.24), int(sh * 0.22), int(sw * 0.72), int(sh * 0.70)],
+                (20, 184, 166, 28),
+                blur_r=62,
+            )
+
+            self._mesh_img = base.convert("RGB").resize((w, h), Image.Resampling.BILINEAR)
+            self._mesh_img_opaque = False
         return self._mesh_img
 
     def _get_corner_curve_mask(self, sr: int, peak: int):
@@ -1391,9 +1657,9 @@ class AmbientMeshEngine:
             spec_hi = Image.new("RGBA", (sp, sr), (0, 0, 0, 0))
             ImageDraw.Draw(spec_hi).rounded_rectangle([0, 0, sp - 1, sp - 1], radius=sr, outline=(255, 255, 255, 255), width=scale)
             sm = Image.new("L", (sp, sr), 0)
-            tl_c = self._get_corner_curve_mask(sr, 245)
+            tl_c = self._get_corner_curve_mask(sr, 55)
             sm.paste(tl_c, (0, 0))
-            ImageDraw.Draw(sm).rectangle([sr, 0, sp - sr, sr - 1], fill=245)
+            ImageDraw.Draw(sm).rectangle([sr, 0, sp - sr, sr - 1], fill=55)
             if sr > 1:
                 sm.paste(tl_c.transpose(Image.Transpose.FLIP_LEFT_RIGHT).crop((0, 0, sr - 1, sr)), (sp - sr + 1, 0))
             spec_hi.putalpha(ImageChops.multiply(spec_hi.getchannel("A"), sm))
@@ -1401,9 +1667,9 @@ class AmbientMeshEngine:
 
         if caustic:
             caust_hi = Image.new("RGBA", (sp, sr), (0, 0, 0, 0))
-            ImageDraw.Draw(caust_hi).rounded_rectangle([0, sr - sp, sp - 1, sr - 1], radius=sr, outline=(56, 189, 248, 255), width=scale)
+            ImageDraw.Draw(caust_hi).rounded_rectangle([0, sr - sp, sp - 1, sr - 1], radius=sr, outline=(86, 204, 242, 255), width=scale)
             cm = Image.new("L", (sp, sr), 0)
-            bl_c = self._get_corner_curve_mask(sr, 210).transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+            bl_c = self._get_corner_curve_mask(sr, 45).transpose(Image.Transpose.FLIP_TOP_BOTTOM)
             cm.paste(bl_c, (0, 0))
             ImageDraw.Draw(cm).rectangle([sr, 0, sp - sr, sr - 1], fill=210)
             if sr > 1:
@@ -1432,10 +1698,10 @@ class AmbientMeshEngine:
     def get_corner_cutout_overlays(
         self,
         r: int,
-        outer_hex: str = "#07090e",
-        border_rgba: tuple[int, int, int, int] = (60, 95, 150, 180),
+        outer_hex: str = THEME["bg_dark"],
+        border_rgba: tuple[int, int, int, int] = GLASS_BORDER_RGBA,
         specular: bool = True,
-        caustic: bool = True,
+        caustic: bool = False,
         master: Optional[tk.Misc] = None,
     ) -> tuple[Any, Any, Any, Any, str, str, str, int]:
         """Returns 4 tiny 3x-SSAA corner cutout PhotoImages (opaque outer_hex outside the
@@ -1445,7 +1711,7 @@ class AmbientMeshEngine:
         from PIL import Image, ImageChops, ImageTk
 
         r = max(2, int(r))
-        ckey = (r, outer_hex, border_rgba, specular, caustic)
+        ckey = (r, outer_hex, border_rgba, specular, caustic, is_opaque_mode())
         cached = self._corner_cutout_cache.get(ckey)
         if cached is None:
             h_clean = outer_hex.lstrip("#")
@@ -1459,7 +1725,7 @@ class AmbientMeshEngine:
                 cut = Image.alpha_composite(cut, o_corner)
                 cutouts.append(cut)
 
-            def _rgba_over_glass(px: tuple[int, ...], base=(10, 18, 34)) -> str:
+            def _rgba_over_glass(px: tuple[int, ...], base=(16, 20, 30)) -> str:
                 a = (px[3] if len(px) > 3 else 255) / 255.0
                 rr = int(round(base[0] * (1.0 - a) + px[0] * a))
                 gg = int(round(base[1] * (1.0 - a) + px[1] * a))
@@ -1486,44 +1752,47 @@ class AmbientMeshEngine:
         r: int,
         root_x: int = 0,
         root_y: int = 0,
-        tint_rgba: tuple[int, int, int, int] = (10, 16, 28, 105),
-        border_rgba: tuple[int, int, int, int] = (70, 110, 170, 190),
+        tint_rgba: tuple[int, int, int, int] = GLASS_FILL_RGBA,
+        border_rgba: tuple[int, int, int, int] = GLASS_BORDER_RGBA,
         specular: bool = True,
-        caustic: bool = True,
+        caustic: bool = False,
         fast: bool = False,
+        win_w: int = 0,
+        win_h: int = 0,
     ) -> Any:
-        """Generates an authentic translucent Liquid Glass PhotoImage with physical
-        normal-based curved specular highlight and caustic refraction, cropping from the underlying mesh.
+        """Generates an authentic translucent Liquid Glass PhotoImage cropped from the mesh
+        (or solid surface when opaque_mode is active).
         """
         from PIL import Image, ImageDraw, ImageChops, ImageTk
 
         w = max(10, int(w))
         h = max(10, int(h))
         r = max(2, min(int(r), min(w, h) // 2))
+        opaque = is_opaque_mode()
 
-        cache_key = (w, h, r, root_x, root_y, tint_rgba, border_rgba, specular, caustic, fast)
+        cache_key = (w, h, r, root_x, root_y, win_w, win_h, tint_rgba, border_rgba, specular, caustic, fast, opaque)
         cached_img = self._panel_img_cache.get(cache_key)
         if cached_img is not None:
             self._panel_img_cache.move_to_end(cache_key)
             return ImageTk.PhotoImage(cached_img)
 
-        tinted = self._get_tinted_mesh(tint_rgba)
+        tinted = self._get_tinted_mesh(tint_rgba, win_w=win_w, win_h=win_h)
         mw, mh = tinted.size
         cx1 = max(0, min(mw - w, root_x % (mw - w) if mw > w else 0))
         cy1 = max(0, min(mh - h, root_y % (mh - h) if mh > h else 0))
         glass = tinted.crop((cx1, cy1, cx1 + w, cy1 + h)).copy()
 
         if fast:
-            # Lightweight 1x rounded silhouette + crisp rims (~1-3ms) for silky 45-60fps animations
+            # Lightweight 1x rounded silhouette + hairline border (~1-3ms)
             mask = Image.new("L", (w, h), 0)
             ImageDraw.Draw(mask).rounded_rectangle([0, 0, w - 1, h - 1], radius=r, fill=255)
             glass.putalpha(mask)
             d_f = ImageDraw.Draw(glass)
             d_f.rounded_rectangle([0, 0, w - 1, h - 1], radius=r, outline=border_rgba, width=1)
             if specular and w > 2 * r and h > 10:
-                d_f.line([r, 1, w - r, 1], fill=(225, 238, 255, 195), width=1)
+                d_f.line([r, 1, w - r, 1], fill=(255, 255, 255, 42), width=1)
             if caustic and w > 2 * r and h > 10:
-                d_f.line([r, h - 2, w - r, h - 2], fill=(56, 189, 248, 170), width=1)
+                d_f.line([r, h - 2, w - r, h - 2], fill=(86, 204, 242, 48), width=1)
             self._panel_img_cache[cache_key] = glass
             while len(self._panel_img_cache) > 72:
                 self._panel_img_cache.popitem(last=False)
@@ -1589,10 +1858,10 @@ class AmbientMeshEngine:
             d_s.rounded_rectangle([0, 0, sw - 1, sh - 1], radius=sr, outline=(255, 255, 255, 255), width=scale)
 
             spec_mask = Image.new("L", (sw, sh_strip), 0)
-            tl_mask = self._get_corner_curve_mask(sr, 245)
+            tl_mask = self._get_corner_curve_mask(sr, 55)
             spec_mask.paste(tl_mask, (0, 0))
             if sw - sr >= sr:
-                ImageDraw.Draw(spec_mask).rectangle([sr, 0, sw - sr, sr - 1], fill=245)
+                ImageDraw.Draw(spec_mask).rectangle([sr, 0, sw - sr, sr - 1], fill=55)
             if sr > 1:
                 tr_mask = tl_mask.transpose(Image.Transpose.FLIP_LEFT_RIGHT).crop((0, 0, sr - 1, sr))
                 spec_mask.paste(tr_mask, (sw - sr + 1, 0))
@@ -1601,18 +1870,18 @@ class AmbientMeshEngine:
             spec_curved = spec_img.resize((w, strip_1x), Image.Resampling.BILINEAR)
             glass.alpha_composite(spec_curved, dest=(0, 0))
 
-        # Physical Normal-Based Caustic Refraction (Bottom Edge & Bottom Corners only)
+        # Subtle bottom cyan tint only when explicitly requested
         if caustic and w > 2 * r and h > 10:
             caust_img = Image.new("RGBA", (sw, sh_strip), (0, 0, 0, 0))
             d_c = ImageDraw.Draw(caust_img)
-            d_c.rounded_rectangle([0, sh_strip - sh, sw - 1, sh_strip - 1], radius=sr, outline=(56, 189, 248, 255), width=scale)
+            d_c.rounded_rectangle([0, sh_strip - sh, sw - 1, sh_strip - 1], radius=sr, outline=(86, 204, 242, 255), width=scale)
 
             caust_mask = Image.new("L", (sw, sh_strip), 0)
-            bl_mask = self._get_corner_curve_mask(sr, 210).transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+            bl_mask = self._get_corner_curve_mask(sr, 45).transpose(Image.Transpose.FLIP_TOP_BOTTOM)
             y_off = sh_strip - sr
             caust_mask.paste(bl_mask, (0, y_off))
             if sw - sr >= sr:
-                ImageDraw.Draw(caust_mask).rectangle([sr, y_off, sw - sr, sh_strip - 1], fill=210)
+                ImageDraw.Draw(caust_mask).rectangle([sr, y_off, sw - sr, sh_strip - 1], fill=45)
             if sr > 1:
                 br_mask = bl_mask.transpose(Image.Transpose.FLIP_LEFT_RIGHT).crop((0, 0, sr - 1, sr))
                 caust_mask.paste(br_mask, (sw - sr + 1, y_off))
@@ -1634,8 +1903,11 @@ class AmbientMeshEngine:
         r: int,
         root_x: int = 0,
         root_y: int = 0,
-        tint_rgba: tuple[int, int, int, int] = (8, 12, 20, 165),
-        border_rgba: tuple[int, int, int, int] = (60, 95, 150, 180),
+        tint_rgba: tuple[int, int, int, int] = GLASS_FILL_RGBA,
+        border_rgba: tuple[int, int, int, int] = GLASS_BORDER_RGBA,
+        caustic: bool = False,
+        win_w: int = 0,
+        win_h: int = 0,
     ) -> Any:
         """Fast horizontal 3-slice of a cached glass panel for silky 45-60fps glide animations."""
         from PIL import Image, ImageTk
@@ -1644,8 +1916,9 @@ class AmbientMeshEngine:
         h = max(10, int(h))
         base_w = max(w, int(base_w))
         base_r = max(2, min(int(r), min(base_w, h) // 2))
+        opaque = is_opaque_mode()
 
-        base_key = (base_w, h, base_r, root_x, root_y, tint_rgba, border_rgba, True, True, False)
+        base_key = (base_w, h, base_r, root_x, root_y, win_w, win_h, tint_rgba, border_rgba, True, caustic, False, opaque)
         base_pil = self._panel_img_cache.get(base_key)
         if base_pil is None:
             # Populate the base panel in cache cleanly
@@ -1658,12 +1931,14 @@ class AmbientMeshEngine:
                 tint_rgba=tint_rgba,
                 border_rgba=border_rgba,
                 specular=True,
-                caustic=True,
+                caustic=caustic,
                 fast=False,
+                win_w=win_w,
+                win_h=win_h,
             )
             base_pil = self._panel_img_cache.get(base_key)
         if base_pil is None:
-            return self.create_glass_panel(w, h, r, root_x, root_y, tint_rgba, border_rgba, True, True, fast=True)
+            return self.create_glass_panel(w, h, r, root_x, root_y, tint_rgba, border_rgba, True, caustic, fast=True, win_w=win_w, win_h=win_h)
         self._panel_img_cache.move_to_end(base_key)
         if w == base_w:
             return ImageTk.PhotoImage(base_pil)
@@ -1676,14 +1951,43 @@ class AmbientMeshEngine:
         out.paste(base_pil.crop((base_w - edge, 0, base_w, h)), (left_w, 0))
         return ImageTk.PhotoImage(out)
 
-    def _get_tinted_mesh(self, tint_rgba: tuple[int, int, int, int]) -> Any:
-        cached = self._tinted_mesh_cache.get(tint_rgba)
+    def _get_tinted_mesh(
+        self,
+        tint_rgba: tuple[int, int, int, int],
+        win_w: int = 0,
+        win_h: int = 0,
+    ) -> Any:
+        opaque = is_opaque_mode()
+        tw = max(self.width, int(win_w)) if win_w > 0 else self.width
+        th = max(self.height, int(win_h)) if win_h > 0 else self.height
+        cache_key = (tint_rgba, tw, th, opaque)
+        cached = self._tinted_mesh_cache.get(cache_key)
         if cached is None:
             from PIL import Image
-            mesh = self.get_mesh_image().convert("RGBA")
-            tint = Image.new("RGBA", mesh.size, tint_rgba)
-            cached = Image.alpha_composite(mesh, tint)
-            self._tinted_mesh_cache[tint_rgba] = cached
+            if opaque:
+                # Flat solid surfaces derived over #0a0d14 when opaque mode is active
+                base = Image.new("RGBA", (tw, th), (10, 13, 20, 255))
+                if tint_rgba == TABLE_SURFACE_RGBA:
+                    fill_col = (12, 16, 25, 255)
+                elif tint_rgba == GLASS_FILL_RGBA:
+                    fill_col = (18, 23, 34, 255)
+                elif tint_rgba == SUNKEN_SURFACE_RGBA:
+                    fill_col = (8, 11, 17, 255)
+                else:
+                    tint = Image.new("RGBA", base.size, tint_rgba)
+                    cached = Image.alpha_composite(base, tint)
+                    self._tinted_mesh_cache[cache_key] = cached
+                    return cached
+                cached = Image.new("RGBA", base.size, fill_col)
+            else:
+                mesh = self.get_mesh_image().convert("RGBA")
+                if mesh.size != (tw, th):
+                    mesh = mesh.resize((tw, th), Image.Resampling.BILINEAR)
+                tint = Image.new("RGBA", mesh.size, tint_rgba)
+                cached = Image.alpha_composite(mesh, tint)
+            while len(self._tinted_mesh_cache) > 20:
+                self._tinted_mesh_cache.pop(next(iter(self._tinted_mesh_cache)))
+            self._tinted_mesh_cache[cache_key] = cached
         return cached
 
     def create_glass_backdrop(
@@ -1692,7 +1996,9 @@ class AmbientMeshEngine:
         h: int,
         root_x: int = 0,
         root_y: int = 0,
-        tint_rgba: tuple[int, int, int, int] = (8, 12, 20, 165),
+        tint_rgba: tuple[int, int, int, int] = GLASS_FILL_RGBA,
+        win_w: int = 0,
+        win_h: int = 0,
     ) -> Any:
         """Generates a coordinate-aligned rectangular frosted mesh backdrop (no border/mask)
         so inner table widgets seamlessly blend with an enclosing Liquid Glass container.
@@ -1701,13 +2007,14 @@ class AmbientMeshEngine:
 
         w = max(2, int(w))
         h = max(2, int(h))
-        bkey = (w, h, root_x, root_y, tint_rgba)
+        opaque = is_opaque_mode()
+        bkey = (w, h, root_x, root_y, win_w, win_h, tint_rgba, opaque)
         cached_img = self._backdrop_img_cache.get(bkey)
         if cached_img is not None:
             self._backdrop_img_cache.move_to_end(bkey)
             return ImageTk.PhotoImage(cached_img)
 
-        tinted = self._get_tinted_mesh(tint_rgba)
+        tinted = self._get_tinted_mesh(tint_rgba, win_w=win_w, win_h=win_h)
         mw, mh = tinted.size
         cx1 = max(0, min(mw - w, root_x % (mw - w) if mw > w else 0))
         cy1 = max(0, min(mh - h, root_y % (mh - h) if mh > h else 0))
@@ -1724,9 +2031,11 @@ class AmbientMeshEngine:
         return ImageTk.PhotoImage(glass)
 
     def get_mesh_photo(self, master: Optional[tk.Misc] = None) -> Any:
-        if self._mesh_photo is None:
+        opaque = is_opaque_mode()
+        if self._mesh_photo is None or self._mesh_photo_opaque != opaque:
             from PIL import ImageTk
             self._mesh_photo = ImageTk.PhotoImage(self.get_mesh_image(), master=master)
+            self._mesh_photo_opaque = opaque
         return self._mesh_photo
 
     def notify_interaction(self):

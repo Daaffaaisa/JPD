@@ -19,6 +19,9 @@ import tkinter.font as tkfont
 
 from idm_gui.theme import (
     THEME,
+    GLASS_FILL_RGBA,
+    GLASS_BORDER_RGBA,
+    TABLE_SURFACE_RGBA,
     FONT_DISPLAY,
     FONT_FAMILY,
     FONT_HEADING,
@@ -34,7 +37,9 @@ from idm_gui.theme import (
     draw_round_rectangle,
     interpolate_color,
     is_reduced_motion,
+    is_opaque_mode,
     scale_px,
+    get_widget_root_coords,
     GlassThinScrollbar,
     Tooltip,
 )
@@ -88,11 +93,11 @@ class GlassTableView(tk.Frame):
         # Coalesced rendering: batch rapid item()/insert() updates into ONE viewport render
         self._render_scheduled: bool = False
         self._header_glass_photo: Optional[Any] = None
-        self._header_glass_key: Optional[tuple[int, int, int, int]] = None
+        self._header_glass_key: Optional[tuple[Any, ...]] = None
         self._viewport_glass_photo: Optional[Any] = None
-        self._viewport_glass_key: Optional[tuple[int, int, int, int]] = None
+        self._viewport_glass_key: Optional[tuple[Any, ...]] = None
         self._empty_card_photo: Optional[Any] = None
-        self._empty_card_key: Optional[tuple[int, int, int, int]] = None
+        self._empty_card_key: Optional[tuple[Any, ...]] = None
         self._empty_btn_bounds: Optional[tuple[int, int, int, int]] = None
 
         # Event callbacks registered via bind()
@@ -127,7 +132,7 @@ class GlassTableView(tk.Frame):
             width=8,
             bg=THEME["tree_bg"],  # Match container
             glass_backdrop=True,
-            tint_rgba=(8, 12, 20, 165),
+            tint_rgba=TABLE_SURFACE_RGBA,
         )
         self.scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
 
@@ -520,12 +525,12 @@ class GlassTableView(tk.Frame):
         if hw >= 10:
             try:
                 top_w = self.header_canvas.winfo_toplevel()
-                rx = max(0, self.header_canvas.winfo_rootx() - top_w.winfo_rootx())
-                ry = max(0, self.header_canvas.winfo_rooty() - top_w.winfo_rooty())
+                rx, ry, win_w, win_h = get_widget_root_coords(self.header_canvas)
                 sliding = getattr(self, "_sliding", False)
                 req_rx = 0 if sliding else rx
                 req_w = max(hw + rx, top_w.winfo_width() + 240) if sliding else hw
-                key = (req_w, hh, req_rx, ry)
+                opaque = is_opaque_mode()
+                key = (req_w, hh, req_rx, ry, win_w, win_h, opaque)
                 reuse_ok = (
                     sliding
                     and self._header_glass_key is not None
@@ -534,6 +539,9 @@ class GlassTableView(tk.Frame):
                     and self._header_glass_key[1] == hh
                     and self._header_glass_key[2] == 0
                     and abs(self._header_glass_key[3] - ry) <= 2
+                    and self._header_glass_key[4] == win_w
+                    and self._header_glass_key[5] == win_h
+                    and self._header_glass_key[6] == opaque
                 )
                 if not reuse_ok and (key != self._header_glass_key or self._header_glass_photo is None):
                     self._header_glass_photo = AmbientMeshEngine.get_shared().create_glass_backdrop(
@@ -541,7 +549,9 @@ class GlassTableView(tk.Frame):
                         h=hh,
                         root_x=req_rx,
                         root_y=ry,
-                        tint_rgba=(8, 12, 20, 165),
+                        tint_rgba=TABLE_SURFACE_RGBA,
+                        win_w=win_w,
+                        win_h=win_h,
                     )
                     self._header_glass_key = key
                 self.header_canvas.create_image(-rx if sliding else 0, 0, image=self._header_glass_photo, anchor=tk.NW)
@@ -628,26 +638,28 @@ class GlassTableView(tk.Frame):
             return
         try:
             top_w = self.viewport.winfo_toplevel()
-            rx = max(0, self.viewport.winfo_rootx() - top_w.winfo_rootx())
-            ry = max(0, self.viewport.winfo_rooty() - top_w.winfo_rooty())
+            rx, ry, win_w, win_h = get_widget_root_coords(self.viewport)
             sliding = getattr(self, "_sliding", False)
+            opaque = is_opaque_mode()
             prev_key = getattr(self, "_viewport_glass_key", None)
             if sliding and prev_key is not None and self.viewport.find_withtag("bg_mesh"):
-                pw, ph, prx, pry = prev_key
-                if pw >= vw + rx and ph == vh and prx == 0 and abs(pry - ry) <= 2:
+                pw, ph, prx, pry, pww, pwh, popq = prev_key
+                if pw >= vw + rx and ph == vh and prx == 0 and abs(pry - ry) <= 2 and pww == win_w and pwh == win_h and popq == opaque:
                     self.viewport.coords("bg_mesh", -rx, 0)
                     self.viewport.tag_lower("bg_mesh")
                     return
             req_rx = 0 if sliding else rx
             req_w = max(vw + rx, top_w.winfo_width() + 240) if sliding else vw
-            key = (req_w, vh, req_rx, ry)
+            key = (req_w, vh, req_rx, ry, win_w, win_h, opaque)
             if key != prev_key or self._viewport_glass_photo is None:
                 self._viewport_glass_photo = AmbientMeshEngine.get_shared().create_glass_backdrop(
                     w=req_w,
                     h=vh,
                     root_x=req_rx,
                     root_y=ry,
-                    tint_rgba=(8, 12, 20, 165),
+                    tint_rgba=TABLE_SURFACE_RGBA,
+                    win_w=win_w,
+                    win_h=win_h,
                 )
                 self._viewport_glass_key = key
                 old_bg = self.viewport.find_withtag("bg_mesh")
@@ -669,22 +681,33 @@ class GlassTableView(tk.Frame):
         is_hovered = item_id == self._hover_id
         rh = self.row_height
 
-        # 1. Row Background: Selected Glass / Hover Frosted / Alternating Subtle
+        # 1. Row Background: Selected Cyan Tint / Subtle Hover / Clean Hairline
         if is_selected:
-            # Luminous glass selected row: stipple dithering for container glass glow-through
-            self.viewport.create_rectangle(4, y + 2, vw - 4, y + rh - 2, fill="#1e4a7a", outline=THEME["accent_primary"], stipple="gray75", tags="row_item")
+            self.viewport.create_rectangle(
+                4,
+                y + 2,
+                vw - 4,
+                y + rh - 2,
+                fill=THEME["selected_fill"],
+                outline=THEME["selected_border"],
+                width=1,
+                tags="row_item",
+            )
             # Left cyan active indicator pip
             self.viewport.create_rectangle(4, y + 6, 7, y + rh - 6, fill=THEME["accent_glow"], outline="", tags="row_item")
         elif is_hovered:
-            # Frosted glass hover highlight: stipple dithering for container glass glow-through
-            self.viewport.create_rectangle(4, y + 2, vw - 4, y + rh - 2, fill="#2a4064", outline=THEME["glass_border"], stipple="gray50", tags="row_item")
+            self.viewport.create_rectangle(
+                4,
+                y + 2,
+                vw - 4,
+                y + rh - 2,
+                fill="#171e2b",
+                outline=THEME["border"],
+                stipple="gray50",
+                tags="row_item",
+            )
         else:
-            is_even = row_idx % 2 == 0
-            # Semi-transparent look via stipple dithering (Tk has no per-item alpha);
-            # lets the container glass panel glow through while keeping text contrast.
-            # Use theme-based colors that work with the TactileTableContainer glass (tree_bg base)
-            bg_col = "#182338" if is_even else "#0f1626"  # Slightly darker, works with container glass
-            self.viewport.create_rectangle(4, y + 2, vw - 4, y + rh - 2, fill=bg_col, outline="", stipple="gray50", tags="row_item")
+            self.viewport.create_line(12, y + rh - 1, max(12, vw - 12), y + rh - 1, fill=THEME["border"], tags="row_item")
 
         # 2. Extract Values
         fn = str(values[0]) if len(values) > 0 else ""
@@ -737,7 +760,7 @@ class GlassTableView(tk.Frame):
         by = mid_y - (bar_h // 2)
 
         # Trough capsule
-        draw_round_rectangle(self.viewport, bx, by, bx + bar_w, by + bar_h, r=3, fill="#0c1422", outline="#1a273c", width=1, tags="row_item")
+        draw_round_rectangle(self.viewport, bx, by, bx + bar_w, by + bar_h, r=3, fill=THEME["progress_bg"], outline=THEME["border"], width=1, tags="row_item")
 
         # Progress Fill
         fill_w = max(0, min(bar_w, int(bar_w * pct_float)))
@@ -782,9 +805,9 @@ class GlassTableView(tk.Frame):
         if vw >= 60 and vh >= 60:
             try:
                 top_w = self.viewport.winfo_toplevel()
-                rx = max(0, self.viewport.winfo_rootx() - top_w.winfo_rootx() + x1)
-                ry = max(0, self.viewport.winfo_rooty() - top_w.winfo_rooty() + y1)
-                key = (card_w, card_h, rx, ry)
+                vx, vy, win_w, win_h = get_widget_root_coords(self.viewport)
+                rx, ry = vx + x1, vy + y1
+                key = (card_w, card_h, rx, ry, win_w, win_h, is_opaque_mode())
                 if key != self._empty_card_key or self._empty_card_photo is None:
                     self._empty_card_photo = AmbientMeshEngine.get_shared().create_glass_panel(
                         w=card_w,
@@ -792,10 +815,12 @@ class GlassTableView(tk.Frame):
                         r=RADIUS_LG,
                         root_x=rx,
                         root_y=ry,
-                        tint_rgba=(12, 20, 34, 155),
-                        border_rgba=(70, 110, 170, 190),
+                        tint_rgba=GLASS_FILL_RGBA,
+                        border_rgba=GLASS_BORDER_RGBA,
                         specular=True,
-                        caustic=True,
+                        caustic=False,
+                        win_w=win_w,
+                        win_h=win_h,
                     )
                     self._empty_card_key = key
                 self.viewport.create_image(x1, y1, image=self._empty_card_photo, anchor=tk.NW, tags="empty_state")
@@ -830,7 +855,7 @@ class GlassTableView(tk.Frame):
         by2 = by1 + btn_h
         self._empty_btn_bounds = (bx1, by1, bx2, by2)
         draw_round_rectangle(self.viewport, bx1, by1, bx2, by2, r=15, fill=THEME["accent_primary"], outline=THEME["accent_glow"], tags=("empty_state", "empty_btn"))
-        self.viewport.create_text(cx, by1 + (btn_h // 2), text=tr("empty_btn"), font=(FONT_DISPLAY, 8, "bold"), fill="#ffffff", anchor=tk.CENTER, tags=("empty_state", "empty_btn"))
+        self.viewport.create_text(cx, by1 + (btn_h // 2), text=tr("empty_btn"), font=(FONT_DISPLAY, 8, "bold"), fill=THEME["accent_fg"], anchor=tk.CENTER, tags=("empty_state", "empty_btn"))
 
     # =========================================================================
     # SHIMMER WAVE ANIMATION LOOP

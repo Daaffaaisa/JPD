@@ -6,6 +6,7 @@ from unittest.mock import MagicMock
 from idm_core.engine import DownloadEngine, DownloadResult
 
 
+@pytest.mark.timeout(10)
 def test_engine_invokes_part_progress_callback(tmp_path):
     engine = DownloadEngine()
     test_file = str(tmp_path / "stream_test.bin")

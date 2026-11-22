@@ -1117,8 +1117,8 @@ class OptionsDialog:
         self.top = tk.Toplevel(self.parent)
         apply_window_icon(self.top)
         self.top.title(tr("dlg_opts_title"))
-        self.top.geometry("620x590")
-        self.top.minsize(580, 520)
+        self.top.geometry("620x630")
+        self.top.minsize(580, 560)
         self.top.resizable(True, True)
         self.top.configure(bg=THEME["surface"])
         self.top.bind("<Escape>", lambda e: self.top.destroy())
@@ -1133,8 +1133,8 @@ class OptionsDialog:
             screen_w = self.top.winfo_screenwidth()
             screen_h = self.top.winfo_screenheight()
             x = max(0, (screen_w - 620) // 2)
-            y = max(0, (screen_h - 590) // 2)
-            self.top.geometry(f"620x590+{x}+{y}")
+            y = max(0, (screen_h - 630) // 2)
+            self.top.geometry(f"620x630+{x}+{y}")
             self.top.deiconify()
             self.top.lift()
             self.top.focus_force()
@@ -1325,18 +1325,25 @@ class OptionsDialog:
         ).pack(anchor=tk.W, pady=2)
 
         self.cb_clipboard_var = tk.BooleanVar(value=self.sm.data.get("monitor_clipboard", True))
-        tk.Checkbutton(
-            tab_general,
-            text=tr("chk_clipboard"),
-            variable=self.cb_clipboard_var,
-            bg=BG,
-            fg=FG,
-            selectcolor=ENTRY_BG,
-            activebackground=BG,
-            activeforeground=FG,
-            font=("Segoe UI", 9),
-            takefocus=True,
-        ).pack(anchor=tk.W, pady=2)
+        self.cb_reduced_motion_var = tk.BooleanVar(value=self.sm.get_reduced_motion())
+        self.cb_opaque_mode_var = tk.BooleanVar(value=self.sm.get_opaque_mode())
+        for text_key, var in (
+            ("chk_clipboard", self.cb_clipboard_var),
+            ("chk_reduced_motion", self.cb_reduced_motion_var),
+            ("chk_opaque_mode", self.cb_opaque_mode_var),
+        ):
+            tk.Checkbutton(
+                tab_general,
+                text=tr(text_key),
+                variable=var,
+                bg=BG,
+                fg=FG,
+                selectcolor=ENTRY_BG,
+                activebackground=BG,
+                activeforeground=FG,
+                font=("Segoe UI", 9),
+                takefocus=True,
+            ).pack(anchor=tk.W, pady=2)
 
         # Focus first focusable widget after UI is built
         self.top.after(50, self._focus_first_widget)
@@ -1558,6 +1565,8 @@ class OptionsDialog:
             self.sm.set_confirm_on_delete(bool(self.cb_confirm_del_var.get()))
             self.sm.set_autoclose_progress(bool(self.cb_autoclose_progress_var.get()))
             self.sm.data["monitor_clipboard"] = bool(self.cb_clipboard_var.get())
+            self.sm.data["reduced_motion"] = bool(self.cb_reduced_motion_var.get())
+            self.sm.data["opaque_mode"] = bool(self.cb_opaque_mode_var.get())
             self.sm.data["file_types"] = self.exts_entry.get("1.0", tk.END).strip()
             self.sm.data["exceptions"] = self.exceptions_var.get().strip()
             self.sm.data["temp_dir"] = self.temp_var.get().strip()
