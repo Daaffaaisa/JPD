@@ -122,6 +122,23 @@ def test_stage_a_settings_and_options_dialog_persist_motion_and_opaque(tk_root, 
         assert is_opaque_mode() is True
 
 
+def test_stage_a_search_resize_keeps_placeholder_clean(tk_root):
+    from idm_gui.theme import GlassSearchEntry
+
+    seen = []
+    entry = GlassSearchEntry(tk_root, placeholder="Search downloads...", on_change=lambda v: seen.append(v), width=220)
+    entry.pack()
+    tk_root.update_idletasks()
+    assert entry.get() == ""
+
+    entry.resize(130)
+    assert entry.get() == ""
+    assert all(v == "" for v in seen)
+
+    entry.resize(260)
+    assert entry.get() == ""
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Win32 DWM dark titlebar applies only on Windows")
 def test_stage_a_dwm_dark_titlebar_lifecycle():
     root = tk.Tk()

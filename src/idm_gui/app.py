@@ -4641,10 +4641,15 @@ class IDMGUIApp:
                 tasks = [t for t in tasks if expected in self._detect_category(t.url, t.output_path).lower()]
 
         # Filter by search query if active
-        if hasattr(self, "search_var") and self.search_var:
-            query = self.search_var.get().strip().lower()
-            if query and query not in ("cari unduhan...", "search downloads..."):
-                tasks = [t for t in tasks if query in os.path.basename(t.output_path).lower() or query in (t.url or "").lower()]
+        query = ""
+        if hasattr(self, "search_entry_capsule") and self.search_entry_capsule:
+            query = self.search_entry_capsule.get().strip().lower()
+        elif hasattr(self, "search_var") and self.search_var:
+            raw_q = self.search_var.get().strip().lower()
+            if raw_q not in ("cari unduhan...", "search downloads...", "cari...", "search..."):
+                query = raw_q
+        if query:
+            tasks = [t for t in tasks if query in os.path.basename(t.output_path).lower() or query in (t.url or "").lower()]
 
         total_speed = 0.0
         active_count = 0
@@ -5366,11 +5371,22 @@ class IDMGUIApp:
             ]
 
             if hasattr(self, "search_entry") and self.search_entry:
-                cur_s = self.search_entry.get().strip()
-                if cur_s in ("Cari unduhan...", "Search downloads...", ""):
-                    self.search_entry.delete(0, tk.END)
-                    self.search_entry.insert(0, tr("tb_search_placeholder"))
-                    self.search_entry.config(fg=THEME["text_secondary"])
+                new_ph = tr("tb_search_placeholder")
+                if hasattr(self, "search_entry_capsule") and self.search_entry_capsule:
+                    old_ph = self.search_entry_capsule.placeholder
+                    cur_raw = self.search_entry.get().strip()
+                    self.search_entry_capsule._full_placeholder = new_ph
+                    self.search_entry_capsule.placeholder = new_ph
+                    if cur_raw in (old_ph, "Cari unduhan...", "Search downloads...", "Cari...", "Search...", ""):
+                        self.search_entry.delete(0, tk.END)
+                        self.search_entry.insert(0, new_ph)
+                        self.search_entry.config(fg=THEME["text_secondary"])
+                else:
+                    cur_s = self.search_entry.get().strip()
+                    if cur_s in ("Cari unduhan...", "Search downloads...", ""):
+                        self.search_entry.delete(0, tk.END)
+                        self.search_entry.insert(0, new_ph)
+                        self.search_entry.config(fg=THEME["text_secondary"])
         except Exception:
             pass
 

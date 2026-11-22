@@ -1398,6 +1398,7 @@ class GlassSearchEntry(tk.Canvas):
         super().__init__(parent, width=width, height=height, bg=bg, highlightthickness=0, **kwargs)
         self.entry_width = width
         self.entry_height = height
+        self._full_placeholder = placeholder
         self.placeholder = placeholder
         self.on_change = on_change
         self.is_focused = False
@@ -1491,19 +1492,22 @@ class GlassSearchEntry(tk.Canvas):
         # Hardcoded char-width mapping to prevent overflow at small sizes
         if new_width <= 120:
             char_width = 8
-            short_placeholder = "Search..."
+            short_placeholder = "Cari..." if "Cari" in self._full_placeholder else "Search..."
         elif new_width <= 140:
             char_width = 10
-            short_placeholder = "Search..."
+            short_placeholder = "Cari..." if "Cari" in self._full_placeholder else "Search..."
         elif new_width <= 175:
             char_width = 14
-            short_placeholder = "Search downloads..."
+            short_placeholder = self._full_placeholder
         else:
             char_width = 24
-            short_placeholder = "Search downloads..."
+            short_placeholder = self._full_placeholder
         self.entry.config(width=char_width)
-        # Update placeholder text to fit available space
-        if not self.is_focused:
+        # Update placeholder cleanly without triggering spurious search filters
+        cur_txt = self.entry.get()
+        is_showing_ph = cur_txt in (self.placeholder, self._full_placeholder, "Search...", "Search downloads...", "Cari...", "")
+        self.placeholder = short_placeholder
+        if not self.is_focused and is_showing_ph and cur_txt != short_placeholder:
             self.entry.delete(0, tk.END)
             self.entry.insert(0, short_placeholder)
         # Re-anchor the entry window: reserve icon zone (left 32px) and clear zone (right 32px)
