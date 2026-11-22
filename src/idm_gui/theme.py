@@ -608,10 +608,10 @@ class Tooltip:
             self.tip_window = None
 
 
-def draw_round_rectangle(canvas: tk.Canvas, x1: int, y1: int, x2: int, y2: int, r: int = 8, fill: str = "", outline: str = "", width: int = 1, **kwargs):
-    """Draws a smooth anti-aliased rounded rectangle on a Tkinter Canvas."""
-    r = min(r, abs(x2 - x1) // 2, abs(y2 - y1) // 2)
-    points = [
+def round_rectangle_points(x1: int, y1: int, x2: int, y2: int, r: int = 8) -> list[int]:
+    """Computes polygon control points for a smooth rounded rectangle."""
+    r = max(0, min(r, abs(x2 - x1) // 2, abs(y2 - y1) // 2))
+    return [
         x1 + r, y1,
         x2 - r, y1,
         x2, y1,
@@ -625,6 +625,11 @@ def draw_round_rectangle(canvas: tk.Canvas, x1: int, y1: int, x2: int, y2: int, 
         x1, y1 + r,
         x1, y1,
     ]
+
+
+def draw_round_rectangle(canvas: tk.Canvas, x1: int, y1: int, x2: int, y2: int, r: int = 8, fill: str = "", outline: str = "", width: int = 1, **kwargs):
+    """Draws a smooth anti-aliased rounded rectangle on a Tkinter Canvas."""
+    points = round_rectangle_points(x1, y1, x2, y2, r)
     return canvas.create_polygon(points, fill=fill, outline=outline, width=width, smooth=True, **kwargs)
 
 
@@ -1385,23 +1390,37 @@ class GlassThinScrollbar(tk.Canvas):
                 h_cur = self.winfo_height()
                 if w_cur >= 2 and h_cur >= 10:
                     top_w = self.winfo_toplevel()
+                    resizing = bool(getattr(top_w, "_window_resizing", False))
                     rx = max(0, self.winfo_rootx() - top_w.winfo_rootx())
                     ry = max(0, self.winfo_rooty() - top_w.winfo_rooty())
-                    key = (w_cur, h_cur, rx, ry, is_opaque_mode())
-                    if key != self._bg_cache_key:
+                    qrx = (rx // 16) * 16
+                    qry = (ry // 16) * 16
+                    qw = ((w_cur + 15) // 16) * 16
+                    qh = ((h_cur + 15) // 16) * 16
+                    opaque = is_opaque_mode()
+                    reuse_ok = False
+                    if resizing and self._bg_cache_key is not None and self.find_withtag("bg_mesh"):
+                        pw, ph, _prx, _pry, popq = self._bg_cache_key
+                        reuse_ok = pw >= w_cur and ph >= h_cur and popq == opaque
+                    key = (qw, qh, qrx, qry, opaque)
+                    if not reuse_ok and key != self._bg_cache_key:
                         self._bg_photo = AmbientMeshEngine.get_shared().create_glass_backdrop(
-                            w=w_cur,
-                            h=h_cur,
-                            root_x=rx,
-                            root_y=ry,
+                            w=qw,
+                            h=qh,
+                            root_x=qrx,
+                            root_y=qry,
                             tint_rgba=self.tint_rgba,
+                            master=self,
                         )
                         self._bg_cache_key = key
                         old_bg = self.find_withtag("bg_mesh")
-                        self.create_image(0, 0, image=self._bg_photo, anchor=tk.NW, tags="bg_mesh")
-                        self.tag_lower("bg_mesh")
                         if old_bg:
-                            self.delete(*old_bg)
+                            self.itemconfigure(old_bg[0], image=self._bg_photo)
+                            if len(old_bg) > 1:
+                                self.delete(*old_bg[1:])
+                        else:
+                            self.create_image(0, 0, image=self._bg_photo, anchor=tk.NW, tags="bg_mesh")
+                        self.tag_lower("bg_mesh")
             except Exception:
                 pass
         self.delete("thumb")
@@ -1532,6 +1551,9 @@ class GlassSearchEntry(tk.Canvas):
 
     def resize(self, new_width: int):
         """Resize capsule and re-anchor the embedded entry window."""
+        if new_width == self.entry_width and getattr(self, "_last_resize_ph", None) == self._full_placeholder:
+            return
+        self._last_resize_ph = self._full_placeholder
         self.entry_width = new_width
         self.config(width=new_width)
         # Hardcoded char-width mapping to prevent overflow at small sizes
@@ -1818,28 +1840,85 @@ class AmbientMeshEngine:
         fast: bool = False,
         win_w: int = 0,
         win_h: int = 0,
+        opaque_bg: Optional[tuple[int, int, int]] = None,
+        master: Optional[tk.Misc] = None,
     ) -> Any:
-        """Generates an authentic translucent Liquid Glass PhotoImage cropped from the mesh
+        """Generates an authentic translucent Liquid Glass PhotoImage cropped from the mesh."""
+        from PIL import ImageTk
+
+        glass = self.create_glass_panel_pil(
+            w=w,
+            h=h,
+            r=r,
+            root_x=root_x,
+            root_y=root_y,
+            tint_rgba=tint_rgba,
+            border_rgba=border_rgba,
+            specular=specular,
+            caustic=caustic,
+            fast=fast,
+            win_w=win_w,
+            win_h=win_h,
+            opaque_bg=opaque_bg,
+        )
+        return ImageTk.PhotoImage(glass, master=master)
+
+    def _finalize_panel_pil(self, glass: Any, cache_key: tuple[Any, ...], opaque_bg: Optional[tuple[int, int, int]]) -> Any:
+        if opaque_bg is not None and glass.mode == "RGBA":
+            from PIL import Image
+            out = Image.new("RGB", glass.size, opaque_bg)
+            out.paste(glass, mask=glass.getchannel("A"))
+            glass = out
+        self._panel_img_cache[cache_key] = glass
+        while len(self._panel_img_cache) > 72:
+            self._panel_img_cache.popitem(last=False)
+        return glass
+
+    def create_glass_panel_pil(
+        self,
+        w: int,
+        h: int,
+        r: int,
+        root_x: int = 0,
+        root_y: int = 0,
+        tint_rgba: tuple[int, int, int, int] = GLASS_FILL_RGBA,
+        border_rgba: tuple[int, int, int, int] = GLASS_BORDER_RGBA,
+        specular: bool = True,
+        caustic: bool = False,
+        fast: bool = False,
+        win_w: int = 0,
+        win_h: int = 0,
+        opaque_bg: Optional[tuple[int, int, int]] = None,
+    ) -> Any:
+        """Generates an authentic translucent Liquid Glass PIL Image cropped from the mesh
         (or solid surface when opaque_mode is active).
         """
-        from PIL import Image, ImageDraw, ImageChops, ImageTk
+        from PIL import Image, ImageDraw, ImageChops
 
         w = max(10, int(w))
         h = max(10, int(h))
         r = max(2, min(int(r), min(w, h) // 2))
+        qrx = (max(0, int(root_x)) // 16) * 16
+        qry = (max(0, int(root_y)) // 16) * 16
         opaque = is_opaque_mode()
 
-        cache_key = (w, h, r, root_x, root_y, win_w, win_h, tint_rgba, border_rgba, specular, caustic, fast, opaque)
+        cache_key = (w, h, r, qrx, qry, tint_rgba, border_rgba, specular, caustic, fast, opaque, opaque_bg)
         cached_img = self._panel_img_cache.get(cache_key)
         if cached_img is not None:
             self._panel_img_cache.move_to_end(cache_key)
-            return ImageTk.PhotoImage(cached_img)
+            return cached_img
 
-        tinted = self._get_tinted_mesh(tint_rgba, win_w=win_w, win_h=win_h)
+        tinted = self._get_tinted_mesh(tint_rgba)
         mw, mh = tinted.size
-        cx1 = max(0, min(mw - w, root_x)) if mw > w else 0
-        cy1 = max(0, min(mh - h, root_y)) if mh > h else 0
-        glass = tinted.crop((cx1, cy1, cx1 + w, cy1 + h)).copy()
+        cx1 = max(0, min(mw - min(w, mw), qrx))
+        cy1 = max(0, min(mh - min(h, mh), qry))
+        cx2 = min(mw, cx1 + w)
+        cy2 = min(mh, cy1 + h)
+        glass = tinted.crop((cx1, cy1, cx2, cy2))
+        if glass.size != (w, h):
+            glass = glass.resize((w, h), Image.Resampling.BILINEAR)
+        else:
+            glass = glass.copy()
 
         if fast:
             # Lightweight 1x rounded silhouette + hairline border (~1-3ms)
@@ -1852,10 +1931,7 @@ class AmbientMeshEngine:
                 d_f.line([r, 1, w - r, 1], fill=(255, 255, 255, 42), width=1)
             if caustic and w > 2 * r and h > 10:
                 d_f.line([r, h - 2, w - r, h - 2], fill=(86, 204, 242, 48), width=1)
-            self._panel_img_cache[cache_key] = glass
-            while len(self._panel_img_cache) > 72:
-                self._panel_img_cache.popitem(last=False)
-            return ImageTk.PhotoImage(glass)
+            return self._finalize_panel_pil(glass, cache_key, opaque_bg)
 
         # Fast 3x SSAA corner-template composition (10-15x faster than full-canvas 2x/3x LANCZOS at 1080p!)
         pad = r + 2
@@ -1884,10 +1960,7 @@ class AmbientMeshEngine:
                 glass.alpha_composite(v_strip, (0, pad))
                 glass.alpha_composite(v_strip, (w - 1, pad))
 
-            self._panel_img_cache[cache_key] = glass
-            while len(self._panel_img_cache) > 72:
-                self._panel_img_cache.popitem(last=False)
-            return ImageTk.PhotoImage(glass)
+            return self._finalize_panel_pil(glass, cache_key, opaque_bg)
 
         # Fallback full supersampled path for tiny panels (< 2*pad+4)
         scale = 2 if (w * h > 120_000) else 3
@@ -1949,10 +2022,70 @@ class AmbientMeshEngine:
             caust_curved = caust_img.resize((w, strip_1x), Image.Resampling.BILINEAR)
             glass.alpha_composite(caust_curved, dest=(0, h - strip_1x))
 
-        self._panel_img_cache[cache_key] = glass
-        while len(self._panel_img_cache) > 72:
-            self._panel_img_cache.popitem(last=False)
-        return ImageTk.PhotoImage(glass)
+        return self._finalize_panel_pil(glass, cache_key, opaque_bg)
+
+    def create_9slice_panel_photo(
+        self,
+        base_pil: Any,
+        w: int,
+        h: int,
+        r: int,
+        master: Optional[tk.Misc] = None,
+    ) -> Any:
+        """Ultra-fast 9-slice resize of an existing full-quality PIL glass panel for
+        responsive drag previews (~0.25 ms, preserving frosted mesh and SSAA borders)."""
+        from PIL import Image, ImageTk
+
+        w = max(10, int(w))
+        h = max(10, int(h))
+        bw, bh = base_pil.size
+        if w == bw and h == bh:
+            return ImageTk.PhotoImage(base_pil, master=master)
+
+        pad = max(2, min(int(r) + 2, bw // 2 - 1, bh // 2 - 1, w // 2 - 1, h // 2 - 1))
+        if pad < 2:
+            return ImageTk.PhotoImage(base_pil.resize((w, h), Image.Resampling.BILINEAR), master=master)
+
+        out = Image.new("RGBA", (w, h))
+        mid_sw = bw - 2 * pad
+        mid_sh = bh - 2 * pad
+        mid_dw = w - 2 * pad
+        mid_dh = h - 2 * pad
+
+        # Corners (unchanged 3x SSAA pixels)
+        out.paste(base_pil.crop((0, 0, pad, pad)), (0, 0))
+        out.paste(base_pil.crop((bw - pad, 0, bw, pad)), (w - pad, 0))
+        out.paste(base_pil.crop((0, bh - pad, pad, bh)), (0, h - pad))
+        out.paste(base_pil.crop((bw - pad, bh - pad, bw, bh)), (w - pad, h - pad))
+
+        # Horizontal top/bottom border strips
+        if mid_dw > 0 and mid_sw > 0:
+            top_strip = base_pil.crop((pad, 0, bw - pad, pad))
+            bot_strip = base_pil.crop((pad, bh - pad, bw - pad, bh))
+            if mid_dw != mid_sw:
+                top_strip = top_strip.resize((mid_dw, pad), Image.Resampling.BILINEAR)
+                bot_strip = bot_strip.resize((mid_dw, pad), Image.Resampling.BILINEAR)
+            out.paste(top_strip, (pad, 0))
+            out.paste(bot_strip, (pad, h - pad))
+
+        # Vertical left/right border strips
+        if mid_dh > 0 and mid_sh > 0:
+            left_strip = base_pil.crop((0, pad, pad, bh - pad))
+            right_strip = base_pil.crop((bw - pad, pad, bw, bh - pad))
+            if mid_dh != mid_sh:
+                left_strip = left_strip.resize((pad, mid_dh), Image.Resampling.BILINEAR)
+                right_strip = right_strip.resize((pad, mid_dh), Image.Resampling.BILINEAR)
+            out.paste(left_strip, (0, pad))
+            out.paste(right_strip, (w - pad, pad))
+
+        # Frosted mesh center interior
+        if mid_dw > 0 and mid_dh > 0 and mid_sw > 0 and mid_sh > 0:
+            center = base_pil.crop((pad, pad, bw - pad, bh - pad))
+            if mid_dw != mid_sw or mid_dh != mid_sh:
+                center = center.resize((mid_dw, mid_dh), Image.Resampling.BILINEAR)
+            out.paste(center, (pad, pad))
+
+        return ImageTk.PhotoImage(out, master=master)
 
     def create_sliced_panel_photo(
         self,
@@ -1967,6 +2100,7 @@ class AmbientMeshEngine:
         caustic: bool = False,
         win_w: int = 0,
         win_h: int = 0,
+        master: Optional[tk.Misc] = None,
     ) -> Any:
         """Fast horizontal 3-slice of a cached glass panel for silky 45-60fps glide animations."""
         from PIL import Image, ImageTk
@@ -1975,9 +2109,11 @@ class AmbientMeshEngine:
         h = max(10, int(h))
         base_w = max(w, int(base_w))
         base_r = max(2, min(int(r), min(base_w, h) // 2))
+        qrx = (max(0, int(root_x)) // 16) * 16
+        qry = (max(0, int(root_y)) // 16) * 16
         opaque = is_opaque_mode()
 
-        base_key = (base_w, h, base_r, root_x, root_y, win_w, win_h, tint_rgba, border_rgba, True, caustic, False, opaque)
+        base_key = (base_w, h, base_r, qrx, qry, tint_rgba, border_rgba, True, caustic, False, opaque, None)
         base_pil = self._panel_img_cache.get(base_key)
         if base_pil is None:
             # Populate the base panel in cache cleanly
@@ -1985,22 +2121,20 @@ class AmbientMeshEngine:
                 w=base_w,
                 h=h,
                 r=base_r,
-                root_x=root_x,
-                root_y=root_y,
+                root_x=qrx,
+                root_y=qry,
                 tint_rgba=tint_rgba,
                 border_rgba=border_rgba,
                 specular=True,
                 caustic=caustic,
                 fast=False,
-                win_w=win_w,
-                win_h=win_h,
             )
             base_pil = self._panel_img_cache.get(base_key)
         if base_pil is None:
-            return self.create_glass_panel(w, h, r, root_x, root_y, tint_rgba, border_rgba, True, caustic, fast=True, win_w=win_w, win_h=win_h)
+            return self.create_glass_panel(w, h, r, qrx, qry, tint_rgba, border_rgba, True, caustic, fast=True, master=master)
         self._panel_img_cache.move_to_end(base_key)
         if w == base_w:
-            return ImageTk.PhotoImage(base_pil)
+            return ImageTk.PhotoImage(base_pil, master=master)
 
         edge = max(4, min(r + 2, w // 2))
         left_w = max(0, w - edge)
@@ -2008,7 +2142,7 @@ class AmbientMeshEngine:
         if left_w > 0:
             out.paste(base_pil.crop((0, 0, left_w, h)), (0, 0))
         out.paste(base_pil.crop((base_w - edge, 0, base_w, h)), (left_w, 0))
-        return ImageTk.PhotoImage(out)
+        return ImageTk.PhotoImage(out, master=master)
 
     def _get_tinted_mesh(
         self,
@@ -2016,34 +2150,35 @@ class AmbientMeshEngine:
         win_w: int = 0,
         win_h: int = 0,
     ) -> Any:
+        # Keep the tinted master at a fixed mesh size so window resizes never invalidate
+        # unrelated panels or regenerate large full-window PIL buffers on every configure step.
         opaque = is_opaque_mode()
-        tw = max(self.width, int(win_w)) if win_w > 0 else self.width
-        th = max(self.height, int(win_h)) if win_h > 0 else self.height
+        tw, th = self.width, self.height
         cache_key = (tint_rgba, tw, th, opaque)
         cached = self._tinted_mesh_cache.get(cache_key)
         if cached is None:
             from PIL import Image
             if opaque:
                 # Flat solid surfaces derived over #0a0d14 when opaque mode is active
-                base = Image.new("RGBA", (tw, th), (10, 13, 20, 255))
                 if tint_rgba == TABLE_SURFACE_RGBA:
-                    fill_col = (12, 16, 25, 255)
+                    fill_col = (12, 16, 25)
                 elif tint_rgba == GLASS_FILL_RGBA:
-                    fill_col = (18, 23, 34, 255)
+                    fill_col = (18, 23, 34)
                 elif tint_rgba == SUNKEN_SURFACE_RGBA:
-                    fill_col = (8, 11, 17, 255)
+                    fill_col = (8, 11, 17)
                 else:
+                    base = Image.new("RGBA", (tw, th), (10, 13, 20, 255))
                     tint = Image.new("RGBA", base.size, tint_rgba)
-                    cached = Image.alpha_composite(base, tint)
+                    cached = Image.alpha_composite(base, tint).convert("RGB")
                     self._tinted_mesh_cache[cache_key] = cached
                     return cached
-                cached = Image.new("RGBA", base.size, fill_col)
+                cached = Image.new("RGB", (tw, th), fill_col)
             else:
                 mesh = self.get_mesh_image().convert("RGBA")
                 if mesh.size != (tw, th):
                     mesh = mesh.resize((tw, th), Image.Resampling.BILINEAR)
                 tint = Image.new("RGBA", mesh.size, tint_rgba)
-                cached = Image.alpha_composite(mesh, tint)
+                cached = Image.alpha_composite(mesh, tint).convert("RGB")
             while len(self._tinted_mesh_cache) > 20:
                 self._tinted_mesh_cache.pop(next(iter(self._tinted_mesh_cache)))
             self._tinted_mesh_cache[cache_key] = cached
@@ -2058,6 +2193,7 @@ class AmbientMeshEngine:
         tint_rgba: tuple[int, int, int, int] = GLASS_FILL_RGBA,
         win_w: int = 0,
         win_h: int = 0,
+        master: Optional[tk.Misc] = None,
     ) -> Any:
         """Generates a coordinate-aligned rectangular frosted mesh backdrop (no border/mask)
         so inner table widgets seamlessly blend with an enclosing Liquid Glass container.
@@ -2066,28 +2202,32 @@ class AmbientMeshEngine:
 
         w = max(2, int(w))
         h = max(2, int(h))
+        qw = ((w + 15) // 16) * 16
+        qh = ((h + 15) // 16) * 16
+        qrx = (max(0, int(root_x)) // 16) * 16
+        qry = (max(0, int(root_y)) // 16) * 16
         opaque = is_opaque_mode()
-        bkey = (w, h, root_x, root_y, win_w, win_h, tint_rgba, opaque)
+        bkey = (qw, qh, qrx, qry, tint_rgba, opaque)
         cached_img = self._backdrop_img_cache.get(bkey)
         if cached_img is not None:
             self._backdrop_img_cache.move_to_end(bkey)
-            return ImageTk.PhotoImage(cached_img)
+            return ImageTk.PhotoImage(cached_img, master=master)
 
-        tinted = self._get_tinted_mesh(tint_rgba, win_w=win_w, win_h=win_h)
+        tinted = self._get_tinted_mesh(tint_rgba)
         mw, mh = tinted.size
-        cx1 = max(0, min(mw - w, root_x)) if mw > w else 0
-        cy1 = max(0, min(mh - h, root_y)) if mh > h else 0
-        cx2 = min(mw, cx1 + w)
-        cy2 = min(mh, cy1 + h)
+        cx1 = max(0, min(mw - min(qw, mw), qrx))
+        cy1 = max(0, min(mh - min(qh, mh), qry))
+        cx2 = min(mw, cx1 + qw)
+        cy2 = min(mh, cy1 + qh)
         glass = tinted.crop((cx1, cy1, cx2, cy2))
-        if glass.size != (w, h):
-            glass = glass.resize((w, h), Image.Resampling.BILINEAR)
+        if glass.size != (qw, qh):
+            glass = glass.resize((qw, qh), Image.Resampling.BILINEAR)
         else:
             glass = glass.copy()
         self._backdrop_img_cache[bkey] = glass
         while len(self._backdrop_img_cache) > 64:
             self._backdrop_img_cache.popitem(last=False)
-        return ImageTk.PhotoImage(glass)
+        return ImageTk.PhotoImage(glass, master=master)
 
     def get_mesh_photo(self, master: Optional[tk.Misc] = None) -> Any:
         opaque = is_opaque_mode()

@@ -12,6 +12,7 @@ Features:
 
 import math
 import os
+import re
 import time
 from typing import Any, Callable, Optional, Sequence
 import tkinter as tk
@@ -35,6 +36,7 @@ from idm_gui.theme import (
     AmbientMeshEngine,
     draw_liquid_glass_panel,
     draw_round_rectangle,
+    round_rectangle_points,
     interpolate_color,
     is_reduced_motion,
     is_opaque_mode,
@@ -44,6 +46,9 @@ from idm_gui.theme import (
     Tooltip,
 )
 from idm_gui.i18n import tr
+
+_ICON_PREFIX_RE = re.compile(r"^[\U0001F300-\U0001FAFF\u2600-\u27BF]\s+")
+_PCT_RE = re.compile(r"(\d+(?:\.\d+)?)%")
 
 
 class GlassTableView(tk.Frame):
@@ -92,13 +97,26 @@ class GlassTableView(tk.Frame):
 
         # Coalesced rendering: batch rapid item()/insert() updates into ONE viewport render
         self._render_scheduled: bool = False
+        self._resizing: bool = False
+        self._shimmer_paused: bool = False
         self._header_glass_photo: Optional[Any] = None
         self._header_glass_key: Optional[tuple[Any, ...]] = None
+        self._header_items: dict[str, Any] = {}
+        self._header_last_sig: Optional[tuple[Any, ...]] = None
         self._viewport_glass_photo: Optional[Any] = None
         self._viewport_glass_key: Optional[tuple[Any, ...]] = None
+        self._bg_mesh_id: Optional[int] = None
         self._empty_card_photo: Optional[Any] = None
+        self._empty_card_pil: Optional[Any] = None
         self._empty_card_key: Optional[tuple[Any, ...]] = None
         self._empty_btn_bounds: Optional[tuple[int, int, int, int]] = None
+
+        # Persistent Stage-C-ready row canvas item pool & typography measurement caches
+        self._row_widgets: dict[str, dict[str, Any]] = {}
+        self._row_sigs: dict[str, dict[str, Any]] = {}
+        self._font_obj_cache: dict[tuple[Any, ...], Any] = {}
+        self._full_text_widths: dict[tuple[str, tuple[Any, ...]], int] = {}
+        self._fit_text_cache: dict[tuple[str, int, tuple[Any, ...]], str] = {}
 
         # Event callbacks registered via bind()
         self._custom_bindings: dict[str, list[Callable]] = {}
@@ -186,9 +204,39 @@ class GlassTableView(tk.Frame):
             self._last_resize_dims = None
             self._on_resize()
 
+    def set_resizing(self, resizing: bool, resume_shimmer: bool = True):
+        """Pauses heavy shimmer and full backdrop rebuilds during live window drag,
+        then settles crisp columns, text ellipsis, glass backdrops, and shimmer on release."""
+        resizing = bool(resizing)
+        was_resizing = getattr(self, "_resizing", False)
+        self._resizing = resizing
+        if resizing:
+            self._shimmer_paused = True
+            return
+
+        if was_resizing:
+            self._last_resize_dims = None
+            self._header_last_sig = None
+            self._responsive_fit_columns()
+            self._update_scroll_bounds()
+            self._redraw_header(force=False)
+            self._render_viewport()
+        if resume_shimmer:
+            self.resume_shimmer()
+
+    def resume_shimmer(self):
+        """Resumes the downloading progress shimmer loop if active tasks exist."""
+        self._shimmer_paused = False
+        if is_reduced_motion() or os.environ.get("PYTEST_CURRENT_TEST"):
+            return
+        if self._shimmer_timer_id is None:
+            self._schedule_shimmer()
+
     def _on_resize(self, event=None):
         vw = self.viewport.winfo_width()
         vh = self.viewport.winfo_height()
+        if vw <= 1 or vh <= 1:
+            return
         if event is not None:
             dims = (vw, vh)
             if dims == getattr(self, "_last_resize_dims", None):
@@ -515,55 +563,156 @@ class GlassTableView(tk.Frame):
     # RENDERING ENGINE (VIRTUALIZED VIEWPORT & HEADER)
     # =========================================================================
 
-    def _redraw_header(self, event=None):
+    def _get_cached_font(self, font_spec: tuple[Any, ...]) -> Any:
+        f = self._font_obj_cache.get(font_spec)
+        if f is None:
+            f = tkfont.Font(root=self, font=font_spec)
+            self._font_obj_cache[font_spec] = f
+        return f
+
+    def _clear_row_widget(self, item_id: str):
+        rw = self._row_widgets.pop(item_id, None)
+        self._row_sigs.pop(item_id, None)
+        if rw:
+            try:
+                self.viewport.delete(*rw["all"])
+            except Exception:
+                pass
+
+    def _clear_all_row_widgets(self):
+        if not self._row_widgets:
+            self._row_sigs.clear()
+            return
+        all_ids = []
+        for rw in self._row_widgets.values():
+            all_ids.extend(rw["all"])
+        self._row_widgets.clear()
+        self._row_sigs.clear()
+        if all_ids:
+            try:
+                self.viewport.delete(*all_ids)
+            except Exception:
+                pass
+
+    def _redraw_header(self, event=None, force: bool = False):
         hw = self.header_canvas.winfo_width()
         hh = 32
-        old_items = self.header_canvas.find_all()
+        if hw < 4:
+            return
+
+        resizing = getattr(self, "_resizing", False)
+        sliding = getattr(self, "_sliding", False)
+        opaque = is_opaque_mode()
+        cols_sig = tuple(
+            (k, self._col_config[k]["width"], self._col_config[k].get("title", k.title()), self._col_config[k].get("anchor", tk.W))
+            for k in self.columns_keys
+        )
 
         # Header background: coordinate-aligned glass backdrop matching TactileTableContainer
         drew_glass = False
+        bg_x = 0
         if hw >= 10:
             try:
                 top_w = self.header_canvas.winfo_toplevel()
-                rx, ry, win_w, win_h = get_widget_root_coords(self.header_canvas)
-                sliding = getattr(self, "_sliding", False)
-                req_rx = 0 if sliding else rx
-                req_w = max(hw + rx, top_w.winfo_width() + 240) if sliding else hw
-                opaque = is_opaque_mode()
-                key = (req_w, hh, req_rx, ry, win_w, win_h, opaque)
-                reuse_ok = (
-                    sliding
-                    and self._header_glass_key is not None
-                    and self._header_glass_photo is not None
-                    and self._header_glass_key[0] >= hw + rx
-                    and self._header_glass_key[1] == hh
-                    and self._header_glass_key[2] == 0
-                    and abs(self._header_glass_key[3] - ry) <= 2
-                    and self._header_glass_key[4] == win_w
-                    and self._header_glass_key[5] == win_h
-                    and self._header_glass_key[6] == opaque
-                )
-                if not reuse_ok and (key != self._header_glass_key or self._header_glass_photo is None):
+                rx, ry, _, _ = get_widget_root_coords(self.header_canvas)
+                qrx = (rx // 16) * 16
+                qry = (ry // 16) * 16
+                if sliding:
+                    bg_x = -rx
+                    req_rx = 0
+                    req_w = max(hw + rx, top_w.winfo_width() + 240)
+                    qw = ((req_w + 15) // 16) * 16
+                    qh = ((hh + 15) // 16) * 16
+                    key = (qw, qh, req_rx, qry, opaque)
+                    reuse_ok = (
+                        self._header_glass_key is not None
+                        and self._header_glass_photo is not None
+                        and self._header_glass_key[0] >= hw + rx
+                        and self._header_glass_key[1] >= hh
+                        and self._header_glass_key[2] == 0
+                        and abs(self._header_glass_key[3] - qry) <= 16
+                        and self._header_glass_key[4] == opaque
+                    )
+                elif resizing:
+                    req_rx = qrx
+                    step_w = ((hw + 127) // 128) * 128
+                    qh = ((hh + 15) // 16) * 16
+                    key = (step_w, qh, req_rx, qry, opaque)
+                    reuse_ok = (
+                        self._header_glass_key is not None
+                        and self._header_glass_photo is not None
+                        and self._header_glass_key[0] >= hw
+                        and self._header_glass_key[1] >= hh
+                        and self._header_glass_key[4] == opaque
+                    )
+                else:
+                    req_rx = qrx
+                    qw = ((hw + 15) // 16) * 16
+                    qh = ((hh + 15) // 16) * 16
+                    key = (qw, qh, req_rx, qry, opaque)
+                    reuse_ok = False
+
+                if not force and not reuse_ok and (key != self._header_glass_key or self._header_glass_photo is None):
                     self._header_glass_photo = AmbientMeshEngine.get_shared().create_glass_backdrop(
-                        w=req_w,
-                        h=hh,
+                        w=key[0],
+                        h=key[1],
                         root_x=req_rx,
-                        root_y=ry,
+                        root_y=qry,
                         tint_rgba=TABLE_SURFACE_RGBA,
-                        win_w=win_w,
-                        win_h=win_h,
+                        master=self.header_canvas,
                     )
                     self._header_glass_key = key
-                self.header_canvas.create_image(-rx if sliding else 0, 0, image=self._header_glass_photo, anchor=tk.NW)
-                drew_glass = True
+                elif force and not reuse_ok:
+                    self._header_glass_photo = AmbientMeshEngine.get_shared().create_glass_backdrop(
+                        w=key[0],
+                        h=key[1],
+                        root_x=req_rx,
+                        root_y=qry,
+                        tint_rgba=TABLE_SURFACE_RGBA,
+                        master=self.header_canvas,
+                    )
+                    self._header_glass_key = key
+                drew_glass = self._header_glass_photo is not None
             except Exception:
                 drew_glass = False
 
-        if not drew_glass:
-            self.header_canvas.create_rectangle(0, 0, hw, hh, fill=THEME["tree_bg"], outline="")
+        header_sig = (hw, bg_x, self._header_glass_key if drew_glass else ("solid", THEME["tree_bg"]), cols_sig)
+        if not force and self._header_items and header_sig == self._header_last_sig:
+            return
+        self._header_last_sig = header_sig
 
-        # Specular bottom hairline inset cleanly inside container
-        self.header_canvas.create_line(4, hh - 1, max(4, hw - 4), hh - 1, fill=THEME["glass_border"], width=1)
+        # Reuse persistent header canvas items instead of delete(all) + recreate
+        if drew_glass:
+            fb_id = self._header_items.pop("bg_fallback", None)
+            if fb_id is not None:
+                self.header_canvas.delete(fb_id)
+            bg_id = self._header_items.get("bg")
+            if bg_id is None:
+                bg_id = self.header_canvas.create_image(bg_x, 0, image=self._header_glass_photo, anchor=tk.NW, tags="hdr_bg")
+                self._header_items["bg"] = bg_id
+            else:
+                self.header_canvas.coords(bg_id, bg_x, 0)
+                self.header_canvas.itemconfigure(bg_id, image=self._header_glass_photo)
+        else:
+            bg_id = self._header_items.pop("bg", None)
+            if bg_id is not None:
+                self.header_canvas.delete(bg_id)
+            fb_id = self._header_items.get("bg_fallback")
+            if fb_id is None:
+                fb_id = self.header_canvas.create_rectangle(0, 0, hw, hh, fill=THEME["tree_bg"], outline="", tags="hdr_bg")
+                self._header_items["bg_fallback"] = fb_id
+            else:
+                self.header_canvas.coords(fb_id, 0, 0, hw, hh)
+                self.header_canvas.itemconfigure(fb_id, fill=THEME["tree_bg"])
+
+        bot_id = self._header_items.get("bot")
+        if bot_id is None:
+            self._header_items["bot"] = self.header_canvas.create_line(
+                4, hh - 1, max(4, hw - 4), hh - 1, fill=THEME["glass_border"], width=1, tags="hdr_fg"
+            )
+        else:
+            self.header_canvas.coords(bot_id, 4, hh - 1, max(4, hw - 4), hh - 1)
+            self.header_canvas.itemconfigure(bot_id, fill=THEME["glass_border"])
 
         cur_x = 0
         for k in self.columns_keys:
@@ -571,25 +720,38 @@ class GlassTableView(tk.Frame):
             cw = conf["width"]
             title = conf.get("title", k.title())
             anchor = conf.get("anchor", tk.W)
-
             tx = cur_x + 14 if anchor == tk.W else (cur_x + cw - 14 if anchor == tk.E else cur_x + (cw // 2))
-            t_anchor = anchor
 
-            self.header_canvas.create_text(
-                tx,
-                hh // 2,
-                text=title.upper(),
-                fill=THEME["text_tertiary"],
-                font=(FONT_DISPLAY, 8, "bold"),
-                anchor=t_anchor,
-            )
+            txt_key = f"txt_{k}"
+            txt_id = self._header_items.get(txt_key)
+            if txt_id is None:
+                self._header_items[txt_key] = self.header_canvas.create_text(
+                    tx,
+                    hh // 2,
+                    text=title.upper(),
+                    fill=THEME["text_tertiary"],
+                    font=(FONT_DISPLAY, 8, "bold"),
+                    anchor=anchor,
+                    tags="hdr_fg",
+                )
+            else:
+                self.header_canvas.coords(txt_id, tx, hh // 2)
+                self.header_canvas.itemconfigure(txt_id, text=title.upper(), anchor=anchor, fill=THEME["text_tertiary"])
 
-            # Hairline vertical column divider
-            if cur_x + cw < hw:
-                self.header_canvas.create_line(cur_x + cw, 6, cur_x + cw, hh - 6, fill=THEME["border"], width=1)
+            div_key = f"div_{k}"
+            div_id = self._header_items.get(div_key)
+            show_div = (cur_x + cw) < hw
+            if div_id is None:
+                div_id = self.header_canvas.create_line(
+                    cur_x + cw, 6, cur_x + cw, hh - 6, fill=THEME["border"], width=1, tags="hdr_fg"
+                )
+                self._header_items[div_key] = div_id
+            else:
+                self.header_canvas.coords(div_id, cur_x + cw, 6, cur_x + cw, hh - 6)
+            self.header_canvas.itemconfigure(div_id, state="normal" if show_div else "hidden", fill=THEME["border"])
             cur_x += cw
-        if old_items:
-            self.header_canvas.delete(*old_items)
+
+        self.header_canvas.tag_lower("hdr_bg")
 
     def _schedule_coalesced_render(self):
         """Coalesce bursts of insert()/item() calls into a single viewport render.
@@ -607,9 +769,6 @@ class GlassTableView(tk.Frame):
         self._render_viewport()
 
     def _render_viewport(self):
-        self.viewport.delete("row_item")
-        self.viewport.delete("empty_state")
-
         vh = self.viewport.winfo_height()
         vw = self.viewport.winfo_width()
 
@@ -618,18 +777,39 @@ class GlassTableView(tk.Frame):
 
         # Check Empty State
         if not self._items:
+            self._clear_all_row_widgets()
+            self.viewport.delete("empty_state")
             self._render_empty_state(vw, vh)
             return
 
+        if self._empty_btn_bounds is not None or self.viewport.find_withtag("empty_state"):
+            self.viewport.delete("empty_state")
         self._empty_btn_bounds = None
+
         total_rows = len(self._items)
         start_idx = max(0, self._scroll_offset_y // self.row_height)
         end_idx = min(total_rows, (self._scroll_offset_y + vh) // self.row_height + 1)
 
+        visible_iids = set(self._items[start_idx:end_idx])
+        for old_iid in [k for k in self._row_widgets.keys() if k not in visible_iids]:
+            self._clear_row_widget(old_iid)
+
+        col_x: dict[str, int] = {}
+        cur_x = 0
+        for k in self.columns_keys:
+            col_x[k] = cur_x
+            cur_x += self._col_config[k]["width"]
+
+        resizing = getattr(self, "_resizing", False)
+        created_new = False
         for idx in range(start_idx, end_idx):
             item_id = self._items[idx]
             y = (idx * self.row_height) - self._scroll_offset_y
-            self._render_row(item_id, idx, y, vw)
+            if item_id not in self._row_widgets:
+                created_new = True
+            self._render_row(item_id, idx, y, vw, col_x=col_x, resizing=resizing)
+        if created_new and self._bg_mesh_id is not None:
+            self.viewport.tag_lower("bg_mesh")
 
     def _ensure_viewport_glass_photo(self, vw: int, vh: int):
         """Renders a coordinate-aligned Liquid Glass mesh backdrop behind table rows
@@ -638,78 +818,83 @@ class GlassTableView(tk.Frame):
             return
         try:
             top_w = self.viewport.winfo_toplevel()
-            rx, ry, win_w, win_h = get_widget_root_coords(self.viewport)
+            rx, ry, _, _ = get_widget_root_coords(self.viewport)
+            qrx = (rx // 16) * 16
+            qry = (ry // 16) * 16
             sliding = getattr(self, "_sliding", False)
+            resizing = getattr(self, "_resizing", False)
             opaque = is_opaque_mode()
             prev_key = getattr(self, "_viewport_glass_key", None)
             if sliding and prev_key is not None and self.viewport.find_withtag("bg_mesh"):
-                pw, ph, prx, pry, pww, pwh, popq = prev_key
-                if pw >= vw + rx and ph == vh and prx == 0 and abs(pry - ry) <= 2 and pww == win_w and pwh == win_h and popq == opaque:
+                pw, ph, prx, pry, popq = prev_key
+                if pw >= vw + rx and ph >= vh and prx == 0 and abs(pry - qry) <= 16 and popq == opaque:
                     self.viewport.coords("bg_mesh", -rx, 0)
                     self.viewport.tag_lower("bg_mesh")
                     return
-            req_rx = 0 if sliding else rx
-            req_w = max(vw + rx, top_w.winfo_width() + 240) if sliding else vw
-            key = (req_w, vh, req_rx, ry, win_w, win_h, opaque)
+            if resizing and prev_key is not None and self._bg_mesh_id is not None and self.viewport.find_withtag("bg_mesh"):
+                pw, ph, _prx, _pry, popq = prev_key
+                if pw >= vw and ph >= vh and popq == opaque:
+                    self.viewport.coords(self._bg_mesh_id, 0, 0)
+                    self.viewport.tag_lower("bg_mesh")
+                    return
+            if sliding:
+                req_rx = 0
+                req_w = max(vw + rx, top_w.winfo_width() + 240)
+                qw = ((req_w + 15) // 16) * 16
+                qh = ((vh + 15) // 16) * 16
+            elif resizing:
+                req_rx = qrx
+                qw = ((vw + 127) // 128) * 128
+                qh = ((vh + 127) // 128) * 128
+            else:
+                req_rx = qrx
+                qw = ((vw + 15) // 16) * 16
+                qh = ((vh + 15) // 16) * 16
+            key = (qw, qh, req_rx, qry, opaque)
             if key != prev_key or self._viewport_glass_photo is None:
                 self._viewport_glass_photo = AmbientMeshEngine.get_shared().create_glass_backdrop(
-                    w=req_w,
-                    h=vh,
+                    w=qw,
+                    h=qh,
                     root_x=req_rx,
-                    root_y=ry,
+                    root_y=qry,
                     tint_rgba=TABLE_SURFACE_RGBA,
-                    win_w=win_w,
-                    win_h=win_h,
+                    master=self.viewport,
                 )
                 self._viewport_glass_key = key
-                old_bg = self.viewport.find_withtag("bg_mesh")
-                self.viewport.create_image(-rx if sliding else 0, 0, image=self._viewport_glass_photo, anchor=tk.NW, tags="bg_mesh")
-                self.viewport.tag_lower("bg_mesh")
-                if old_bg:
-                    self.viewport.delete(*old_bg)
+                if self._bg_mesh_id is not None and self.viewport.find_withtag("bg_mesh"):
+                    self.viewport.coords(self._bg_mesh_id, -rx if sliding else 0, 0)
+                    self.viewport.itemconfigure(self._bg_mesh_id, image=self._viewport_glass_photo)
+                else:
+                    self._bg_mesh_id = self.viewport.create_image(
+                        -rx if sliding else 0, 0, image=self._viewport_glass_photo, anchor=tk.NW, tags="bg_mesh"
+                    )
             else:
-                self.viewport.coords("bg_mesh", -rx if sliding else 0, 0)
+                if self._bg_mesh_id is not None:
+                    self.viewport.coords(self._bg_mesh_id, -rx if sliding else 0, 0)
             self.viewport.tag_lower("bg_mesh")
         except Exception:
             pass
 
-    def _render_row(self, item_id: str, row_idx: int, y: int, vw: int):
+    def _render_row(
+        self,
+        item_id: str,
+        row_idx: int,
+        y: int,
+        vw: int,
+        col_x: Optional[dict[str, int]] = None,
+        resizing: Optional[bool] = None,
+    ):
         data = self._data.get(item_id, {})
         values = data.get("values", [])
         tags = data.get("tags", ())
         is_selected = item_id in self._selected_ids
         is_hovered = item_id == self._hover_id
         rh = self.row_height
+        mid_y = y + (rh // 2)
+        if resizing is None:
+            resizing = getattr(self, "_resizing", False)
 
-        # 1. Row Background: Selected Cyan Tint / Subtle Hover / Clean Hairline
-        if is_selected:
-            self.viewport.create_rectangle(
-                4,
-                y + 2,
-                vw - 4,
-                y + rh - 2,
-                fill=THEME["selected_fill"],
-                outline=THEME["selected_border"],
-                width=1,
-                tags="row_item",
-            )
-            # Left cyan active indicator pip
-            self.viewport.create_rectangle(4, y + 6, 7, y + rh - 6, fill=THEME["accent_glow"], outline="", tags="row_item")
-        elif is_hovered:
-            self.viewport.create_rectangle(
-                4,
-                y + 2,
-                vw - 4,
-                y + rh - 2,
-                fill="#171e2b",
-                outline=THEME["border"],
-                stipple="gray50",
-                tags="row_item",
-            )
-        else:
-            self.viewport.create_line(12, y + rh - 1, max(12, vw - 12), y + rh - 1, fill=THEME["border"], tags="row_item")
-
-        # 2. Extract Values
+        # Extract values once cleanly
         fn = str(values[0]) if len(values) > 0 else ""
         size_str = str(values[1]) if len(values) > 1 else ""
         status_str = str(values[2]) if len(values) > 2 else ""
@@ -717,77 +902,219 @@ class GlassTableView(tk.Frame):
         speed_str = str(values[4]) if len(values) > 4 else ""
         url_str = str(values[5]) if len(values) > 5 else ""
 
-        # Compute exact left and right bounds for each column from 0:
-        col_x = {}
-        cur_x = 0
-        for k in self.columns_keys:
-            col_x[k] = cur_x
-            cur_x += self._col_config[k]["width"]
+        if col_x is None:
+            col_x = {}
+            cur_x = 0
+            for k in self.columns_keys:
+                col_x[k] = cur_x
+                cur_x += self._col_config[k]["width"]
 
-        mid_y = y + (rh // 2)
+        rw = self._row_widgets.get(item_id)
+        rsig = self._row_sigs.get(item_id)
+        if rw is None or rsig is None:
+            row_tags = ("row_item", f"row_{item_id}")
+            bg_rect = self.viewport.create_rectangle(4, y + 2, max(8, vw - 4), y + rh - 2, fill="", outline="", tags=row_tags)
+            sel_pip = self.viewport.create_rectangle(4, y + 6, 7, y + rh - 6, fill=THEME["accent_glow"], outline="", tags=row_tags)
+            sep_line = self.viewport.create_line(12, y + rh - 1, max(12, vw - 12), y + rh - 1, fill=THEME["border"], tags=row_tags)
 
-        # 3. Col 0: File Name (Consistent Category Emoji Icon + Pure White Bold Text)
+            name_x = col_x["name"] + 14
+            icon_txt = self.viewport.create_text(
+                name_x, mid_y, text="", font=(FONT_DISPLAY, 11), fill=THEME["accent_glow"], anchor=tk.W, tags=row_tags
+            )
+            name_txt = self.viewport.create_text(
+                name_x + 24, mid_y, text="", font=(FONT_DISPLAY, 9, "bold"), fill=THEME["text_primary"], anchor=tk.W, tags=row_tags
+            )
+            size_right_x = col_x["size"] + self._col_config["size"]["width"] - 14
+            size_txt = self.viewport.create_text(
+                size_right_x, mid_y, text="", font=("Consolas", 9), fill=THEME["text_secondary"], anchor=tk.E, tags=row_tags
+            )
+            status_left_x = col_x["status"] + 14
+            status_dot = self.viewport.create_text(
+                status_left_x, mid_y, text="●", font=(FONT_DISPLAY, 7, "bold"), fill=THEME["text_secondary"], anchor=tk.W, tags=row_tags
+            )
+            status_txt = self.viewport.create_text(
+                status_left_x + 12, mid_y, text="", font=(FONT_DISPLAY, 8, "bold"), fill=THEME["text_secondary"], anchor=tk.W, tags=row_tags
+            )
+
+            prog_left_x = col_x["progress"] + 14
+            bar_w = 64
+            bar_h = 7
+            bx = prog_left_x
+            by = mid_y - (bar_h // 2)
+            prog_trough = draw_round_rectangle(
+                self.viewport, bx, by, bx + bar_w, by + bar_h, r=3,
+                fill=THEME["progress_bg"], outline=THEME["border"], width=1, tags=row_tags
+            )
+            prog_fill = draw_round_rectangle(
+                self.viewport, bx, by, bx + 4, by + bar_h, r=2,
+                fill=THEME["accent_glow"], outline="", tags=row_tags
+            )
+            prog_shim = self.viewport.create_rectangle(
+                bx, by + 1, bx + 4, by + bar_h - 1, fill="#ffffff", outline="", state="hidden", tags=row_tags
+            )
+            prog_pct = self.viewport.create_text(
+                bx + bar_w + 8, mid_y, text="0.0%", font=("Consolas", 8), fill=THEME["text_secondary"], anchor=tk.W, tags=row_tags
+            )
+
+            speed_right_x = col_x["speed"] + self._col_config["speed"]["width"] - 14
+            speed_txt = self.viewport.create_text(
+                speed_right_x, mid_y, text="", font=("Consolas", 9), fill=THEME["text_secondary"], anchor=tk.E, tags=row_tags
+            )
+            url_left_x = col_x["url"] + 14
+            url_txt = self.viewport.create_text(
+                url_left_x, mid_y, text="", font=(FONT_DISPLAY, 8), fill=THEME["text_subtle"], anchor=tk.W, tags=row_tags
+            )
+            rw = {
+                "bg_rect": bg_rect,
+                "sel_pip": sel_pip,
+                "sep_line": sep_line,
+                "icon_txt": icon_txt,
+                "name_txt": name_txt,
+                "size_txt": size_txt,
+                "status_dot": status_dot,
+                "status_txt": status_txt,
+                "prog_trough": prog_trough,
+                "prog_fill": prog_fill,
+                "prog_shim": prog_shim,
+                "prog_pct": prog_pct,
+                "speed_txt": speed_txt,
+                "url_txt": url_txt,
+                "all": [
+                    bg_rect, sel_pip, sep_line,
+                    icon_txt, name_txt, size_txt, status_dot, status_txt,
+                    prog_trough, prog_fill, prog_shim, prog_pct, speed_txt, url_txt,
+                ],
+            }
+            rsig = {}
+            self._row_widgets[item_id] = rw
+            self._row_sigs[item_id] = rsig
+
+        # 1. Row Background: Selected Cyan Tint / Subtle Hover / Clean Hairline
+        bg_key = (is_selected, is_hovered, y, vw, rh)
+        if rsig.get("bg") != bg_key:
+            rsig["bg"] = bg_key
+            if is_selected:
+                self.viewport.coords(rw["bg_rect"], 4, y + 2, max(8, vw - 4), y + rh - 2)
+                self.viewport.itemconfigure(
+                    rw["bg_rect"], state="normal", fill=THEME["selected_fill"], outline=THEME["selected_border"], width=1, stipple=""
+                )
+                self.viewport.coords(rw["sel_pip"], 4, y + 6, 7, y + rh - 6)
+                self.viewport.itemconfigure(rw["sel_pip"], state="normal", fill=THEME["accent_glow"])
+                self.viewport.itemconfigure(rw["sep_line"], state="hidden")
+            elif is_hovered:
+                self.viewport.coords(rw["bg_rect"], 4, y + 2, max(8, vw - 4), y + rh - 2)
+                self.viewport.itemconfigure(
+                    rw["bg_rect"], state="normal", fill="#171e2b", outline=THEME["border"], width=1, stipple="gray50"
+                )
+                self.viewport.itemconfigure(rw["sel_pip"], state="hidden")
+                self.viewport.itemconfigure(rw["sep_line"], state="hidden")
+            else:
+                self.viewport.itemconfigure(rw["bg_rect"], state="hidden")
+                self.viewport.itemconfigure(rw["sel_pip"], state="hidden")
+                self.viewport.coords(rw["sep_line"], 12, y + rh - 1, max(12, vw - 12), y + rh - 1)
+                self.viewport.itemconfigure(rw["sep_line"], state="normal", fill=THEME["border"])
+
+        # 2. Col 0: File Name (Consistent Category Emoji Icon + Pure White Bold Text)
         name_x = col_x["name"] + 14
-        # Strip legacy double icon prefix (e.g. "📁 name.zip") so only ONE consistent icon is shown
-        import re
-        fn_clean = re.sub(r"^[\U0001F300-\U0001FAFF\u2600-\u27BF]\s+", "", fn).strip()
-        icon = self._get_file_icon(fn_clean)
-        self.viewport.create_text(name_x, mid_y, text=icon, font=(FONT_DISPLAY, 11), fill=THEME["accent_glow"], anchor=tk.W, tags="row_item")
-
-        # Ellipsize file name if exceeds column width
         avail_name_w = self._col_config["name"]["width"] - 48
-        disp_name = self._fit_text_with_ellipsis(fn_clean, avail_name_w, (FONT_DISPLAY, 9, "bold"))
-        # File name text always starts at the exact same fixed X position (name_x + 24)
-        self.viewport.create_text(name_x + 24, mid_y, text=disp_name, font=(FONT_DISPLAY, 9, "bold"), fill=THEME["text_primary"], anchor=tk.W, tags="row_item")
+        eff_name_w = (avail_name_w // 16) * 16 if (resizing and avail_name_w > 32) else avail_name_w
+        if rsig.get("name_xy") != (name_x, mid_y):
+            rsig["name_xy"] = (name_x, mid_y)
+            self.viewport.coords(rw["icon_txt"], name_x, mid_y)
+            self.viewport.coords(rw["name_txt"], name_x + 24, mid_y)
+        if rsig.get("name_val") != (eff_name_w, fn):
+            rsig["name_val"] = (eff_name_w, fn)
+            fn_clean = _ICON_PREFIX_RE.sub("", fn).strip()
+            icon = self._get_file_icon(fn_clean)
+            disp_name = self._fit_text_with_ellipsis(fn_clean, eff_name_w, (FONT_DISPLAY, 9, "bold"))
+            self.viewport.itemconfigure(rw["icon_txt"], text=icon, fill=THEME["accent_glow"])
+            self.viewport.itemconfigure(rw["name_txt"], text=disp_name, fill=THEME["text_primary"])
 
-        # 4. Col 1: Size (Right-aligned cool slate under SIZE header)
+        # 3. Col 1: Size (Right-aligned cool slate under SIZE header)
         size_right_x = col_x["size"] + self._col_config["size"]["width"] - 14
-        self.viewport.create_text(size_right_x, mid_y, text=size_str, font=("Consolas", 9), fill=THEME["text_secondary"], anchor=tk.E, tags="row_item")
+        if rsig.get("size_xy") != (size_right_x, mid_y):
+            rsig["size_xy"] = (size_right_x, mid_y)
+            self.viewport.coords(rw["size_txt"], size_right_x, mid_y)
+        if rsig.get("size_val") != size_str:
+            rsig["size_val"] = size_str
+            self.viewport.itemconfigure(rw["size_txt"], text=size_str, fill=THEME["text_secondary"])
 
-        # 5. Col 2: Status (Dot + Semantic Colored Text under STATUS header)
+        # 4. Col 2: Status (Dot + Semantic Colored Text under STATUS header)
         status_left_x = col_x["status"] + 14
-        st_dot, st_color = self._get_status_style(status_str, tags)
-        self.viewport.create_text(status_left_x, mid_y, text="●", font=(FONT_DISPLAY, 7, "bold"), fill=st_color, anchor=tk.W, tags="row_item")
-        clean_status = status_str.replace("⚡ ", "").replace("✓ ", "").replace("⏸ ", "").replace("❌ ", "").strip()
-        self.viewport.create_text(status_left_x + 12, mid_y, text=clean_status, font=(FONT_DISPLAY, 8, "bold"), fill=st_color, anchor=tk.W, tags="row_item")
+        _, st_color = self._get_status_style(status_str, tags)
+        if rsig.get("status_xy") != (status_left_x, mid_y):
+            rsig["status_xy"] = (status_left_x, mid_y)
+            self.viewport.coords(rw["status_dot"], status_left_x, mid_y)
+            self.viewport.coords(rw["status_txt"], status_left_x + 12, mid_y)
+        if rsig.get("status_val") != (status_str, st_color):
+            rsig["status_val"] = (status_str, st_color)
+            clean_status = status_str.replace("⚡ ", "").replace("✓ ", "").replace("⏸ ", "").replace("❌ ", "").strip()
+            self.viewport.itemconfigure(rw["status_dot"], fill=st_color)
+            self.viewport.itemconfigure(rw["status_txt"], text=clean_status, fill=st_color)
 
-        # 6. Col 3: Progress Bar Pill + Shimmer Wave + Percent (under PROGRESS header)
+        # 5. Col 3: Progress Bar Pill + Shimmer Wave + Percent
         prog_left_x = col_x["progress"] + 14
         pct_float, pct_text = self._parse_progress(prog_val)
         bar_w = 64
         bar_h = 7
         bx = prog_left_x
         by = mid_y - (bar_h // 2)
+        if rsig.get("trough_xy") != (bx, by):
+            rsig["trough_xy"] = (bx, by)
+            self.viewport.coords(rw["prog_trough"], *round_rectangle_points(bx, by, bx + bar_w, by + bar_h, 3))
+            self.viewport.coords(rw["prog_pct"], bx + bar_w + 8, mid_y)
 
-        # Trough capsule
-        draw_round_rectangle(self.viewport, bx, by, bx + bar_w, by + bar_h, r=3, fill=THEME["progress_bg"], outline=THEME["border"], width=1, tags="row_item")
-
-        # Progress Fill
         fill_w = max(0, min(bar_w, int(bar_w * pct_float)))
-        if fill_w > 0:
-            fill_col = st_color
-            draw_round_rectangle(self.viewport, bx, by, bx + fill_w, by + bar_h, r=3, fill=fill_col, outline="", tags="row_item")
+        if rsig.get("fill_key") != (bx, by, fill_w, st_color):
+            rsig["fill_key"] = (bx, by, fill_w, st_color)
+            if fill_w > 0:
+                pts = round_rectangle_points(bx, by, bx + fill_w, by + bar_h, min(3, max(0, fill_w // 2)))
+                self.viewport.coords(rw["prog_fill"], *pts)
+                self.viewport.itemconfigure(rw["prog_fill"], state="normal", fill=st_color)
+            else:
+                self.viewport.itemconfigure(rw["prog_fill"], state="hidden")
 
-            # Active shimmer wave sweep (if downloading and motion not reduced)
-            if "downloading" in tags and not is_reduced_motion() and fill_w > 8:
-                shim_w = 16
-                shim_x = bx + int((self._shimmer_phase * (fill_w + shim_w))) - shim_w
-                clamped_x1 = max(bx, shim_x)
-                clamped_x2 = min(bx + fill_w, shim_x + shim_w)
-                if clamped_x2 > clamped_x1:
-                    self.viewport.create_rectangle(clamped_x1, by + 1, clamped_x2, by + bar_h - 1, fill="#ffffff", outline="", tags="row_item")
+        # Active shimmer wave sweep (paused cleanly during window resize)
+        shim_coords: Optional[tuple[int, int, int, int]] = None
+        if fill_w > 8 and "downloading" in tags and not is_reduced_motion() and not resizing:
+            shim_w = 16
+            shim_x = bx + int((self._shimmer_phase * (fill_w + shim_w))) - shim_w
+            cx1 = max(bx, shim_x)
+            cx2 = min(bx + fill_w, shim_x + shim_w)
+            if cx2 > cx1:
+                shim_coords = (cx1, by + 1, cx2, by + bar_h - 1)
+        if rsig.get("shim_key") != shim_coords:
+            rsig["shim_key"] = shim_coords
+            if shim_coords is not None:
+                self.viewport.coords(rw["prog_shim"], *shim_coords)
+                self.viewport.itemconfigure(rw["prog_shim"], state="normal")
+            else:
+                self.viewport.itemconfigure(rw["prog_shim"], state="hidden")
 
-        self.viewport.create_text(bx + bar_w + 8, mid_y, text=pct_text, font=("Consolas", 8), fill=THEME["text_secondary"], anchor=tk.W, tags="row_item")
+        if rsig.get("pct_val") != pct_text:
+            rsig["pct_val"] = pct_text
+            self.viewport.itemconfigure(rw["prog_pct"], text=pct_text, fill=THEME["text_secondary"])
 
-        # 7. Col 4: Speed (Right-aligned cool slate under SPEED header)
+        # 6. Col 4: Speed (Right-aligned cool slate under SPEED header)
         speed_right_x = col_x["speed"] + self._col_config["speed"]["width"] - 14
-        self.viewport.create_text(speed_right_x, mid_y, text=speed_str, font=("Consolas", 9), fill=THEME["text_secondary"], anchor=tk.E, tags="row_item")
+        if rsig.get("speed_xy") != (speed_right_x, mid_y):
+            rsig["speed_xy"] = (speed_right_x, mid_y)
+            self.viewport.coords(rw["speed_txt"], speed_right_x, mid_y)
+        if rsig.get("speed_val") != speed_str:
+            rsig["speed_val"] = speed_str
+            self.viewport.itemconfigure(rw["speed_txt"], text=speed_str, fill=THEME["text_secondary"])
 
-        # 8. Col 5: URL (Dimmed slate-450 with ellipsis under DOWNLOAD URL header)
+        # 7. Col 5: URL (Dimmed with ellipsis under DOWNLOAD URL header)
         url_left_x = col_x["url"] + 14
         avail_url_w = max(80, vw - url_left_x - 14)
-        disp_url = self._fit_text_with_ellipsis(url_str, avail_url_w, (FONT_DISPLAY, 8))
-        self.viewport.create_text(url_left_x, mid_y, text=disp_url, font=(FONT_DISPLAY, 8), fill=THEME["text_subtle"], anchor=tk.W, tags="row_item")
+        eff_url_w = (avail_url_w // 16) * 16 if (resizing and avail_url_w > 96) else avail_url_w
+        if rsig.get("url_xy") != (url_left_x, mid_y):
+            rsig["url_xy"] = (url_left_x, mid_y)
+            self.viewport.coords(rw["url_txt"], url_left_x, mid_y)
+        if rsig.get("url_val") != (eff_url_w, url_str):
+            rsig["url_val"] = (eff_url_w, url_str)
+            disp_url = self._fit_text_with_ellipsis(url_str, eff_url_w, (FONT_DISPLAY, 8))
+            self.viewport.itemconfigure(rw["url_txt"], text=disp_url, fill=THEME["text_subtle"])
 
     def _render_empty_state(self, vw: int, vh: int):
         cx = vw // 2
@@ -800,29 +1127,38 @@ class GlassTableView(tk.Frame):
         x2 = x1 + card_w
         y2 = y1 + card_h
 
-        # Render smooth supersampled Liquid Glass empty state pod
+        # Render smooth supersampled Liquid Glass empty state pod (9-sliced during resize)
         drew_glass_card = False
         if vw >= 60 and vh >= 60:
             try:
-                top_w = self.viewport.winfo_toplevel()
-                vx, vy, win_w, win_h = get_widget_root_coords(self.viewport)
-                rx, ry = vx + x1, vy + y1
-                key = (card_w, card_h, rx, ry, win_w, win_h, is_opaque_mode())
-                if key != self._empty_card_key or self._empty_card_photo is None:
-                    self._empty_card_photo = AmbientMeshEngine.get_shared().create_glass_panel(
-                        w=card_w,
-                        h=card_h,
-                        r=RADIUS_LG,
-                        root_x=rx,
-                        root_y=ry,
-                        tint_rgba=GLASS_FILL_RGBA,
-                        border_rgba=GLASS_BORDER_RGBA,
-                        specular=True,
-                        caustic=False,
-                        win_w=win_w,
-                        win_h=win_h,
+                engine = AmbientMeshEngine.get_shared()
+                resizing = getattr(self, "_resizing", False)
+                if resizing and self._empty_card_pil is not None:
+                    self._empty_card_photo = engine.create_9slice_panel_photo(
+                        self._empty_card_pil, card_w, card_h, RADIUS_LG, master=self.viewport
                     )
-                    self._empty_card_key = key
+                    self._empty_card_key = None
+                else:
+                    vx, vy, _, _ = get_widget_root_coords(self.viewport)
+                    qrx = ((vx + x1) // 16) * 16
+                    qry = ((vy + y1) // 16) * 16
+                    key = (card_w, card_h, qrx, qry, is_opaque_mode())
+                    if key != self._empty_card_key or self._empty_card_photo is None:
+                        from PIL import ImageTk
+                        pil_im = engine.create_glass_panel_pil(
+                            w=card_w,
+                            h=card_h,
+                            r=RADIUS_LG,
+                            root_x=qrx,
+                            root_y=qry,
+                            tint_rgba=GLASS_FILL_RGBA,
+                            border_rgba=GLASS_BORDER_RGBA,
+                            specular=True,
+                            caustic=False,
+                        )
+                        self._empty_card_pil = pil_im
+                        self._empty_card_photo = ImageTk.PhotoImage(pil_im, master=self.viewport)
+                        self._empty_card_key = key
                 self.viewport.create_image(x1, y1, image=self._empty_card_photo, anchor=tk.NW, tags="empty_state")
                 drew_glass_card = True
             except Exception:
@@ -864,11 +1200,21 @@ class GlassTableView(tk.Frame):
     def _schedule_shimmer(self):
         if is_reduced_motion() or os.environ.get("PYTEST_CURRENT_TEST"):
             return
+        if self._shimmer_timer_id is not None:
+            return
 
         def _step():
             self._shimmer_timer_id = None
             if not self.winfo_exists():
                 return
+            if getattr(self, "_resizing", False) or getattr(self, "_sliding", False) or getattr(self, "_shimmer_paused", False):
+                return
+            try:
+                if not self.winfo_toplevel().winfo_viewable():
+                    self._shimmer_paused = True
+                    return
+            except Exception:
+                pass
 
             # Only animate if window is mapped and there are downloading rows
             has_downloading = any("downloading" in self._data.get(iid, {}).get("tags", ()) for iid in self._items)
@@ -918,8 +1264,7 @@ class GlassTableView(tk.Frame):
     def _parse_progress(self, prog_str: str) -> tuple[float, str]:
         if not prog_str:
             return 0.0, "0.0%"
-        import re
-        m = re.search(r"(\d+(?:\.\d+)?)%", prog_str)
+        m = _PCT_RE.search(prog_str)
         if m:
             val = float(m.group(1))
             return min(1.0, max(0.0, val / 100.0)), f"{val:.1f}%"
@@ -928,27 +1273,29 @@ class GlassTableView(tk.Frame):
     def _fit_text_with_ellipsis(self, text: str, max_w: int, font_spec: tuple) -> str:
         if not text or max_w <= 20:
             return text
-        fit_cache = getattr(self, "_fit_text_cache", None)
-        if fit_cache is None:
-            fit_cache = {}
-            self._fit_text_cache = fit_cache
+        if len(self._fit_text_cache) > 2000:
+            self._fit_text_cache.clear()
+        if len(self._full_text_widths) > 2000:
+            self._full_text_widths.clear()
         ckey = (text, max_w, font_spec)
-        if ckey in fit_cache:
-            return fit_cache[ckey]
+        cached = self._fit_text_cache.get(ckey)
+        if cached is not None:
+            return cached
         try:
-            f_cache = getattr(self, "_font_obj_cache", None)
-            if f_cache is None:
-                f_cache = {}
-                self._font_obj_cache = f_cache
-            f = f_cache.get(font_spec)
-            if f is None:
-                f = tkfont.Font(font=font_spec)
-                f_cache[font_spec] = f
-            if f.measure(text) <= max_w:
+            f = self._get_cached_font(font_spec)
+            wkey = (text, font_spec)
+            full_w = self._full_text_widths.get(wkey)
+            if full_w is None:
+                full_w = f.measure(text)
+                self._full_text_widths[wkey] = full_w
+            if full_w <= max_w:
                 res = text
             else:
                 ellipsis = "..."
-                ell_w = f.measure(ellipsis)
+                ell_w = self._full_text_widths.get((ellipsis, font_spec))
+                if ell_w is None:
+                    ell_w = f.measure(ellipsis)
+                    self._full_text_widths[(ellipsis, font_spec)] = ell_w
                 sub_w = max_w - ell_w
                 lo, hi = 0, len(text)
                 while lo < hi:
@@ -958,9 +1305,7 @@ class GlassTableView(tk.Frame):
                     else:
                         hi = mid - 1
                 res = text[:lo] + ellipsis if lo > 0 else text[:4] + ellipsis
-            if len(fit_cache) > 512:
-                fit_cache.clear()
-            fit_cache[ckey] = res
+            self._fit_text_cache[ckey] = res
             return res
         except Exception:
             return text[:30] + "..." if len(text) > 30 else text
@@ -998,6 +1343,7 @@ class GlassTableView(tk.Frame):
                 del self._data[iid]
             if iid in self._selected_ids:
                 self._selected_ids.remove(iid)
+            self._clear_row_widget(iid)
         self._update_scroll_bounds()
         self._render_viewport()
 
