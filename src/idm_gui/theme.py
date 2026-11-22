@@ -728,11 +728,11 @@ def draw_skeleton_shimmer(
 _HD_PIL_CACHE: dict[tuple[str, int], Any] = {}
 
 
-def get_hd_icon_image(name: str, size: int = 15) -> Optional[Any]:
+def get_hd_icon_image(name: str, size: int = 15, dimmed: bool = False) -> Optional[Any]:
     """Generates and caches an anti-aliased, 4x supersampled vector HD PIL image."""
     if not name:
         return None
-    key = (name, size)
+    key = (name, size, bool(dimmed))
     if key in _HD_PIL_CACHE:
         return _HD_PIL_CACHE[key]
 
@@ -744,49 +744,72 @@ def get_hd_icon_image(name: str, size: int = 15) -> Optional[Any]:
         d = ImageDraw.Draw(im)
 
         if name == "resume":  # Filled play triangle in status completed green
-            d.polygon([(s * 0.22, s * 0.16), (s * 0.84, s * 0.50), (s * 0.22, s * 0.84)], fill=THEME["success"])
-            d.line([(s * 0.22, s * 0.16), (s * 0.84, s * 0.50)], fill="#9ef0c8", width=max(1, int(s * 0.05)))
-        elif name == "pause":  # Two rounded vertical pause bars in paused amber
-            w_bar = s * 0.22
-            gap = s * 0.16
-            r = s * 0.06
+            d.polygon([(s * 0.24, s * 0.16), (s * 0.84, s * 0.50), (s * 0.24, s * 0.84)], fill=THEME["success"])
+            d.line([(s * 0.24, s * 0.16), (s * 0.84, s * 0.50)], fill="#9ef0c8", width=max(1, int(s * 0.05)))
+        elif name == "pause":  # Two crisp vertical bars
+            w_bar = s * 0.20
+            gap = s * 0.18
+            r = s * 0.05
             x1 = (s - (w_bar * 2 + gap)) / 2
-            d.rounded_rectangle([x1, s * 0.16, x1 + w_bar, s * 0.84], radius=r, fill=THEME["warning"])
-            d.line([x1 + 1, s * 0.16, x1 + w_bar - 1, s * 0.16], fill="#fde4b2", width=max(1, int(s * 0.04)))
+            d.rounded_rectangle([x1, s * 0.18, x1 + w_bar, s * 0.82], radius=r, fill=THEME["text_primary"])
             x2 = x1 + w_bar + gap
-            d.rounded_rectangle([x2, s * 0.16, x2 + w_bar, s * 0.84], radius=r, fill=THEME["warning"])
-            d.line([x2 + 1, s * 0.16, x2 + w_bar - 1, s * 0.16], fill="#fde4b2", width=max(1, int(s * 0.04)))
+            d.rounded_rectangle([x2, s * 0.18, x2 + w_bar, s * 0.82], radius=r, fill=THEME["text_primary"])
         elif name == "add":  # Plus glyph in accent foreground
-            lw = max(2, int(s * 0.14))
-            d.line([(s * 0.5, s * 0.16), (s * 0.5, s * 0.84)], fill=THEME["accent_fg"], width=lw)
-            d.line([(s * 0.16, s * 0.5), (s * 0.84, s * 0.5)], fill=THEME["accent_fg"], width=lw)
-        elif name == "stop":  # Rounded square in failed pink-red
-            d.rounded_rectangle([s * 0.18, s * 0.18, s * 0.82, s * 0.82], radius=s * 0.10, fill=THEME["danger"])
-            d.line([(s * 0.20, s * 0.18), (s * 0.80, s * 0.18)], fill="#ffb3ba", width=max(1, int(s * 0.05)))
-        elif name == "delete":  # Modern diagonal cross in failed pink-red
-            lw = max(2, int(s * 0.14))
-            d.line([(s * 0.22, s * 0.22), (s * 0.78, s * 0.78)], fill=THEME["danger"], width=lw)
-            d.line([(s * 0.22, s * 0.78), (s * 0.78, s * 0.22)], fill=THEME["danger"], width=lw)
-        elif name == "clear":  # Crisp checkmark in emerald
-            lw = max(2, int(s * 0.14))
-            d.line([(s * 0.16, s * 0.50), (s * 0.40, s * 0.76)], fill=THEME["success"], width=lw)
-            d.line([(s * 0.40, s * 0.76), (s * 0.84, s * 0.24)], fill=THEME["success"], width=lw)
-        elif name == "folder":  # Folder icon in cyan accent
-            d.rounded_rectangle([s * 0.14, s * 0.30, s * 0.86, s * 0.82], radius=s * 0.08, fill=THEME["accent_primary"])
-            d.polygon([(s * 0.14, s * 0.30), (s * 0.44, s * 0.30), (s * 0.52, s * 0.42), (s * 0.14, s * 0.42)], fill="#9be2f9")
-        elif name == "settings":  # Gear cogwheel in muted steel
-            d.ellipse([s * 0.24, s * 0.24, s * 0.76, s * 0.76], outline=THEME["text_secondary"], width=max(2, int(s * 0.12)))
-            d.ellipse([s * 0.38, s * 0.38, s * 0.62, s * 0.62], fill=THEME["surface"])
-            d.rectangle([s * 0.44, s * 0.10, s * 0.56, s * 0.26], fill=THEME["text_secondary"])
-            d.rectangle([s * 0.44, s * 0.74, s * 0.56, s * 0.90], fill=THEME["text_secondary"])
-            d.rectangle([s * 0.10, s * 0.44, s * 0.26, s * 0.56], fill=THEME["text_secondary"])
-            d.rectangle([s * 0.74, s * 0.44, s * 0.90, s * 0.56], fill=THEME["text_secondary"])
+            lw = max(2, int(s * 0.13))
+            d.line([(s * 0.5, s * 0.18), (s * 0.5, s * 0.82)], fill=THEME["accent_fg"], width=lw)
+            d.line([(s * 0.18, s * 0.5), (s * 0.82, s * 0.5)], fill=THEME["accent_fg"], width=lw)
+        elif name == "stop":  # Rounded square
+            d.rounded_rectangle([s * 0.20, s * 0.20, s * 0.80, s * 0.80], radius=s * 0.10, outline=THEME["text_secondary"], width=max(2, int(s * 0.11)))
+        elif name == "delete":  # Minimal outline trash bin in danger coral
+            col = THEME["danger"]
+            lw = max(2, int(s * 0.10))
+            d.line([(s * 0.18, s * 0.26), (s * 0.82, s * 0.26)], fill=col, width=lw)
+            d.rounded_rectangle([s * 0.38, s * 0.14, s * 0.62, s * 0.26], radius=s * 0.04, outline=col, width=lw)
+            d.rounded_rectangle([s * 0.24, s * 0.26, s * 0.76, s * 0.86], radius=s * 0.08, outline=col, width=lw)
+            d.line([(s * 0.42, s * 0.42), (s * 0.42, s * 0.72)], fill=col, width=max(1, int(s * 0.08)))
+            d.line([(s * 0.58, s * 0.42), (s * 0.58, s * 0.72)], fill=col, width=max(1, int(s * 0.08)))
+        elif name == "clear":  # Crisp checkmark
+            lw = max(2, int(s * 0.12))
+            d.line([(s * 0.18, s * 0.52), (s * 0.41, s * 0.75)], fill=THEME["text_secondary"], width=lw)
+            d.line([(s * 0.41, s * 0.75), (s * 0.82, s * 0.26)], fill=THEME["text_secondary"], width=lw)
+        elif name == "folder":  # Crisp outline folder
+            lw = max(2, int(s * 0.10))
+            col = THEME["text_secondary"]
+            d.rounded_rectangle([s * 0.14, s * 0.26, s * 0.86, s * 0.80], radius=s * 0.09, outline=col, width=lw)
+            d.polygon(
+                [(s * 0.14, s * 0.34), (s * 0.14, s * 0.22), (s * 0.42, s * 0.22), (s * 0.50, s * 0.34)],
+                outline=col,
+                fill=col,
+            )
+        elif name == "settings":  # Crisp 8-tooth outline gear cogwheel
+            col = THEME["text_secondary"]
+            cx, cy = s * 0.5, s * 0.5
+            r_in, r_out = s * 0.26, s * 0.42
+            lw = max(2, int(s * 0.10))
+            for i in range(8):
+                ang = i * math.pi / 4.0
+                x1 = cx + (r_out - s * 0.06) * math.cos(ang)
+                y1 = cy + (r_out - s * 0.06) * math.sin(ang)
+                x2 = cx + r_out * math.cos(ang)
+                y2 = cy + r_out * math.sin(ang)
+                d.line([(x1, y1), (x2, y2)], fill=col, width=max(2, int(s * 0.13)))
+            d.ellipse([cx - r_in, cy - r_in, cx + r_in, cy + r_in], outline=col, width=lw)
+            d.ellipse([cx - s * 0.11, cy - s * 0.11, cx + s * 0.11, cy + s * 0.11], outline=col, width=max(1, int(s * 0.08)))
         elif name == "more":  # Double chevron
             lw = max(2, int(s * 0.12))
             d.line([(s * 0.28, s * 0.25), (s * 0.52, s * 0.50), (s * 0.28, s * 0.75)], fill=THEME["text_secondary"], width=lw)
             d.line([(s * 0.48, s * 0.25), (s * 0.72, s * 0.50), (s * 0.48, s * 0.75)], fill=THEME["text_secondary"], width=lw)
+        elif name == "search":  # Crisp magnifying glass outline
+            col = THEME["text_muted"]
+            lw = max(2, int(s * 0.11))
+            d.ellipse([s * 0.16, s * 0.16, s * 0.66, s * 0.66], outline=col, width=lw)
+            d.line([(s * 0.60, s * 0.60), (s * 0.85, s * 0.85)], fill=col, width=max(2, int(s * 0.12)))
 
         res = im.resize((size, size), Image.Resampling.LANCZOS)
+        if dimmed:
+            r_ch, g_ch, b_ch, a_ch = res.split()
+            a_ch = a_ch.point(lambda p: int(p * 0.40))
+            res.putalpha(a_ch)
         _HD_PIL_CACHE[key] = res
         return res
     except Exception:
@@ -829,6 +852,7 @@ class RoundedButton(tk.Canvas):
         command: Optional[Callable] = None,
         kind: str = "secondary",  # 'primary', 'secondary', 'danger', 'toolbar'
         width: Optional[int] = None,
+        height: Optional[int] = None,
         padx: int = 12,
         pady: int = 5,
         radius: int = RADIUS_MD,
@@ -844,6 +868,7 @@ class RoundedButton(tk.Canvas):
         self.pady = pady
         self.state = "normal"
         self.custom_width = width
+        self.custom_height = height
         self.icon = icon
         self._icon_ref: Optional[Any] = None
         self._anim_id: Optional[str] = None
@@ -913,7 +938,7 @@ class RoundedButton(tk.Canvas):
 
         icon_space = 22 if self.icon else 0
         self.total_w = self.custom_width if self.custom_width else (self.text_w + icon_space + (self.padx * 2))
-        self.total_h = max(28, self.text_h + (self.pady * 2))
+        self.total_h = self.custom_height if self.custom_height else max(28, self.text_h + (self.pady * 2))
 
         super().__init__(
             parent,
@@ -952,17 +977,17 @@ class RoundedButton(tk.Canvas):
             if self.tooltip_obj:
                 self.tooltip_obj.set_text("")
 
-    def _get_icon_photo(self, icon_name: Optional[str], size: int = 15) -> Optional[Any]:
+    def _get_icon_photo(self, icon_name: Optional[str], size: int = 15, dimmed: bool = False) -> Optional[Any]:
         if not icon_name:
             return None
         if not hasattr(self, "_icon_photos"):
             self._icon_photos = {}
-        key = (icon_name, size)
+        key = (icon_name, size, bool(dimmed))
         if key in self._icon_photos:
             return self._icon_photos[key]
         try:
             from PIL import ImageTk
-            pil_img = get_hd_icon_image(icon_name, size)
+            pil_img = get_hd_icon_image(icon_name, size, dimmed=dimmed)
             if pil_img:
                 photo = ImageTk.PhotoImage(pil_img, master=self)
                 self._icon_photos[key] = photo
@@ -980,9 +1005,14 @@ class RoundedButton(tk.Canvas):
         border_active = interpolate_color(self.border_col, self.border_hover, glow_alpha) if glow_alpha > 0 else self.border_col
 
         if self.state == "disabled":
-            fill_color = THEME["disabled_bg"]
-            border_active = THEME["disabled_border"]
-            text_fg = THEME["disabled_text"]
+            if self.kind == "danger":
+                fill_color = "#13141d"
+                border_active = "#271b24"
+                text_fg = "#77414b"
+            else:
+                fill_color = THEME["disabled_bg"]
+                border_active = THEME["disabled_border"]
+                text_fg = THEME["disabled_text"]
             # Main frosted disabled body
             draw_round_rectangle(self, 1, 1, w - 1, h - 1, r=r, fill=fill_color, outline=border_active, width=1)
         elif is_pressed:
@@ -1010,7 +1040,7 @@ class RoundedButton(tk.Canvas):
                 self.create_line(r + 3, h - 2, w - r - 3, h - 2, fill=self.refraction_col, width=1)
 
         # 7. Icon and Text rendering
-        icon_photo = self._get_icon_photo(self.icon, size=15) if self.icon else None
+        icon_photo = self._get_icon_photo(self.icon, size=15, dimmed=(self.state == "disabled")) if self.icon else None
 
         if icon_photo and self.text:
             content_w = 15 + 6 + self.text_w
@@ -1136,6 +1166,7 @@ def create_modern_button(
     command: Optional[Callable] = None,
     kind: str = "secondary",  # 'primary', 'secondary', 'danger', 'toolbar'
     width: Optional[int] = None,
+    height: Optional[int] = None,
     padx: int = 12,
     pady: int = 4,
     tooltip: Optional[str] = None,
@@ -1149,6 +1180,7 @@ def create_modern_button(
         command=command,
         kind=kind,
         width=width,
+        height=height,
         padx=padx,
         pady=pady,
         radius=radius,
@@ -1388,16 +1420,18 @@ class GlassSearchEntry(tk.Canvas):
     def __init__(
         self,
         parent: tk.Widget,
-        placeholder: str = "Search downloads...",
+        placeholder: str = "Search downloads",
         on_change: Optional[Callable[[str], None]] = None,
-        width: int = 220,
-        height: int = 32,
+        width: int = 260,
+        height: int = 38,
+        radius: int = RADIUS_BTN,
         **kwargs,
     ):
         bg = kwargs.pop("bg", THEME["surface"])
         super().__init__(parent, width=width, height=height, bg=bg, highlightthickness=0, **kwargs)
         self.entry_width = width
         self.entry_height = height
+        self.radius = radius
         self._full_placeholder = placeholder
         self.placeholder = placeholder
         self.on_change = on_change
@@ -1405,9 +1439,20 @@ class GlassSearchEntry(tk.Canvas):
 
         self._draw_bg()
 
-        # Inset search icon
-        self.lbl_icon = tk.Label(self, text="⌕", font=(FONT_DISPLAY, 11, "bold"), bg=THEME["input_bg"], fg=THEME["text_secondary"])
-        self.create_window(16, height // 2, window=self.lbl_icon)
+        # Inset vector search magnifying-glass icon (avoids Windows tofu glyph)
+        self._search_icon_photo = None
+        try:
+            from PIL import ImageTk
+            s_im = get_hd_icon_image("search", size=14)
+            if s_im is not None:
+                self._search_icon_photo = ImageTk.PhotoImage(s_im, master=self)
+        except Exception:
+            self._search_icon_photo = None
+        if self._search_icon_photo is not None:
+            self.lbl_icon = tk.Label(self, image=self._search_icon_photo, bg=THEME["input_bg"], bd=0)
+        else:
+            self.lbl_icon = tk.Label(self, text="Q", font=(FONT_DISPLAY, 9, "bold"), bg=THEME["input_bg"], fg=THEME["text_muted"])
+        self.create_window(17, height // 2, window=self.lbl_icon)
 
         # Embedded text entry
         self.entry_var = tk.StringVar(self)
@@ -1442,7 +1487,7 @@ class GlassSearchEntry(tk.Canvas):
             1,
             self.entry_width - 1,
             self.entry_height - 1,
-            r=RADIUS_MD,
+            r=getattr(self, "radius", RADIUS_MD),
             fill=THEME["input_bg"],
             border=border_col,
             rim_highlight=THEME["border_light"] if not self.is_focused else THEME["focus_ring"],
@@ -1505,7 +1550,17 @@ class GlassSearchEntry(tk.Canvas):
         self.entry.config(width=char_width)
         # Update placeholder cleanly without triggering spurious search filters
         cur_txt = self.entry.get()
-        is_showing_ph = cur_txt in (self.placeholder, self._full_placeholder, "Search...", "Search downloads...", "Cari...", "")
+        is_showing_ph = cur_txt in (
+            self.placeholder,
+            self._full_placeholder,
+            "Search...",
+            "Search downloads",
+            "Search downloads...",
+            "Cari...",
+            "Cari unduhan",
+            "Cari unduhan...",
+            "",
+        )
         self.placeholder = short_placeholder
         if not self.is_focused and is_showing_ph and cur_txt != short_placeholder:
             self.entry.delete(0, tk.END)
@@ -1782,8 +1837,8 @@ class AmbientMeshEngine:
 
         tinted = self._get_tinted_mesh(tint_rgba, win_w=win_w, win_h=win_h)
         mw, mh = tinted.size
-        cx1 = max(0, min(mw - w, root_x % (mw - w) if mw > w else 0))
-        cy1 = max(0, min(mh - h, root_y % (mh - h) if mh > h else 0))
+        cx1 = max(0, min(mw - w, root_x)) if mw > w else 0
+        cy1 = max(0, min(mh - h, root_y)) if mh > h else 0
         glass = tinted.crop((cx1, cy1, cx1 + w, cy1 + h)).copy()
 
         if fast:
@@ -2020,8 +2075,8 @@ class AmbientMeshEngine:
 
         tinted = self._get_tinted_mesh(tint_rgba, win_w=win_w, win_h=win_h)
         mw, mh = tinted.size
-        cx1 = max(0, min(mw - w, root_x % (mw - w) if mw > w else 0))
-        cy1 = max(0, min(mh - h, root_y % (mh - h) if mh > h else 0))
+        cx1 = max(0, min(mw - w, root_x)) if mw > w else 0
+        cy1 = max(0, min(mh - h, root_y)) if mh > h else 0
         cx2 = min(mw, cx1 + w)
         cy2 = min(mh, cy1 + h)
         glass = tinted.crop((cx1, cy1, cx2, cy2))

@@ -1038,6 +1038,7 @@ class GlassTableView(tk.Frame):
         if self._selected_ids:
             self._anchor_id = list(self._selected_ids)[-1]
         self._schedule_coalesced_render()
+        self._trigger_custom_binding("<<TreeviewSelect>>", None)
 
     def selection_add(self, *items):
         if len(items) == 1 and isinstance(items[0], (list, tuple, set)):
@@ -1049,6 +1050,7 @@ class GlassTableView(tk.Frame):
             if iid in self._data:
                 self._selected_ids.add(iid)
         self._schedule_coalesced_render()
+        self._trigger_custom_binding("<<TreeviewSelect>>", None)
 
     def selection_remove(self, *items):
         if len(items) == 1 and isinstance(items[0], (list, tuple, set)):
@@ -1058,11 +1060,13 @@ class GlassTableView(tk.Frame):
         for item in flat_items:
             self._selected_ids.discard(str(item))
         self._schedule_coalesced_render()
+        self._trigger_custom_binding("<<TreeviewSelect>>", None)
 
     def selection_clear(self, **kwargs):
         self._selected_ids.clear()
         self._anchor_id = None
         self._schedule_coalesced_render()
+        self._trigger_custom_binding("<<TreeviewSelect>>", None)
 
     def identify_row(self, y: int) -> Optional[str]:
         return self._get_row_at_y(y)

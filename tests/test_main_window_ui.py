@@ -47,28 +47,31 @@ def test_main_window_column_headers_in_indonesian(tk_root):
 
 def test_main_window_toolbar_responsive_overflow(tk_root):
     app = IDMGUIApp(tk_root)
-    assert hasattr(app, "btn_overflow")
+    # Legacy 8-button overflow bar removed in Stage B in favor of responsive Header + Contextual Bar
+    assert not hasattr(app, "btn_overflow")
+    assert hasattr(app, "header_frame")
+    assert hasattr(app, "search_entry_capsule")
+    assert hasattr(app, "btn_opts")
+    assert hasattr(app, "btn_add")
+    assert hasattr(app, "contextual_bar")
 
-    # When width is small (<760), overflow button should be packed
-    app._update_toolbar_overflow(width=700)
-    assert bool(app.btn_overflow.pack_info())
+    # Narrow container shrinks search box cleanly while keeping Add URL & gear Settings visible
+    app._update_header_layout(width=560)
+    assert 135 <= app.search_entry_capsule.entry_width <= 260
 
-    # When width is large (>=760), overflow button should be unpacked
-    app._update_toolbar_overflow(width=850)
-    try:
-        is_packed = bool(app.btn_overflow.pack_info())
-    except Exception:
-        is_packed = False
-    assert not is_packed
+    # Wide container gives search box full 260 px width
+    app._update_header_layout(width=1000)
+    assert app.search_entry_capsule.entry_width == 260
 
 
 def test_main_window_tooltips_exist(tk_root):
     app = IDMGUIApp(tk_root)
     assert hasattr(app, "toolbar_buttons")
-    assert len(app.toolbar_buttons) >= 6
-    # Check that tooltips have been registered
+    assert len(app.toolbar_buttons) >= 5
+    # Check that all primary, settings, contextual action & sidebar folder buttons register tooltips
     for btn, tooltip_text in app.toolbar_buttons:
         assert tooltip_text != ""
+    assert app.storage_card.btn_open.tooltip_obj.text != ""
 
 
 def test_open_add_url_dialog_structure_and_validation(tk_root, monkeypatch):
@@ -252,15 +255,16 @@ def test_main_window_language_switching_toolbar_and_menus(tk_root):
 
     # 1. Switch to English
     app.set_language("en")
+    assert app.lbl_page_title.cget("text") == "All downloads"
     assert app.btn_add.cget("text") == "Add URL"
-    assert app.btn_resume.cget("text") == "Resume"
-    assert app.btn_pause.cget("text") == "Pause"
-    assert app.btn_delete.cget("text") == "Delete"
-    assert app.btn_stop.cget("text") == "Stop"
-    assert app.btn_clean.cget("text") == "Clear"
-    assert app.btn_resume.cget("icon") == "resume"
-    assert app.btn_pause.cget("icon") == "pause"
-    assert app.card_speed.lbl_title.cget("text") == "⚡ ACTIVE SPEED"
+    assert app.btn_opts.cget("icon") == "settings"
+    assert app.btn_opts.cget("text") == ""
+    assert app.lbl_selection_count.cget("text") == "No selection"
+    assert app.btn_toggle_pause_resume.cget("text") == "Pause"
+    assert app.btn_toggle_pause_resume.cget("icon") == "pause"
+    assert app.btn_delete.cget("text") == "Remove"
+    assert app.btn_clean.cget("text") == "Clear finished"
+    assert app.card_speed.lbl_title.cget("text") == "DOWNLOAD SPEED"
     assert app.tree.heading("name", "text") == "File Name"
     assert app.tree.heading("speed", "text") == "Speed"
 
@@ -274,13 +278,13 @@ def test_main_window_language_switching_toolbar_and_menus(tk_root):
 
     # 2. Switch back to Indonesian
     app.set_language("id")
+    assert app.lbl_page_title.cget("text") == "Semua unduhan"
     assert app.btn_add.cget("text") == "Tambah URL"
-    assert app.btn_resume.cget("text") == "Lanjutkan"
-    assert app.btn_pause.cget("text") == "Jeda"
+    assert app.lbl_selection_count.cget("text") == "Tidak ada dipilih"
+    assert app.btn_toggle_pause_resume.cget("text") == "Jeda"
     assert app.btn_delete.cget("text") == "Hapus"
-    assert app.btn_stop.cget("text") == "Hentikan"
-    assert app.btn_clean.cget("text") == "Bersihkan"
-    assert app.card_speed.lbl_title.cget("text") == "⚡ KECEPATAN AKTIF"
+    assert app.btn_clean.cget("text") == "Bersihkan selesai"
+    assert app.card_speed.lbl_title.cget("text") == "KECEPATAN UNDUH"
     assert app.tree.heading("name", "text") == "Nama Berkas"
     assert app.tree.heading("speed", "text") == "Kecepatan"
 
@@ -315,7 +319,7 @@ def test_sidebar_rapid_toggle_robustness(tk_root):
     assert app.sidebar_compact is False
     assert app.sidebar_items["all"].is_compact is False
     # Verify label and badge have valid, non-faded colors
-    assert app.sidebar_items["all"].lbl_text.cget("text") == "Semua Unduhan"
+    assert app.sidebar_items["all"].lbl_text.cget("text") == "Semua unduhan"
     assert app.sidebar_items["all"].lbl_badge.cget("text") == "7"
     assert app.lbl_sidebar_title.cget("fg") == THEME["text_tertiary"]
 
@@ -349,7 +353,7 @@ def test_sidebar_shows_zero_badge_when_empty(tk_root):
     app._tick_ui()
 
     # Empty items should display "0" and stay packed
-    for key in ("all", "downloading", "finished", "video", "music", "pictures", "programs", "documents", "compressed"):
+    for key in ("all", "in_progress", "finished", "failed", "video", "music", "pictures", "programs", "documents", "compressed"):
         item = app.sidebar_items[key]
         assert item.count == 0
         assert item.lbl_badge.cget("text") == "0"

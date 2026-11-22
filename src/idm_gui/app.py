@@ -5,6 +5,7 @@ import math
 import threading
 import time
 import urllib.parse
+from collections import deque
 from typing import Optional, Any
 
 import tkinter as tk
@@ -45,6 +46,9 @@ from idm_gui.theme import (
     RADIUS_MD,
     RADIUS_LG,
     RADIUS_XL,
+    RADIUS_PANEL,
+    RADIUS_BTN,
+    get_hd_icon_image,
     apply_window_icon,
     apply_dark_titlebar,
     bind_dark_titlebar_lifecycle,
@@ -357,6 +361,7 @@ class GlassButtonCanvas(tk.Canvas):
         fill_hover: str = "#1d2534",
         border_normal: str = THEME["border"],
         border_hover: str = THEME["accent_glow"],
+        icon: Optional[str] = None,
     ):
         bg_col = parent.cget("bg") if hasattr(parent, "cget") else THEME["tree_bg"]
         super().__init__(parent, width=width, height=height, bg=bg_col, highlightthickness=0, bd=0, cursor="hand2")
@@ -369,6 +374,8 @@ class GlassButtonCanvas(tk.Canvas):
         self.fill_hover = fill_hover
         self.border_normal = border_normal
         self.border_hover = border_hover
+        self.icon = icon
+        self._icon_photo: Optional[Any] = None
         self._hovered = False
         self._pressed = False
         self._fade_alpha: Optional[float] = None
@@ -417,7 +424,29 @@ class GlassButtonCanvas(tk.Canvas):
         # Subtle top specular glint
         if w > 2 * r + 4 and (a is None or a > 0.15):
             self.create_line(r + 2, 2, w - r - 2, 2, fill=glint_col, width=1, tags="btn_fg")
-        self.create_text(w // 2, h // 2, text=self._text, fill=text_col, font=self.font, anchor=tk.CENTER, tags="btn_fg")
+        icon_photo = None
+        if self.icon:
+            try:
+                from PIL import ImageTk
+                pil_im = get_hd_icon_image(self.icon, size=14)
+                if pil_im:
+                    icon_photo = ImageTk.PhotoImage(pil_im, master=self)
+                    self._icon_photo = icon_photo
+            except Exception:
+                icon_photo = None
+        if icon_photo and self._text:
+            try:
+                tw = tkfont.Font(root=self, font=self.font).measure(self._text)
+            except Exception:
+                tw = len(self._text) * 7
+            total_w = 14 + 6 + tw
+            sx = max(8, (w - total_w) // 2)
+            self.create_image(sx + 7, h // 2, image=icon_photo, tags="btn_fg")
+            self.create_text(sx + 20, h // 2, text=self._text, fill=text_col, font=self.font, anchor=tk.W, tags="btn_fg")
+        elif icon_photo:
+            self.create_image(w // 2, h // 2, image=icon_photo, tags="btn_fg")
+        else:
+            self.create_text(w // 2, h // 2, text=self._text, fill=text_col, font=self.font, anchor=tk.CENTER, tags="btn_fg")
 
     def _on_enter(self, _e=None):
         self._hovered = True
@@ -617,105 +646,126 @@ class TactileCard(tk.Canvas):
             pass
 
 
-class _StatPodAdapter:
-    """Adapter exposing TactileCard-compatible properties for a pod inside TactileStatBar."""
+class _MetricAdapter:
+    """Lightweight label adapter exposing cget('text') and config() for TransferStripPanel."""
 
-    def __init__(self, bar: "TactileStatBar", idx: int, lbl_title: _CanvasTextAdapter, lbl_val: _CanvasTextAdapter):
-        self._bar = bar
-        self._idx = idx
+    def __init__(self, strip: "TransferStripPanel", getter: Any, setter: Optional[Any] = None, fg: str = THEME["text_primary"]):
+        self._strip = strip
+        self._getter = getter
+        self._setter = setter
+        self._fg = fg
+
+    def cget(self, key: str):
+        if key == "text":
+            return str(self._getter())
+        if key == "fg":
+            return self._fg
+        return ""
+
+    def config(self, **kwargs):
+        self.configure(**kwargs)
+
+    def configure(self, **kwargs):
+        if "fg" in kwargs:
+            self._fg = kwargs["fg"]
+        if "text" in kwargs and self._setter is not None:
+            self._setter(str(kwargs["text"]))
+            self._strip._redraw_fg()
+
+
+class _StripCardProxy:
+    """Proxy matching legacy card attributes (lbl_title, lbl_val) for compatibility."""
+
+    def __init__(self, lbl_title: _MetricAdapter, lbl_val: _MetricAdapter):
         self.lbl_title = lbl_title
         self.lbl_val = lbl_val
 
-    def winfo_width(self) -> int:
-        return self._bar._slot_width(self._idx)
 
-    @property
-    def _panel_photo(self) -> Optional[Any]:
-        photos = self._bar._slot_photos
-        return photos[self._idx] if self._idx < len(photos) else None
-
-    def set_sliding(self, sliding: bool):
-        self._bar.set_sliding(sliding)
-
-    def _redraw(self, event=None, force: bool = False, fast: bool = False):
-        self._bar._redraw(force=force, fast=fast)
-
-
-class TactileStatBar(tk.Canvas):
-    """Single atomic Liquid Glass Canvas rendering all 3 KPI telemetry pods.
-
-    Eliminates separate child HWNDs inside the stat strip so Win32 GDI/DWM
-    never slices adjacent cards with parent background strips during resize/glide.
+class TransferStripPanel(tk.Canvas):
+    """Unified 92px translucent Liquid Glass telemetry strip with speed readout,
+    60-second area sparkline, and tabular Running / Queued / Files counters.
     """
 
-    def __init__(
-        self,
-        parent: tk.Widget,
-        pods: list[tuple[str, str, str]],
-        r: int = RADIUS_LG,
-        height: int = 70,
-        gap: int = 8,
-    ):
+    def __init__(self, parent: tk.Widget, r: int = RADIUS_PANEL, height: int = 92):
         bg_col = parent.cget("bg") if hasattr(parent, "cget") else THEME["bg_dark"]
         super().__init__(parent, height=height, bg=bg_col, highlightthickness=0, bd=0)
         self.r = r
-        self.gap = gap
-        self._pod_specs = list(pods)
-        self._slot_photos: list[Optional[Any]] = [None] * len(pods)
-        self._slots_cache: list[tuple[int, int]] = [(0, 250)] * len(pods)
-        self._cache_key: Optional[tuple[int, int, int, int, bool]] = None
+        self._panel_photo: Optional[Any] = None
+        self._spark_photo: Optional[Any] = None
+        self._cache_key: Optional[tuple[int, int, int, int, bool, bool]] = None
+        self._fg_sig: Optional[tuple[Any, ...]] = None
         self._sliding = False
         self._redraw_debounce_id: Optional[str] = None
-        self.pods: list[_StatPodAdapter] = []
 
-        for idx, (title, initial_val, val_fg) in enumerate(pods):
-            item_title = self.create_text(
-                18,
-                21,
-                text=title,
-                fill=THEME["text_secondary"],
-                font=(FONT_DISPLAY, 8, "bold"),
-                anchor=tk.W,
-                tags=("card_text", f"pod_{idx}_text"),
-            )
-            item_val = self.create_text(
-                18,
-                48,
-                text=initial_val,
-                fill=val_fg,
-                font=(FONT_DISPLAY, 12, "bold"),
-                anchor=tk.W,
-                tags=("card_text", f"pod_{idx}_text"),
-            )
-            lbl_title = _CanvasTextAdapter(self, item_title)
-            lbl_val = _CanvasTextAdapter(self, item_val, width_fn=lambda i=idx: self._slot_width(i))
-            self.pods.append(_StatPodAdapter(self, idx, lbl_title, lbl_val))
+        self._speed_num: str = "0"
+        self._speed_unit: str = "B/s"
+        self._speed_title: str = tr("stat_download_speed")
+        self._lbl_run_title: str = tr("stat_running")
+        self._lbl_q_title: str = tr("stat_queued")
+        self._lbl_files_title: str = tr("stat_files_lbl")
+        self._running_count: int = 0
+        self._queued_count: int = 0
+        self._files_count: int = 0
+        self._history: list[float] = [0.0] * 60
+        self._spark_visible: bool = True
+
+        self.lbl_stat_speed = _MetricAdapter(
+            self,
+            lambda: f"{self._speed_num} {self._speed_unit}",
+            fg=THEME["text_primary"],
+        )
+        self.lbl_stat_active = _MetricAdapter(
+            self,
+            lambda: tr("stat_running_queued", running=self._running_count, queued=self._queued_count),
+            fg=THEME["text_primary"],
+        )
+        self.lbl_stat_total = _MetricAdapter(
+            self,
+            lambda: f"{self._files_count}",
+            fg=THEME["text_primary"],
+        )
+        self.card_speed = _StripCardProxy(
+            _MetricAdapter(self, lambda: self._speed_title, lambda t: setattr(self, "_speed_title", t), fg=THEME["text_muted"]),
+            self.lbl_stat_speed,
+        )
+        self.card_active = _StripCardProxy(
+            _MetricAdapter(self, lambda: self._lbl_run_title, lambda t: setattr(self, "_lbl_run_title", t), fg=THEME["text_muted"]),
+            self.lbl_stat_active,
+        )
+        self.card_total = _StripCardProxy(
+            _MetricAdapter(self, lambda: self._lbl_files_title, lambda t: setattr(self, "_lbl_files_title", t), fg=THEME["text_muted"]),
+            self.lbl_stat_total,
+        )
+        self.pods = [self.card_speed, self.card_active, self.card_total]
 
         self.bind("<Configure>", self._schedule_redraw)
 
-    def _compute_slots(self, w: int) -> list[tuple[int, int]]:
-        n = len(self._pod_specs)
-        if n <= 0:
-            return []
-        if n == 3:
-            cw = max(30, (w - 2 * self.gap) // 3)
-            x1 = cw + self.gap
-            x2 = 2 * (cw + self.gap)
-            return [(0, cw), (x1, cw), (x2, max(30, w - x2))]
-        total_gap = self.gap * (n - 1)
-        cw = max(30, (w - total_gap) // n)
-        slots: list[tuple[int, int]] = []
-        x = 0
-        for i in range(n):
-            sw = max(30, w - x) if i == n - 1 else cw
-            slots.append((x, sw))
-            x += cw + self.gap
-        return slots
+    def refresh_labels(self):
+        self._speed_title = tr("stat_download_speed")
+        self._lbl_run_title = tr("stat_running")
+        self._lbl_q_title = tr("stat_queued")
+        self._lbl_files_title = tr("stat_files_lbl")
+        self._fg_sig = None
+        self._redraw_fg(force=True)
 
-    def _slot_width(self, idx: int) -> int:
-        if 0 <= idx < len(self._slots_cache):
-            return self._slots_cache[idx][1]
-        return max(30, self.winfo_width() // max(1, len(self._pod_specs)))
+    def set_metrics(
+        self,
+        total_speed_bps: float,
+        running: int,
+        queued: int,
+        total_files: int,
+        speed_history: Optional[list[float]] = None,
+    ):
+        speed_full = f"{format_bytes(int(max(0.0, total_speed_bps)))}/s"
+        parts = speed_full.split(" ", 1)
+        self._speed_num = parts[0]
+        self._speed_unit = parts[1] if len(parts) > 1 else "B/s"
+        self._running_count = int(running)
+        self._queued_count = int(queued)
+        self._files_count = int(total_files)
+        if speed_history is not None:
+            self._history = list(speed_history[-60:]) if speed_history else [0.0] * 60
+        self._redraw_fg()
 
     def set_sliding(self, sliding: bool):
         if self._sliding == sliding:
@@ -733,7 +783,190 @@ class TactileStatBar(tk.Canvas):
                 self.after_cancel(self._redraw_debounce_id)
             except Exception:
                 pass
-        self._redraw_debounce_id = self.after(35, self._redraw)
+        self._redraw_debounce_id = self.after(30, self._redraw)
+
+    def _build_sparkline_photo(self, w: int, h: int, samples: list[float]) -> Optional[Any]:
+        try:
+            from PIL import Image, ImageDraw, ImageChops, ImageTk
+            scale = 2
+            sw, sh = max(4, w * scale), max(4, h * scale)
+            vals = samples[-60:] if samples else [0.0] * 60
+            if len(vals) < 2:
+                vals = [0.0, 0.0]
+            max_v = max(vals)
+            base_max = max(max_v * 1.15, 1024.0)
+
+            top_pad = 6 * scale
+            bot_pad = 3 * scale
+            usable_h = max(4, sh - top_pad - bot_pad)
+            n = len(vals)
+            pts: list[tuple[float, float]] = []
+            for idx, v in enumerate(vals):
+                px = (idx / max(1, n - 1)) * (sw - 4) + 2
+                ratio = 0.0 if max_v <= 0.0 else min(1.0, max(0.0, float(v) / base_max))
+                py = top_pad + usable_h * (1.0 - ratio)
+                pts.append((px, py))
+
+            # Vertical alpha fade mask under curve
+            mask = Image.new("L", (sw, sh), 0)
+            md = ImageDraw.Draw(mask)
+            poly = pts + [(pts[-1][0], sh - bot_pad), (pts[0][0], sh - bot_pad)]
+            md.polygon(poly, fill=255)
+
+            grad = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
+            gd = ImageDraw.Draw(grad)
+            min_y = min(p[1] for p in pts)
+            bot_y = sh - bot_pad
+            span = max(1.0, bot_y - min_y)
+            for row in range(int(min_y), int(bot_y) + 1):
+                t = max(0.0, min(1.0, (row - min_y) / span))
+                alpha = int(88 * ((1.0 - t) ** 1.35))
+                gd.line([(0, row), (sw, row)], fill=(86, 204, 242, alpha), width=1)
+
+            r_ch, g_ch, b_ch, a_ch = grad.split()
+            a_ch = ImageChops.multiply(a_ch, mask)
+            grad.putalpha(a_ch)
+
+            sd = ImageDraw.Draw(grad)
+            line_col = (86, 204, 242, 235) if max_v > 0 else (86, 204, 242, 110)
+            sd.line(pts, fill=line_col, width=2 * scale)
+
+            out = grad.resize((w, h), Image.Resampling.LANCZOS)
+            return ImageTk.PhotoImage(out, master=self)
+        except Exception:
+            return None
+
+    def _compute_layout(self, w: int, h: int) -> dict[str, Any]:
+        pad_x = 22
+        col_gap = 24
+        try:
+            f_title = tkfont.Font(root=self, font=(FONT_DISPLAY, 8, "bold"))
+            f_num = tkfont.Font(root=self, font=(FONT_DISPLAY, 20, "bold"))
+            f_unit = tkfont.Font(root=self, font=(FONT_DISPLAY, 10, "bold"))
+            f_m_val = tkfont.Font(root=self, font=(FONT_DISPLAY, 13, "bold"))
+            num_w = f_num.measure(self._speed_num)
+            unit_w = f_unit.measure(self._speed_unit)
+            left_w = max(f_title.measure(self._speed_title), num_w + 6 + unit_w)
+            c1_w = max(f_title.measure(self._lbl_run_title), f_m_val.measure(str(self._running_count)))
+            c2_w = max(f_title.measure(self._lbl_q_title), f_m_val.measure(str(self._queued_count)))
+            c3_w = max(f_title.measure(self._lbl_files_title), f_m_val.measure(str(self._files_count)))
+        except Exception:
+            num_w = len(self._speed_num) * 14
+            left_w = max(115, num_w + 48)
+            c1_w, c2_w, c3_w = 56, 56, 48
+
+        right_w = c1_w + col_gap + c2_w + col_gap + c3_w
+        center_gap = (w - (2 * pad_x)) - left_w - right_w - 48
+        show_spark = center_gap >= 210 and w >= 640
+        if not show_spark and ((w - (2 * pad_x)) - left_w - right_w) < 36:
+            pad_x = 14
+            col_gap = 14
+            right_w = c1_w + col_gap + c2_w + col_gap + c3_w
+
+        rx1 = max(pad_x + left_w + 14, w - pad_x - right_w)
+        c1_x = rx1
+        c2_x = c1_x + c1_w + col_gap
+        c3_x = c2_x + c2_w + col_gap
+        spark_x1 = pad_x + left_w + 26
+        spark_x2 = rx1 - 28
+        return {
+            "pad_x": pad_x,
+            "num_w": num_w,
+            "left_w": left_w,
+            "right_w": right_w,
+            "show_spark": show_spark and (spark_x2 - spark_x1 >= 180),
+            "spark_x1": spark_x1,
+            "spark_w": max(0, spark_x2 - spark_x1),
+            "cols": [
+                (c1_x, self._lbl_run_title, str(self._running_count)),
+                (c2_x, self._lbl_q_title, str(self._queued_count)),
+                (c3_x, self._lbl_files_title, str(self._files_count)),
+            ],
+        }
+
+    def _redraw_fg(self, force: bool = False):
+        w = self.winfo_width()
+        h = self.winfo_height()
+        if w < 120 or h < 30:
+            return
+        sig = (
+            w, h,
+            self._speed_title, self._speed_num, self._speed_unit,
+            self._lbl_run_title, self._running_count,
+            self._lbl_q_title, self._queued_count,
+            self._lbl_files_title, self._files_count,
+            tuple(round(v, 1) for v in self._history[-60:]),
+        )
+        if not force and sig == self._fg_sig and self.find_withtag("strip_fg"):
+            return
+        self._fg_sig = sig
+
+        lay = self._compute_layout(w, h)
+        self._spark_visible = lay["show_spark"]
+        self.delete("strip_fg")
+
+        mid_y = h // 2
+        pad_x = lay["pad_x"]
+        self.create_text(
+            pad_x,
+            mid_y - 17,
+            text=self._speed_title,
+            fill=THEME["text_muted"],
+            font=(FONT_DISPLAY, 8, "bold"),
+            anchor=tk.W,
+            tags="strip_fg",
+        )
+        self.create_text(
+            pad_x,
+            mid_y + 10,
+            text=self._speed_num,
+            fill=THEME["text_primary"],
+            font=(FONT_DISPLAY, 20, "bold"),
+            anchor=tk.W,
+            tags="strip_fg",
+        )
+        self.create_text(
+            pad_x + lay["num_w"] + 5,
+            mid_y + 15,
+            text=self._speed_unit,
+            fill=THEME["text_muted"],
+            font=(FONT_DISPLAY, 10, "bold"),
+            anchor=tk.W,
+            tags="strip_fg",
+        )
+
+        if lay["show_spark"] and lay["spark_w"] >= 180:
+            spark_h = max(36, h - 32)
+            self._spark_photo = self._build_sparkline_photo(lay["spark_w"], spark_h, self._history)
+            if self._spark_photo is not None:
+                self.create_image(
+                    lay["spark_x1"],
+                    (h - spark_h) // 2 + 2,
+                    image=self._spark_photo,
+                    anchor=tk.NW,
+                    tags="strip_fg",
+                )
+
+        for cx, c_title, c_val in lay["cols"]:
+            self.create_text(
+                cx,
+                mid_y - 13,
+                text=c_title,
+                fill=THEME["text_muted"],
+                font=(FONT_DISPLAY, 8, "bold"),
+                anchor=tk.W,
+                tags="strip_fg",
+            )
+            self.create_text(
+                cx,
+                mid_y + 10,
+                text=c_val,
+                fill=THEME["text_primary"],
+                font=(FONT_DISPLAY, 13, "bold"),
+                anchor=tk.W,
+                tags="strip_fg",
+            )
+        self.tag_raise("strip_fg")
 
     def _redraw(self, event=None, force: bool = False, fast: bool = False):
         if self._redraw_debounce_id is not None:
@@ -747,27 +980,16 @@ class TactileStatBar(tk.Canvas):
         if w < 120 or h < 30:
             return
         rx, ry, win_w, win_h = get_widget_root_coords(self)
-        key = (w, h, rx, ry, win_w, win_h, fast, is_opaque_mode())
-        if not force and key == self._cache_key and self.find_withtag("card_bg"):
-            return
-        self._cache_key = key
-
-        slots = self._compute_slots(w)
-        self._slots_cache = slots
-        old_bg = self.find_withtag("card_bg")
-
-        mid_y = h / 2.0
-        title_y = int(mid_y - 10)
-        val_y = int(mid_y + 10)
-        engine = AmbientMeshEngine.get_shared()
-
-        for idx, (sx, sw) in enumerate(slots):
+        key = (w, h, rx, ry, fast, is_opaque_mode())
+        if force or key != self._cache_key or not self.find_withtag("card_bg"):
+            self._cache_key = key
+            old_bg = self.find_withtag("card_bg")
             try:
-                photo = engine.create_glass_panel(
-                    w=sw,
+                self._panel_photo = AmbientMeshEngine.get_shared().create_glass_panel(
+                    w=w,
                     h=h,
                     r=self.r,
-                    root_x=rx + sx,
+                    root_x=rx,
                     root_y=ry,
                     tint_rgba=GLASS_FILL_RGBA,
                     border_rgba=GLASS_BORDER_RGBA,
@@ -777,88 +999,103 @@ class TactileStatBar(tk.Canvas):
                     win_w=win_w,
                     win_h=win_h,
                 )
-                self._slot_photos[idx] = photo
-                self.create_image(sx, 0, image=photo, anchor=tk.NW, tags="card_bg")
+                self.create_image(0, 0, image=self._panel_photo, anchor=tk.NW, tags="card_bg")
             except Exception:
-                self._slot_photos[idx] = None
+                self._panel_photo = None
                 draw_liquid_glass_panel(
                     self,
-                    x1=sx + 2,
-                    y1=2,
-                    x2=sx + sw - 2,
-                    y2=h - 2,
+                    x1=1,
+                    y1=1,
+                    x2=w - 1,
+                    y2=h - 1,
                     r=self.r,
                     fill=THEME["surface"],
                     border=THEME["glass_border"],
                     rim_highlight=THEME["glass_rim"],
-                    refraction=THEME["glass_refraction"],
-                    shadow=True,
+                    refraction="",
+                    shadow=False,
                     tags="card_bg",
                 )
-            pod = self.pods[idx]
-            self.coords(pod.lbl_title.item_id, sx + 18, title_y)
-            self.coords(pod.lbl_val.item_id, sx + 18, val_y)
-            raw = pod.lbl_val._raw_val
-            if raw:
-                fitted = pod.lbl_val._truncate_for_card(raw, sw)
-                pod.lbl_val._cur_val = fitted
-                self.itemconfigure(pod.lbl_val.item_id, text=fitted)
+            self.tag_lower("card_bg")
+            if old_bg:
+                self.delete(*old_bg)
+        self._redraw_fg(force=force)
 
-        self.tag_lower("card_bg")
-        if old_bg:
-            self.delete(*old_bg)
+
+TactileStatBar = TransferStripPanel
 
 
 class TactileStorageCard(tk.Canvas):
-    """Modern Liquid Glass inset storage card with rounded specular panel and glass action button."""
+    """Clean bottom sidebar storage block with subtle top divider and Open folder button."""
 
     def __init__(self, parent: tk.Widget, on_open_folder: Any, r: int = RADIUS_SM):
         bg_col = parent.cget("bg") if hasattr(parent, "cget") else THEME["tree_bg"]
-        super().__init__(parent, height=84, bg=bg_col, highlightthickness=0, bd=0)
+        super().__init__(parent, height=82, bg=bg_col, highlightthickness=0, bd=0)
         self.r = r
         self.on_open_folder = on_open_folder
         self._card_photo: Optional[Any] = None
         self._card_cache_key: Optional[tuple[int, int, int, int]] = None
+        self._display_path = self._resolve_default_path()
 
         self.item_title = self.create_text(
             12,
             15,
-            text=tr("sec_storage"),
-            fill=THEME["text_tertiary"],
-            font=(FONT_DISPLAY, 7, "bold"),
+            text=tr("sec_saving_to"),
+            fill=THEME["text_muted"],
+            font=(FONT_FAMILY, 8),
             anchor=tk.W,
             tags="card_fg",
         )
         self.item_path = self.create_text(
             12,
-            33,
-            text=os.path.basename(os.path.expanduser("~")) + "/Downloads",
-            fill=THEME["text_secondary"],
-            font=(FONT_FAMILY, 8),
+            32,
+            text=self._display_path,
+            fill=THEME["text_primary"],
+            font=(FONT_DISPLAY, 9, "bold"),
             anchor=tk.W,
             tags="card_fg",
         )
-        self.lbl_title = _CanvasTextWidgetAdapter(self, self.item_title, text=tr("sec_storage"), fg=THEME["text_tertiary"])
-        self.lbl_path = _CanvasTextWidgetAdapter(self, self.item_path, text=os.path.basename(os.path.expanduser("~")) + "/Downloads", fg=THEME["text_secondary"])
+        self.lbl_title = _CanvasTextWidgetAdapter(self, self.item_title, text=tr("sec_saving_to"), fg=THEME["text_muted"])
+        self.lbl_path = _CanvasTextWidgetAdapter(self, self.item_path, text=self._display_path, fg=THEME["text_primary"])
 
         self.btn_open = GlassButtonCanvas(
             self,
-            text=tr("tb_open_folder"),
+            text=tr("sb_open_folder"),
             command=on_open_folder,
-            width=180,
-            height=26,
-            radius=8,
+            width=184,
+            height=28,
+            radius=RADIUS_BTN,
             font=(FONT_FAMILY, 8, "bold"),
             tooltip=tr("tip_folder"),
             tint_rgba=GLASS_FILL_RGBA,
             fill_normal=THEME["secondary_bg"],
             fill_hover=THEME["secondary_hover"],
+            border_normal=THEME["glass_border"],
+            icon="folder",
         )
         self.tooltip_open = self.btn_open.tooltip_obj
-        self.btn_win_id = self.create_window(10, 48, window=self.btn_open, anchor=tk.NW, width=180, height=26)
+        self.btn_win_id = self.create_window(10, 48, window=self.btn_open, anchor=tk.NW, width=184, height=28)
         self._fade_alpha: Optional[float] = None
 
         self.bind("<Configure>", self._schedule_redraw, add="+")
+
+    @staticmethod
+    def _resolve_default_path() -> str:
+        try:
+            raw = settings.get_category_path("General")
+            norm = os.path.normpath(raw)
+            parent = os.path.basename(os.path.dirname(norm))
+            leaf = os.path.basename(norm)
+            if parent and leaf:
+                return f"{parent}/{leaf}"
+            return leaf or norm
+        except Exception:
+            return os.path.basename(os.path.expanduser("~")) + "/Downloads"
+
+    def refresh_path(self):
+        self._display_path = self._resolve_default_path()
+        self.lbl_path.config(text=self._display_path)
+        self._redraw(force=True)
 
     def set_fade(self, alpha: Optional[float]):
         new_alpha = None if (alpha is None or alpha >= 0.99) else max(0.0, min(1.0, float(alpha)))
@@ -893,71 +1130,43 @@ class TactileStorageCard(tk.Canvas):
     def _redraw(self, force: bool = False):
         w = self.winfo_width()
         h = self.winfo_height()
-        if w < 40 or h < 40:
+        if w < 40 or h < 36:
             return
         if force:
             self._bg_mesh_key = None  # type: ignore[attr-defined]
             self._card_cache_key = None
 
         _apply_canvas_glass_backdrop(self, tint_rgba=GLASS_FILL_RGBA)
-        drew_panel = False
-        try:
-            top = self.winfo_toplevel()
-            rx, ry, win_w, win_h = get_widget_root_coords(self)
-            fast_mode = bool(getattr(top, "_sidebar_animating", False))
-            key = (w, h, rx, ry, win_w, win_h, fast_mode, is_opaque_mode())
-            if force or key != self._card_cache_key or self._card_photo is None or not self.find_withtag("card_bg"):
-                old_bg = self.find_withtag("card_bg")
-                self._card_photo = AmbientMeshEngine.get_shared().create_glass_panel(
-                    w=w,
-                    h=h,
-                    r=self.r,
-                    root_x=rx,
-                    root_y=ry,
-                    tint_rgba=GLASS_FILL_RGBA,
-                    border_rgba=GLASS_BORDER_RGBA,
-                    specular=True,
-                    caustic=False,
-                    fast=fast_mode,
-                    win_w=win_w,
-                    win_h=win_h,
-                )
-                self._card_cache_key = key
-                self.create_image(0, 0, image=self._card_photo, anchor=tk.NW, tags="card_bg")
-                self.tag_lower("bg_mesh")
-                self.tag_raise("card_bg", "bg_mesh")
-                if old_bg:
-                    self.delete(*old_bg)
-            drew_panel = True
-        except Exception:
-            drew_panel = False
-
-        if not drew_panel:
-            old_bg = self.find_withtag("card_bg")
-            draw_liquid_glass_panel(
-                self,
-                x1=1,
-                y1=1,
-                x2=w - 1,
-                y2=h - 1,
-                r=self.r,
-                fill=THEME["surface"],
-                border=THEME["glass_border"],
-                rim_highlight=THEME["glass_rim"],
-                refraction=THEME["glass_refraction"],
-                shadow=False,
-                tags="card_bg",
-            )
-            if old_bg:
-                self.delete(*old_bg)
+        old_bg = self.find_withtag("card_bg")
+        self.create_line(12, 1, max(14, w - 12), 1, fill=THEME["glass_border"], width=1, tags="card_bg")
+        if old_bg:
+            self.delete(*old_bg)
         self.tag_lower("bg_mesh")
         self.tag_raise("card_bg", "bg_mesh")
         self.tag_raise("card_fg")
 
+        compact_bar = h < 70
+        btn_h = 26 if compact_bar else 28
+        btn_y = max(22, h - btn_h - 4) if compact_bar else 48
         btn_w = max(40, w - 20)
-        self.coords(self.btn_win_id, 10, 48)
-        self.itemconfigure(self.btn_win_id, width=btn_w, height=26)
-        self.btn_open.configure(width=btn_w, height=26)
+        if compact_bar:
+            title_txt = f"{self.lbl_title.cget('text')}:"
+            self.coords(self.item_title, 12, 12)
+            try:
+                title_w = tkfont.Font(root=self, font=(FONT_FAMILY, 8)).measure(title_txt + " ")
+            except Exception:
+                title_w = len(title_txt) * 6 + 6
+            self.itemconfigure(self.item_title, text=title_txt)
+            self.coords(self.item_path, 12 + title_w, 12)
+        else:
+            self.coords(self.item_title, 12, 15)
+            self.itemconfigure(self.item_title, text=self.lbl_title.cget("text"))
+            self.coords(self.item_path, 12, 32)
+        self.itemconfigure(self.item_path, text=self._display_path)
+
+        self.coords(self.btn_win_id, 10, btn_y)
+        self.itemconfigure(self.btn_win_id, width=btn_w, height=btn_h)
+        self.btn_open.configure(width=btn_w, height=btn_h)
         if self._fade_alpha is not None and self._fade_alpha <= 0.03:
             self.itemconfigure("card_bg", state="hidden")
             self.itemconfigure("card_fg", state="hidden")
@@ -966,6 +1175,8 @@ class TactileStorageCard(tk.Canvas):
             self.itemconfigure("card_bg", state="normal")
             self.itemconfigure("card_fg", state="normal")
             self.itemconfigure(self.btn_win_id, state="normal")
+            if force:
+                self.btn_open._bg_mesh_key = None  # type: ignore[attr-defined]
             self.btn_open._redraw()
         if self._fade_alpha is not None:
             self.set_fade(self._fade_alpha)
@@ -1479,7 +1690,7 @@ class SidebarNavItem(tk.Canvas):
         on_click: Optional[Any] = None,
         on_double_click: Optional[Any] = None,
     ):
-        super().__init__(parent, bg=THEME["tree_bg"], highlightthickness=0, bd=0, cursor="hand2", height=34)
+        super().__init__(parent, bg=THEME["tree_bg"], highlightthickness=0, bd=0, cursor="hand2", height=32)
         self.key = key
         self.icon_glyph = icon.replace("\ufe0f", "")
         self.raw_text = text
@@ -1505,6 +1716,13 @@ class SidebarNavItem(tk.Canvas):
         self.bind("<Enter>", lambda e: self._on_enter(), add="+")
         self.bind("<Leave>", lambda e: self._on_leave(), add="+")
 
+    def set_row_height(self, height: int):
+        try:
+            if int(self.cget("height")) != height:
+                self.configure(height=height)
+        except Exception:
+            pass
+
     def _redraw(self, force: bool = False):
         if force:
             self._bg_mesh_key = None  # type: ignore[attr-defined]
@@ -1523,7 +1741,7 @@ class SidebarNavItem(tk.Canvas):
             sliding = bool(getattr(self.winfo_toplevel(), "_sidebar_animating", False))
         except Exception:
             pass
-        nav_state = (w, compact_layout, self.is_active, self.is_hovered, self.count, a, self.raw_text, is_opaque_mode())
+        nav_state = (w, h, compact_layout, self.is_active, self.is_hovered, self.count, a, self.raw_text, is_opaque_mode())
         if not force and sliding and nav_state == getattr(self, "_last_nav_state", None):
             if (compact_layout or (a is not None and a <= 0.03)) and self.find_withtag("nav_fg") and self.find_withtag("bg_mesh"):
                 return
@@ -1541,52 +1759,47 @@ class SidebarNavItem(tk.Canvas):
         if self.is_active and (a is None or a > 0.03):
             pill_fill = interpolate_color(fade_base, THEME["nav_active_fill"], a) if a is not None else THEME["nav_active_fill"]
             pill_outline = interpolate_color(fade_base, THEME["nav_active_border"], a) if a is not None else THEME["nav_active_border"]
-            pill_bar = interpolate_color(fade_base, THEME["accent_glow"], a) if a is not None else THEME["accent_glow"]
-            draw_round_rectangle(self, px1, py1, px2, py2, r=10, fill=pill_fill, outline=pill_outline, width=1, tags="nav_fg")
-            if not compact_layout:
-                # Subtle cyan left indicator pip matching active nav design
-                draw_round_rectangle(self, px1 + 5, 7, px1 + 8, h - 7, r=1, fill=pill_bar, outline="", tags="nav_fg")
+            draw_round_rectangle(self, px1, py1, px2, py2, r=RADIUS_BTN, fill=pill_fill, outline=pill_outline, width=1, tags="nav_fg")
         elif self.is_hovered and (a is None or a > 0.05):
             hov_fill = interpolate_color(fade_base, "#171e2b", a) if a is not None else "#171e2b"
             hov_outline = interpolate_color(fade_base, THEME["border"], a) if a is not None else THEME["border"]
-            draw_round_rectangle(self, px1, py1, px2, py2, r=10, fill=hov_fill, outline=hov_outline, width=1, tags="nav_fg")
+            draw_round_rectangle(self, px1, py1, px2, py2, r=RADIUS_BTN, fill=hov_fill, outline=hov_outline, width=1, tags="nav_fg")
 
-        # 2. Category / library icon (stays anchored smoothly across collapse/expand glide)
-        icon_x = ((w // 2) if w <= 54 else 23) if compact_layout else 24
-        icon_fg = THEME["accent_glow"] if self.is_active else THEME["text_secondary"]
-        if a is not None and self.is_active:
-            icon_fg = interpolate_color(THEME["text_secondary"], THEME["accent_glow"], a)
-        self.create_text(icon_x, mid_y, text=self.icon_glyph, fill=icon_fg, font=(FONT_DISPLAY, 10), anchor=tk.CENTER, tags="nav_fg")
-
-        # 3. Compact mode notification dot (only when count > 0)
+        # 2. Compact icon-only mode (for collapsed 56px sidebar rail)
         if compact_layout:
+            icon_x = (w // 2) if w <= 54 else 23
+            icon_fg = THEME["accent_glow"] if self.is_active else THEME["text_secondary"]
+            if a is not None and self.is_active:
+                icon_fg = interpolate_color(THEME["text_secondary"], THEME["accent_glow"], a)
+            self.create_text(icon_x, mid_y, text=self.icon_glyph, fill=icon_fg, font=(FONT_DISPLAY, 10), anchor=tk.CENTER, tags="nav_fg")
             if self.count > 0 and (a is None or a > 0.04):
                 pip_fill = interpolate_color(fade_base, THEME["danger"], a) if a is not None else THEME["danger"]
                 dx = icon_x + 7
                 self.create_oval(dx, 5, dx + 7, 12, fill=pip_fill, outline=THEME["tree_bg"], width=1, tags="nav_fg")
             return
 
-        # 4. Expanded label text + always-visible rounded count badge capsule
+        # 3. Expanded clean label + right-aligned tabular count numeral (per approved mockup)
         if a is not None and a <= 0.03:
             return
         badge_str = str(self.count)
-        badge_w = max(24, len(badge_str) * 7 + 12)
-        bx2 = w - 12
-        bx1 = bx2 - badge_w
-        by1, by2 = 8, h - 8
-        badge_bg = self._fade_badge_bg_override or THEME["input_bg"]
-        badge_outline = THEME["nav_active_border"] if self.is_active else THEME["border"]
-        badge_fg = self._fade_badge_fg_override or (THEME["accent_glow"] if self.is_active else THEME["text_tertiary"])
+        badge_x = w - 14
+        badge_w = max(18, len(badge_str) * 7 + 8)
+        badge_fg = self._fade_badge_fg_override or (THEME["accent_glow"] if self.is_active else THEME["text_muted"])
         if a is not None:
-            badge_bg = self._fade_badge_bg_override or interpolate_color(fade_base, THEME["input_bg"], a)
-            badge_outline = interpolate_color(fade_base, badge_outline, a)
             badge_fg = self._fade_badge_fg_override or interpolate_color(fade_base, badge_fg, a)
 
-        draw_round_rectangle(self, bx1, by1, bx2, by2, r=7, fill=badge_bg, outline=badge_outline, width=1, tags="nav_fg")
-        self.create_text((bx1 + bx2) // 2, mid_y, text=badge_str, fill=badge_fg, font=(FONT_DISPLAY, 8, "bold"), anchor=tk.CENTER, tags="nav_fg")
+        self.create_text(
+            badge_x,
+            mid_y,
+            text=badge_str,
+            fill=badge_fg,
+            font=(FONT_DISPLAY, 9, "bold" if self.is_active else "normal"),
+            anchor=tk.E,
+            tags="nav_fg",
+        )
 
-        text_x = 40
-        avail_w = max(20, bx1 - text_x - 6)
+        text_x = 14
+        avail_w = max(20, (badge_x - badge_w) - text_x - 6)
         txt_font = (FONT_DISPLAY if self.is_active else FONT_FAMILY, 9, "bold" if self.is_active else "normal")
         disp_text = self._fit_label(self.raw_text, avail_w, txt_font)
         text_fg = self._fade_fg_override or (THEME["text_primary"] if self.is_active else THEME["text_secondary"])
@@ -1690,7 +1903,7 @@ class SidebarNavItem(tk.Canvas):
             self._redraw()
 
 
-SIDEBAR_WIDTH_EXPANDED = 220
+SIDEBAR_WIDTH_EXPANDED = 232
 SIDEBAR_WIDTH_COMPACT = 56
 
 
@@ -1740,7 +1953,7 @@ class ModernMainPaned:
                 sidebar.place_forget()
         if right is not None:
             if self._sidebar_visible:
-                rx = self._sidebar_width + 8
+                rx = self._sidebar_width + 16
                 right.place(x=rx, y=0, width=max(100, cw - rx), height=ch)
             else:
                 right.place(x=0, y=0, width=cw, height=ch)
@@ -1959,7 +2172,7 @@ class _SidebarTransitionOverlay:
         cw = snap["cw"]
         tpad = snap["tpad"]
         sb_col_w = snap["sb_col_w"]
-        target_rw = max(100, cw - ((target_sb_w + 8) if target_visible else 0))
+        target_rw = max(100, cw - ((target_sb_w + 16) if target_visible else 0))
         target_vw = max(100, target_rw - (2 * tpad) - sb_col_w)
         base_cols = {k: {"width": w} for k, w in snap["cur_cols"].items()}
         snap["start_cols"] = dict(snap["cur_cols"])
@@ -1973,17 +2186,20 @@ class _SidebarTransitionOverlay:
         pan_ry = max(0, cont.winfo_rooty() - top.winfo_rooty())
         cont_top_y = cont.winfo_rooty()
 
+        hdr_h = app.stat_bar.winfo_y() if app.stat_bar.winfo_y() >= 30 else 54
         stat_h = app.stat_bar.winfo_height()
         if stat_h < 40:
-            stat_h = 70
-        tc_y = app.table_container.winfo_y() if app.table_container.winfo_y() >= stat_h else (stat_h + 6)
-        stat_gap = max(4, tc_y - stat_h)
+            stat_h = 92
+        tc_y = app.table_container.winfo_y() if app.table_container.winfo_y() >= (hdr_h + stat_h) else (hdr_h + stat_h + 60)
+        stat_gap = max(8, tc_y - (hdr_h + stat_h))
         tpad = app.table_container._calc_pad()
 
         eng = AmbientMeshEngine.get_shared()
         self._photos = {
-            "mesh_kpi": eng.create_glass_backdrop(cw, stat_h, pan_rx, pan_ry, GLASS_FILL_RGBA),
-            "mesh_body": eng.create_glass_backdrop(cw, max(2, ch - stat_h - stat_gap), pan_rx, pan_ry + stat_h + stat_gap, TABLE_SURFACE_RGBA),
+            "mesh_hdr": eng.create_glass_backdrop(cw, hdr_h, pan_rx, pan_ry, GLASS_FILL_RGBA),
+            "mesh_kpi": eng.create_glass_backdrop(cw, stat_h, pan_rx, pan_ry + hdr_h, GLASS_FILL_RGBA),
+            "mesh_ctx": eng.create_glass_backdrop(cw, stat_gap, pan_rx, pan_ry + hdr_h + stat_h, GLASS_FILL_RGBA),
+            "mesh_body": eng.create_glass_backdrop(cw, max(2, ch - tc_y), pan_rx, pan_ry + tc_y, TABLE_SURFACE_RGBA),
             "kpi_c": eng.get_corner_cutout_overlays(RADIUS_LG, THEME["bg_dark"], GLASS_BORDER_RGBA, True, False, self.canvas),
             "tbl_c": eng.get_corner_cutout_overlays(RADIUS_LG, THEME["bg_dark"], GLASS_BORDER_RGBA, True, False, self.canvas),
             "sb_tops": {},
@@ -1993,8 +2209,8 @@ class _SidebarTransitionOverlay:
         # Sidebar capture (handle case where sidebar was hidden/unmapped safely)
         sb_mapped = bool(app.sidebar_frame.winfo_ismapped())
         pad_x_ref, pad_y_ref = app.sidebar_frame._calc_pads(app.sidebar_frame.winfo_width() if sb_mapped else (SIDEBAR_WIDTH_COMPACT if app.sidebar_compact else SIDEBAR_WIDTH_EXPANDED))
-        nav_top_y = (app.nav_scroller.canvas.winfo_rooty() - cont_top_y) if sb_mapped else (pad_y_ref + 40)
-        sb_bot_y = (app.sidebar_bottom.winfo_rooty() - cont_top_y) if sb_mapped else max(nav_top_y + 40, ch - pad_y_ref - 88)
+        nav_top_y = (app.nav_scroller.canvas.winfo_rooty() - cont_top_y) if sb_mapped else (pad_y_ref + 26)
+        sb_bot_y = (app.sidebar_bottom.winfo_rooty() - cont_top_y) if sb_mapped else max(nav_top_y + 40, ch - pad_y_ref - 82)
         nav_bot_y = (nav_top_y + app.nav_scroller.canvas.winfo_height()) if sb_mapped else sb_bot_y
 
         scroll_y = 0
@@ -2007,10 +2223,9 @@ class _SidebarTransitionOverlay:
         # Deterministic vertical offsets cleanly matching packed scroller order when unmapped
         cur_y = nav_top_y - scroll_y
         ordered_entries = [
-            ("sec", app.frame_sec_pustaka, 22),
-            *[("item", app.sidebar_items[k], 34) for k in ("all", "downloading", "finished") if k in app.sidebar_items],
-            ("sec", app.frame_sec_kategori, 30),
-            *[("item", app.sidebar_items[k], 34) for k in ("video", "music", "pictures", "programs", "documents", "compressed") if k in app.sidebar_items],
+            *[("item", app.sidebar_items[k], 32) for k in ("all", "in_progress", "finished", "failed") if k in app.sidebar_items],
+            ("sec", app.frame_sec_kategori, 26),
+            *[("item", app.sidebar_items[k], 32) for k in ("video", "music", "pictures", "programs", "documents", "compressed") if k in app.sidebar_items],
         ]
         for kind, widget, fallback_h in ordered_entries:
             h = widget.winfo_height() if (sb_mapped and widget.winfo_height() >= 10) else fallback_h
@@ -2038,14 +2253,18 @@ class _SidebarTransitionOverlay:
                     "is_hovered": bool(widget.is_hovered),
                 })
 
-        # KPI pods
-        pods = []
-        for pod in app.stat_bar.pods:
-            pods.append((
-                pod.lbl_title.cget("text"),
-                pod.lbl_val._raw_val or pod.lbl_val.cget("text"),
-                pod.lbl_val.cget("fg"),
-            ))
+        # Transfer strip snapshot
+        strip_info = {
+            "speed_title": app.stat_bar._speed_title,
+            "speed_num": app.stat_bar._speed_num,
+            "speed_unit": app.stat_bar._speed_unit,
+            "run_title": app.stat_bar._lbl_run_title,
+            "q_title": app.stat_bar._lbl_q_title,
+            "files_title": app.stat_bar._lbl_files_title,
+            "run_val": str(app.stat_bar._running_count),
+            "q_val": str(app.stat_bar._queued_count),
+            "files_val": str(app.stat_bar._files_count),
+        }
 
         # Table columns and rows
         tree = app.tree
@@ -2055,11 +2274,11 @@ class _SidebarTransitionOverlay:
         col_anchors = {k: tree._col_config[k].get("anchor", tk.W) for k in col_keys}
         sb_col_w = tree.scrollbar.winfo_width() if tree.scrollbar.winfo_ismapped() else 8
 
-        target_rw = max(100, cw - ((target_sb_w + 8) if target_visible else 0))
+        target_rw = max(100, cw - ((target_sb_w + 16) if target_visible else 0))
         target_vw = max(100, target_rw - (2 * tpad) - sb_col_w)
         end_cols = self._fit_cols_for_vw(tree._col_config, col_keys, target_vw)
 
-        vp_h = max(40, (ch - stat_h - stat_gap) - (2 * tpad) - 32)
+        vp_h = max(40, (ch - tc_y) - (2 * tpad) - 32)
         rh = tree.row_height
         scroll_off = int(tree._scroll_offset_y)
         items = list(tree._items)
@@ -2131,24 +2350,28 @@ class _SidebarTransitionOverlay:
                     pts.append((ci, f_url.measure(r[12][:ci]) + ell_u))
                 pts.append((len(r[12]), u_w))
                 self._prefix_tables[(r[12], (FONT_DISPLAY, 8))] = pts
+        page_title = app.lbl_page_title.cget("text") if hasattr(app, "lbl_page_title") else tr("nav_all")
         self._snap = {
             "cw": cw,
             "ch": ch,
             "pan_rx": pan_rx,
             "pan_ry": pan_ry,
+            "hdr_h": hdr_h,
             "stat_h": stat_h,
             "stat_gap": stat_gap,
+            "tc_y": tc_y,
             "tpad": tpad,
             "nav_top_y": nav_top_y,
             "nav_bot_y": nav_bot_y,
             "sb_bot_y": sb_bot_y,
-            "nav_title": tr("nav_title"),
-            "nav_title_fg": app.lbl_sidebar_title.cget("fg"),
-            "sec_storage": tr("sec_storage"),
+            "page_title": page_title,
+            "nav_title": tr("sec_library"),
+            "nav_title_fg": app.lbl_sec_pustaka.cget("fg") if hasattr(app, "lbl_sec_pustaka") else THEME["text_tertiary"],
+            "sec_storage": tr("sec_saving_to"),
             "storage_path": app.storage_card.lbl_path.cget("text"),
             "storage_btn": app.storage_card.btn_open.cget("text"),
             "nav_entries": nav_entries,
-            "pods": pods,
+            "strip_info": strip_info,
             "col_keys": col_keys,
             "start_cols": start_cols,
             "cur_cols": dict(start_cols),
@@ -2278,17 +2501,16 @@ class _SidebarTransitionOverlay:
         a = None if fade_a >= 0.99 else max(0.0, min(1.0, float(fade_a)))
         fade_base = THEME["surface_alt"]
 
-        # 1. Header: Hamburger button + faded NAVIGATION label
-        hx = inner_x + (8 if compact_inner else 6)
-        hy = pad_y + 4
-        if hx + 30 > -32:
-            self._draw_pill_outline(hx, hy, hx + 30, hy + 30, 9, THEME["secondary_bg"], THEME["border"], tags="ov_sb")
-            c.create_line(hx + 11, hy + 1, hx + 19, hy + 1, fill=THEME["border_light"], width=1, tags="ov_sb")
-            c.create_text(hx + 15, hy + 15, text="☰", fill=THEME["text_primary"], font=(FONT_DISPLAY, 10), anchor=tk.CENTER, tags="ov_sb")
-
-        if (not compact_inner) and (a is None or a > 0.04) and inner_x + 44 < sb_right:
+        # 1. Header: LIBRARY section title + compact toggle icon
+        if compact_inner:
+            hx = inner_x + max(4, (inner_w - 26) // 2)
+            hy = pad_y + 1
+            if hx + 26 > -32:
+                self._draw_pill_outline(hx, hy, hx + 26, hy + 26, 7, THEME["secondary_bg"], THEME["border"], tags="ov_sb")
+                c.create_text(hx + 13, hy + 13, text="☰", fill=THEME["text_primary"], font=(FONT_DISPLAY, 9), anchor=tk.CENTER, tags="ov_sb")
+        elif (a is None or a > 0.04) and inner_x + 12 < sb_right:
             tfg = snap["nav_title_fg"] if a is None else interpolate_color(fade_base, snap["nav_title_fg"], a)
-            c.create_text(inner_x + 44, pad_y + 19, text=snap["nav_title"], fill=tfg, font=(FONT_DISPLAY, 8, "bold"), anchor=tk.W, tags="ov_sb")
+            c.create_text(inner_x + 10, pad_y + 13, text=snap["nav_title"], fill=tfg, font=(FONT_DISPLAY, 7, "bold"), anchor=tk.W, tags="ov_sb")
 
         # 2. Nav items + Section headers clipped vertically inside scroller band
         ntop = snap["nav_top_y"]
@@ -2327,45 +2549,34 @@ class _SidebarTransitionOverlay:
                 if is_active and (a is None or a > 0.03):
                     pfill = THEME["nav_active_fill"] if a is None else interpolate_color(fade_base, THEME["nav_active_fill"], a)
                     pout = THEME["nav_active_border"] if a is None else interpolate_color(fade_base, THEME["nav_active_border"], a)
-                    pbar = THEME["accent_glow"] if a is None else interpolate_color(fade_base, THEME["accent_glow"], a)
-                    self._draw_pill_outline(px1, ey + 2, px2, ey + eh - 2, 10, pfill, pout, tags="ov_sb")
-                    if not compact_inner and px2 - px1 > 16:
-                        c.create_rectangle(px1 + 5, ey + 7, px1 + 8, ey + eh - 7, fill=pbar, outline="", tags="ov_sb")
+                    self._draw_pill_outline(px1, ey + 2, px2, ey + eh - 2, RADIUS_BTN, pfill, pout, tags="ov_sb")
                 elif is_hovered and (a is None or a > 0.05):
                     hfill = "#171e2b" if a is None else interpolate_color(fade_base, "#171e2b", a)
                     hout = THEME["border"] if a is None else interpolate_color(fade_base, THEME["border"], a)
-                    self._draw_pill_outline(px1, ey + 2, px2, ey + eh - 2, 10, hfill, hout, tags="ov_sb")
-
-            icon_x = inner_x + (((inner_w // 2) if inner_w <= 54 else 23) if compact_inner else 24)
-            if icon_x < sb_right - 4:
-                icon_fg = THEME["accent_glow"] if is_active else THEME["text_secondary"]
-                if a is not None and is_active:
-                    icon_fg = interpolate_color(THEME["text_secondary"], THEME["accent_glow"], a)
-                c.create_text(icon_x, mid_y, text=entry["icon"], fill=icon_fg, font=(FONT_DISPLAY, 10), anchor=tk.CENTER, tags="ov_sb")
+                    self._draw_pill_outline(px1, ey + 2, px2, ey + eh - 2, RADIUS_BTN, hfill, hout, tags="ov_sb")
 
             if compact_inner:
-                if count > 0 and (a is None or a > 0.04):
-                    pip_fill = THEME["danger"] if a is None else interpolate_color(fade_base, THEME["danger"], a)
-                    dx = icon_x + 7
-                    c.create_oval(dx, ey + 5, dx + 7, ey + 12, fill=pip_fill, outline=THEME["tree_bg"], width=1, tags="ov_sb")
+                icon_x = inner_x + ((inner_w // 2) if inner_w <= 54 else 23)
+                if icon_x < sb_right - 4:
+                    icon_fg = THEME["accent_glow"] if is_active else THEME["text_secondary"]
+                    if a is not None and is_active:
+                        icon_fg = interpolate_color(THEME["text_secondary"], THEME["accent_glow"], a)
+                    c.create_text(icon_x, mid_y, text=entry["icon"], fill=icon_fg, font=(FONT_DISPLAY, 10), anchor=tk.CENTER, tags="ov_sb")
+                    if count > 0 and (a is None or a > 0.04):
+                        pip_fill = THEME["danger"] if a is None else interpolate_color(fade_base, THEME["danger"], a)
+                        dx = icon_x + 7
+                        c.create_oval(dx, ey + 5, dx + 7, ey + 12, fill=pip_fill, outline=THEME["tree_bg"], width=1, tags="ov_sb")
             elif (a is None or a > 0.03) and inner_w >= 80:
                 badge_str = str(count)
-                badge_w = max(24, len(badge_str) * 7 + 12)
-                bx2 = inner_x + inner_w - 12
-                bx1 = bx2 - badge_w
+                bx2 = inner_x + inner_w - 14
                 bg_base = THEME["nav_active_fill"] if is_active else fade_base
-                bbg = THEME["input_bg"] if a is None else interpolate_color(bg_base, THEME["input_bg"], a)
-                bout = (THEME["nav_active_border"] if is_active else THEME["border"])
-                if a is not None:
-                    bout = interpolate_color(fade_base, bout, a)
-                bfg = THEME["accent_glow"] if is_active else THEME["text_tertiary"]
+                bfg = THEME["accent_glow"] if is_active else THEME["text_muted"]
                 if a is not None:
                     bfg = interpolate_color(bg_base, bfg, a)
-                if bx1 > inner_x + 42:
-                    c.create_rectangle(bx1, ey + 8, bx2, ey + eh - 8, fill=bbg, outline=bout, width=1, tags="ov_sb")
-                    c.create_text((bx1 + bx2) // 2, mid_y, text=badge_str, fill=bfg, font=(FONT_DISPLAY, 8, "bold"), anchor=tk.CENTER, tags="ov_sb")
-                text_x = inner_x + 40
-                avail_w = max(10, bx1 - text_x - 6)
+                if bx2 > inner_x + 42:
+                    c.create_text(bx2, mid_y, text=badge_str, fill=bfg, font=(FONT_DISPLAY, 9, "bold" if is_active else "normal"), anchor=tk.E, tags="ov_sb")
+                text_x = inner_x + 14
+                avail_w = max(10, (bx2 - max(18, len(badge_str) * 7 + 8)) - text_x - 6)
                 if avail_w > 12:
                     t_spec = (FONT_DISPLAY if is_active else FONT_FAMILY, 9, "bold" if is_active else "normal")
                     disp = self._fit_text(entry["text"], avail_w, t_spec)
@@ -2374,37 +2585,33 @@ class _SidebarTransitionOverlay:
                         tfg = interpolate_color(bg_base, tfg, a)
                     c.create_text(text_x, mid_y, text=disp, fill=tfg, font=t_spec, anchor=tk.W, tags="ov_sb")
 
-        # 3. Bottom Storage Card OR Compact Folder button
+        # 3. Bottom Storage Block OR Compact Folder button
         sby = snap["sb_bot_y"]
         if compact_inner:
             if a is None or a > 0.03:
-                cx1, cy1 = inner_x + 6, sby + 49
+                cx1, cy1 = inner_x + max(4, (inner_w - 34) // 2), sby + 20
                 fill = THEME["secondary_bg"] if a is None else interpolate_color(fade_base, THEME["secondary_bg"], a)
                 brd = THEME["border"] if a is None else interpolate_color(fade_base, THEME["border"], a)
                 tfg = THEME["text_primary"] if a is None else interpolate_color(fade_base, THEME["text_primary"], a)
                 self._draw_pill_outline(cx1, cy1, cx1 + 34, cy1 + 34, 9, fill, brd, tags="ov_sb")
-                if a is None or a > 0.15:
-                    gl = THEME["border_light"] if a is None else interpolate_color(fade_base, THEME["border_light"], a)
-                    c.create_line(cx1 + 11, cy1 + 1, cx1 + 23, cy1 + 1, fill=gl, width=1, tags="ov_sb")
                 c.create_text(cx1 + 17, cy1 + 17, text="📁", fill=tfg, font=(FONT_DISPLAY, 11), anchor=tk.CENTER, tags="ov_sb")
         else:
             if (a is None or a > 0.03) and inner_w >= 70:
-                cx1, cy1, cx2, cy2 = inner_x, sby + 3, inner_x + inner_w, sby + 87
+                cx1, cy1, cx2 = inner_x, sby, inner_x + inner_w
                 if cx2 > -20:
-                    cfill = THEME["surface_alt"] if a is None else interpolate_color(fade_base, THEME["surface_alt"], a)
-                    cbrd = THEME["border"] if a is None else interpolate_color(fade_base, THEME["border"], a)
-                    self._draw_pill_outline(cx1, cy1, cx2, cy2, RADIUS_SM, cfill, cbrd, tags="ov_sb")
-                    st_col = THEME["text_tertiary"] if a is None else interpolate_color(fade_base, THEME["text_tertiary"], a)
-                    sp_col = THEME["text_secondary"] if a is None else interpolate_color(fade_base, THEME["text_secondary"], a)
-                    c.create_text(cx1 + 12, cy1 + 15, text=snap["sec_storage"], fill=st_col, font=(FONT_DISPLAY, 7, "bold"), anchor=tk.W, tags="ov_sb")
-                    path_txt = self._fit_text(snap["storage_path"], max(20, inner_w - 24), (FONT_FAMILY, 8))
-                    c.create_text(cx1 + 12, cy1 + 33, text=path_txt, fill=sp_col, font=(FONT_FAMILY, 8), anchor=tk.W, tags="ov_sb")
-                    bx1, by1, bx2, by2 = cx1 + 10, cy1 + 48, cx2 - 10, cy1 + 74
+                    div_col = THEME["glass_border"] if a is None else interpolate_color(fade_base, THEME["glass_border"], a)
+                    c.create_line(cx1 + 12, cy1 + 1, cx2 - 12, cy1 + 1, fill=div_col, width=1, tags="ov_sb")
+                    st_col = THEME["text_muted"] if a is None else interpolate_color(fade_base, THEME["text_muted"], a)
+                    sp_col = THEME["text_primary"] if a is None else interpolate_color(fade_base, THEME["text_primary"], a)
+                    c.create_text(cx1 + 12, cy1 + 15, text=snap["sec_storage"], fill=st_col, font=(FONT_FAMILY, 8), anchor=tk.W, tags="ov_sb")
+                    path_txt = self._fit_text(snap["storage_path"], max(20, inner_w - 24), (FONT_DISPLAY, 9, "bold"))
+                    c.create_text(cx1 + 12, cy1 + 32, text=path_txt, fill=sp_col, font=(FONT_DISPLAY, 9, "bold"), anchor=tk.W, tags="ov_sb")
+                    bx1, by1, bx2, by2 = cx1 + 10, cy1 + 48, cx2 - 10, cy1 + 76
                     if bx2 - bx1 > 20:
                         bfill = THEME["secondary_bg"] if a is None else interpolate_color(fade_base, THEME["secondary_bg"], a)
-                        bbrd = THEME["border"] if a is None else interpolate_color(fade_base, THEME["border"], a)
+                        bbrd = THEME["glass_border"] if a is None else interpolate_color(fade_base, THEME["glass_border"], a)
                         btfg = THEME["text_primary"] if a is None else interpolate_color(fade_base, THEME["text_primary"], a)
-                        self._draw_pill_outline(bx1, by1, bx2, by2, 8, bfill, bbrd, tags="ov_sb")
+                        self._draw_pill_outline(bx1, by1, bx2, by2, RADIUS_BTN, bfill, bbrd, tags="ov_sb")
                         bdisp = self._fit_text(snap["storage_btn"], max(16, (bx2 - bx1) - 12), (FONT_FAMILY, 8, "bold"))
                         c.create_text((bx1 + bx2) // 2, (by1 + by2) // 2, text=bdisp, fill=btfg, font=(FONT_FAMILY, 8, "bold"), anchor=tk.CENTER, tags="ov_sb")
 
@@ -2416,16 +2623,23 @@ class _SidebarTransitionOverlay:
         snap = self._snap
         cw = snap["cw"]
         ch = snap["ch"]
+        hdr_h = snap["hdr_h"]
         stat_h = snap["stat_h"]
         stat_gap = snap["stat_gap"]
         tpad = snap["tpad"]
         gap_bg = THEME["bg_dark"]
-        tc_y = stat_h + stat_gap
+        tc_y = snap["tc_y"]
+        st_info = snap["strip_info"]
 
         h: dict[str, Any] = {
-            "kpi_gaps": [c.create_rectangle(0, 0, 1, stat_h, fill=gap_bg, outline="", tags="ov_rp") for _ in range(2)],
-            "kpi_cards": [],
-            "horiz_gap": c.create_rectangle(0, stat_h, cw, tc_y, fill=gap_bg, outline="", tags="ov_rp"),
+            "hdr_bg": c.create_rectangle(0, 0, cw, hdr_h, fill=gap_bg, outline="", tags="ov_rp"),
+            "page_title": c.create_text(0, 20, text=snap["page_title"], fill=THEME["text_primary"], font=(FONT_DISPLAY, 16, "bold"), anchor=tk.W, tags="ov_rp"),
+            "strip_outline": self._create_rounded_outline(0, hdr_h, 100, hdr_h + stat_h, "kpi_c", "ov_rp"),
+            "strip_speed_lbl": c.create_text(0, 0, text=st_info["speed_title"], fill=THEME["text_muted"], font=(FONT_DISPLAY, 8, "bold"), anchor=tk.W, tags="ov_rp"),
+            "strip_speed_num": c.create_text(0, 0, text=f"{st_info['speed_num']} {st_info['speed_unit']}", fill=THEME["text_primary"], font=(FONT_DISPLAY, 18, "bold"), anchor=tk.W, tags="ov_rp"),
+            "strip_run_lbl": c.create_text(0, 0, text=st_info["run_title"], fill=THEME["text_muted"], font=(FONT_DISPLAY, 8, "bold"), anchor=tk.E, tags="ov_rp"),
+            "strip_run_val": c.create_text(0, 0, text=st_info["run_val"], fill=THEME["text_primary"], font=(FONT_DISPLAY, 13, "bold"), anchor=tk.E, tags="ov_rp"),
+            "ctx_bg": c.create_rectangle(0, hdr_h + stat_h, cw, tc_y, fill=gap_bg, outline="", tags="ov_rp"),
             "hdr_line": c.create_line(0, 0, 10, 0, fill=THEME["glass_border"], width=1, tags="ov_rp"),
             "hdr_texts": [],
             "hdr_divs": [],
@@ -2434,14 +2648,6 @@ class _SidebarTransitionOverlay:
             "thumb": None,
             "tbl_outline": None,
         }
-
-        for idx, (title, raw_val, val_fg) in enumerate(snap["pods"]):
-            h["kpi_cards"].append({
-                "title": c.create_text(0, 0, text=title, fill=THEME["text_secondary"], font=(FONT_DISPLAY, 8, "bold"), anchor=tk.W, tags="ov_rp"),
-                "val": c.create_text(0, 0, text=raw_val, fill=val_fg, font=(FONT_DISPLAY, 12, "bold"), anchor=tk.W, tags="ov_rp"),
-                "last_val": raw_val,
-                "outline": self._create_rounded_outline(0, 0, 100, stat_h, "kpi_c", "ov_rp"),
-            })
 
         col_keys = snap["col_keys"]
         for i, k in enumerate(col_keys):
@@ -2508,32 +2714,21 @@ class _SidebarTransitionOverlay:
         h = self._rp_handles
         cw = snap["cw"]
         ch = snap["ch"]
+        hdr_h = snap["hdr_h"]
         stat_h = snap["stat_h"]
-        stat_gap = snap["stat_gap"]
         tpad = snap["tpad"]
-        tc_y = stat_h + stat_gap
+        tc_y = snap["tc_y"]
 
-        # 1. KPI Stat Bar (coords only!)
-        slots = self.app.stat_bar._compute_slots(rw)
-        mid_y = stat_h / 2.0
-        title_y = int(mid_y - 10)
-        val_y = int(mid_y + 10)
-        for idx, (sx, sw) in enumerate(slots):
-            ax = rx + sx
-            if idx > 0:
-                c.coords(h["kpi_gaps"][idx - 1], ax - 8, 0, ax, stat_h)
-            pod_h = h["kpi_cards"][idx]
-            title, raw_val, _ = snap["pods"][idx]
-            c.coords(pod_h["title"], ax + 18, title_y)
-            c.coords(pod_h["val"], ax + 18, val_y)
-            max_tw = max(20, sw - 36)
-            fitted = self._fit_text(raw_val, max_tw, (FONT_DISPLAY, 12, "bold")) if raw_val else ""
-            if fitted != pod_h["last_val"]:
-                c.itemconfigure(pod_h["val"], text=fitted)
-                pod_h["last_val"] = fitted
-            self._move_rounded_outline(pod_h["outline"], ax, 0, ax + sw, stat_h)
-
-        c.coords(h["horiz_gap"], rx, stat_h, cw, tc_y)
+        # 1. Header + Single Transfer Strip + Contextual Gap
+        c.coords(h["hdr_bg"], rx, 0, cw, hdr_h)
+        c.coords(h["page_title"], rx, max(16, hdr_h // 2 - 4))
+        self._move_rounded_outline(h["strip_outline"], rx, hdr_h, rx + rw, hdr_h + stat_h)
+        smid_y = hdr_h + stat_h // 2
+        c.coords(h["strip_speed_lbl"], rx + 22, smid_y - 16)
+        c.coords(h["strip_speed_num"], rx + 22, smid_y + 10)
+        c.coords(h["strip_run_lbl"], rx + rw - 22, smid_y - 12)
+        c.coords(h["strip_run_val"], rx + rw - 22, smid_y + 10)
+        c.coords(h["ctx_bg"], rx, hdr_h + stat_h, cw, tc_y)
 
         # 2. Table Container interior & columns
         ix = rx + tpad
@@ -2686,8 +2881,9 @@ class _SidebarTransitionOverlay:
 
         cw = snap["cw"]
         ch = snap["ch"]
+        hdr_h = snap["hdr_h"]
         stat_h = snap["stat_h"]
-        stat_gap = snap["stat_gap"]
+        tc_y = snap["tc_y"]
         pan_rx = snap["pan_rx"]
         pan_ry = snap["pan_ry"]
         gap_bg = THEME["bg_dark"]
@@ -2699,8 +2895,8 @@ class _SidebarTransitionOverlay:
 
         # Layer order created once cleanly: ov_base -> sb_top -> ov_gaps -> ov_sb -> ov_rp
         if not self._base_ids:
-            b1 = c.create_image(0, 0, image=self._photos["mesh_kpi"], anchor=tk.NW, tags="ov_base")
-            b2 = c.create_image(0, stat_h + stat_gap, image=self._photos["mesh_body"], anchor=tk.NW, tags="ov_base")
+            b1 = c.create_image(0, hdr_h, image=self._photos["mesh_kpi"], anchor=tk.NW, tags="ov_base")
+            b2 = c.create_image(0, tc_y, image=self._photos["mesh_body"], anchor=tk.NW, tags="ov_base")
             self._sb_top_id = c.create_image(0, 0, anchor=tk.NW, state="hidden", tags="ov_base")
             self._gap_sb_id = c.create_rectangle(0, 0, 1, ch, fill=gap_bg, outline="", state="hidden", tags="ov_gaps")
             self._gap_left_id = c.create_rectangle(0, 0, 1, ch, fill=gap_bg, outline="", state="hidden", tags="ov_gaps")
@@ -2715,7 +2911,7 @@ class _SidebarTransitionOverlay:
                 sb_top = self._photos["sb_tops"].get(tkey)
                 if sb_top is None:
                     sb_top = AmbientMeshEngine.get_shared().create_glass_backdrop(
-                        vis_w, stat_h + stat_gap, pan_rx + vis_x, pan_ry, GLASS_FILL_RGBA
+                        vis_w, ch, pan_rx + vis_x, pan_ry, GLASS_FILL_RGBA
                     )
                     self._photos["sb_tops"][tkey] = sb_top
                 c.itemconfigure(self._sb_top_id, image=sb_top, state="normal")
@@ -2725,7 +2921,7 @@ class _SidebarTransitionOverlay:
         else:
             c.itemconfigure(self._sb_top_id, state="hidden")
 
-        rx = max(0, sb_right + 8)
+        rx = max(0, sb_right + 16)
         rw = max(100, cw - rx)
         gap_l = max(0, sb_right)
         if rx > gap_l:
@@ -2803,13 +2999,21 @@ class IDMGUIApp:
         self.task_speeds: dict[str, float] = {}
         self.last_bytes: dict[str, int] = {}
         self.last_time: dict[str, float] = {}
+        self.speed_history: deque[float] = deque([0.0] * 60, maxlen=60)
+        self._last_spark_sample_ts: float = 0.0
         self.progress_dialogs: dict[str, DownloadProgressDialog] = {}
         self.toolbar_buttons: list[tuple[Any, str]] = []
         self.secondary_buttons: list[Any] = []
-        self.btn_overflow: Optional[Any] = None
         self.empty_state_frame: Optional[Any] = None
         self.active_category_filter = "all"
         self.sidebar_items: dict[str, Any] = {}
+        self.btn_add: Optional[Any] = None
+        self.btn_opts: Optional[Any] = None
+        self.btn_toggle_pause_resume: Optional[Any] = None
+        self.btn_delete: Optional[Any] = None
+        self.btn_clean: Optional[Any] = None
+        self.lbl_page_title: Optional[Any] = None
+        self.lbl_selection_count: Optional[Any] = None
         self.settings = settings
         self.tray_icon = None
 
@@ -2827,9 +3031,8 @@ class IDMGUIApp:
 
         self._setup_styles()
         self._build_menu()
-        self._build_toolbar()
-        self._build_main_content()
         self._build_statusbar()
+        self._build_main_content()
 
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
@@ -3360,32 +3563,6 @@ class IDMGUIApp:
         self.root.bind("<Control-N>", lambda e: self.open_add_url_dialog())
         self.root.bind("<Delete>", lambda e: self.delete_selected())
 
-    def _build_overflow_menu(self):
-        if hasattr(self, "overflow_menu") and self.overflow_menu:
-            try:
-                self.overflow_menu.destroy()
-            except Exception:
-                pass
-        self.overflow_menu = tk.Menu(
-            self.root,
-            tearoff=0,
-            bg=THEME["surface"],
-            fg=THEME["text_primary"],
-            activebackground=THEME["accent_primary"],
-            activeforeground=THEME["accent_fg"],
-            bd=1,
-            relief=tk.FLAT,
-        )
-        self.overflow_menu.add_command(label=f"▶ {tr('ctx_resume')}", command=self.resume_selected)
-        self.overflow_menu.add_command(label=f"⏸ {tr('ctx_pause')}", command=self.pause_selected)
-        self.overflow_menu.add_command(label=f"✕ {tr('ctx_delete')}", command=self.delete_selected)
-        self.overflow_menu.add_separator()
-        self.overflow_menu.add_command(label=f"■ {tr('tb_stop')}", command=self.stop_all)
-        self.overflow_menu.add_command(label=f"✓ {tr('tb_clear')}", command=self.delete_completed)
-        self.overflow_menu.add_command(label=f"↗ {tr('tb_open_folder')}", command=self.open_selected_folder)
-        self.overflow_menu.add_separator()
-        self.overflow_menu.add_command(label=f"⋯ {tr('tb_settings')}", command=self.open_options_dialog)
-
     def _build_context_menu(self):
         if hasattr(self, "context_menu") and self.context_menu:
             try:
@@ -3412,364 +3589,99 @@ class IDMGUIApp:
         self.context_menu.add_command(label=tr("ctx_delete_list"), command=self.delete_selected)
         self.context_menu.add_command(label=tr("ctx_delete_file"), command=self.delete_selected_file_from_disk)
 
-    def _build_toolbar(self):
-        # Master floating toolbar row on top of background mesh
-        self.toolbar_frame = tk.Frame(
-            self.root,
-            bg=THEME["bg_dark"],
-            pady=4,
-            padx=8,
-            relief=tk.FLAT,
-        )
-        self.toolbar_frame.pack(side=tk.TOP, fill=tk.X, padx=8, pady=(6, 4))
-
-        self.toolbar_border = tk.Frame(self.root, bg=THEME["bg_dark"], height=1)
-        self.toolbar_border.pack(side=tk.TOP, fill=tk.X)
-
-        # POD 1: Primary Action [Add URL]
-        self.pod_primary = tk.Frame(
-            self.toolbar_frame,
-            bg=THEME["surface"],
-            highlightbackground=THEME["glass_border"],
-            highlightthickness=1,
-            padx=2,
-            pady=2,
-        )
-        self.pod_primary.pack(side=tk.LEFT, padx=(0, 8))
-
-        self.btn_add = create_modern_button(
-            self.pod_primary,
-            text=tr("tb_add_url"),
-            command=self.open_add_url_dialog,
-            kind="primary",
-            icon="add",
-            padx=12,
-            pady=5,
-            radius=8,
-            tooltip=tr("tip_add"),
-        )
-        self.btn_add.pack(side=tk.LEFT)
-
-        # POD 2: Transfer Controls [Resume, Pause, Delete]
-        self.pod_transfer = tk.Frame(
-            self.toolbar_frame,
-            bg=THEME["surface"],
-            highlightbackground=THEME["glass_border"],
-            highlightthickness=1,
-            padx=4,
-            pady=3,
-        )
-        self.pod_transfer.pack(side=tk.LEFT, padx=(0, 8))
-        self.grp_transfer = self.pod_transfer
-
-        self.btn_resume = create_modern_button(
-            self.pod_transfer,
-            text=tr("tb_resume"),
-            command=self.resume_selected,
-            kind="toolbar",
-            icon="resume",
-            padx=9,
-            pady=4,
-            radius=7,
-            tooltip=tr("tip_resume"),
-        )
-        self.btn_resume.pack(side=tk.LEFT, padx=2)
-
-        self.btn_pause = create_modern_button(
-            self.pod_transfer,
-            text=tr("tb_pause"),
-            command=self.pause_selected,
-            kind="toolbar",
-            icon="pause",
-            padx=9,
-            pady=4,
-            radius=7,
-            tooltip=tr("tip_pause"),
-        )
-        self.btn_pause.pack(side=tk.LEFT, padx=2)
-
-        self.btn_delete = create_modern_button(
-            self.pod_transfer,
-            text=tr("tb_delete"),
-            command=self.delete_selected,
-            kind="danger",
-            icon="delete",
-            padx=9,
-            pady=4,
-            radius=7,
-            tooltip=tr("tip_delete"),
-        )
-        self.btn_delete.pack(side=tk.LEFT, padx=2)
-
-        # POD 3: Management Tools [Stop, Clear, Open Folder, Settings]
-        self.pod_tools = tk.Frame(
-            self.toolbar_frame,
-            bg=THEME["surface"],
-            highlightbackground=THEME["glass_border"],
-            highlightthickness=1,
-            padx=4,
-            pady=3,
-        )
-        self.pod_tools.pack(side=tk.LEFT, padx=(0, 8))
-        self.secondary_group = self.pod_tools
-
-        self.btn_stop = create_modern_button(
-            self.pod_tools,
-            text=tr("tb_stop"),
-            command=self.stop_all,
-            kind="toolbar",
-            icon="stop",
-            padx=8,
-            pady=4,
-            radius=7,
-            tooltip=tr("tip_stop"),
-        )
-        self.btn_stop.pack(side=tk.LEFT, padx=2)
-
-        self.btn_clean = create_modern_button(
-            self.pod_tools,
-            text=tr("tb_clear"),
-            command=self.delete_completed,
-            kind="toolbar",
-            icon="clear",
-            padx=8,
-            pady=4,
-            radius=7,
-            tooltip=tr("tip_clear"),
-        )
-        self.btn_clean.pack(side=tk.LEFT, padx=2)
-
-        self.btn_folder = create_modern_button(
-            self.pod_tools,
-            text=tr("tb_open_folder"),
-            command=self.open_selected_folder,
-            kind="toolbar",
-            icon="folder",
-            padx=8,
-            pady=4,
-            radius=7,
-            tooltip=tr("tip_folder"),
-        )
-        self.btn_folder.pack(side=tk.LEFT, padx=2)
-
-        self.btn_opts = create_modern_button(
-            self.pod_tools,
-            text=tr("tb_settings"),
-            command=self.open_options_dialog,
-            kind="toolbar",
-            icon="settings",
-            padx=8,
-            pady=4,
-            radius=7,
-            tooltip=tr("tip_settings"),
-        )
-        self.btn_opts.pack(side=tk.LEFT, padx=2)
-
-        self.toolbar_buttons = [
-            (self.btn_add, tr("tip_add")),
-            (self.btn_resume, tr("tip_resume")),
-            (self.btn_pause, tr("tip_pause")),
-            (self.btn_delete, tr("tip_delete")),
-            (self.btn_stop, tr("tip_stop")),
-            (self.btn_clean, tr("tip_clear")),
-            (self.btn_folder, tr("tip_folder")),
-            (self.btn_opts, tr("tip_settings")),
-        ]
-        self.secondary_buttons = [self.btn_stop, self.btn_clean, self.btn_folder, self.btn_opts]
-
-        # Overflow menu & button for responsive compact width (<760px)
-        self._build_overflow_menu()
-
-        self.btn_overflow = create_modern_button(
-            self.toolbar_frame,
-            text=tr("tb_more"),
-            command=self._show_overflow_menu,
-            kind="toolbar",
-            icon="more",
-            padx=10,
-            pady=4,
-            radius=7,
-            tooltip=tr("tb_more"),
-        )
-
-        # POD 4: Liquid Glass Search Capsule
-        self.search_entry_capsule = GlassSearchEntry(
-            self.toolbar_frame,
-            placeholder=tr("tb_search_placeholder"),
-            on_change=lambda text: None,  # debounced; periodic _tick_ui catches it
-            width=210,
-            height=32,
-        )
-        self.search_entry_capsule.pack(side=tk.RIGHT, padx=4)
-
-        # Aliases for 100% backward compatibility
-        self.search_canvas = self.search_entry_capsule
-        self.search_entry = self.search_entry_capsule.entry
-        self.search_var = self.search_entry_capsule.entry_var
-
-        self.root.bind("<Configure>", self._on_window_configure, add="+")
-
-    def _on_window_configure(self, event):
-        if event.widget == self.root:
-            self._update_toolbar_overflow(event.width)
-
-    def _update_toolbar_overflow(self, width: Optional[int] = None):
-        w = width if width is not None else self.root.winfo_width()
-        # Responsive search capsule width for compact screens
-        capsule_w = 120 if w < 760 else (140 if w < 860 else (175 if w < 980 else 210))
-        if hasattr(self, "search_entry_capsule"):
-            try:
-                self.search_entry_capsule.resize(capsule_w)
-            except Exception:
-                pass
-
-        # Track if transfer pod is hidden
-        self._transfer_pod_hidden = False
-        if w < 760:
-            # Very compact: hide all pods (primary, transfer, tools), show only Add URL + More
-            if hasattr(self, "secondary_group"):
-                self.secondary_group.pack_forget()
-            if hasattr(self, "pod_transfer"):
-                self.pod_transfer.pack_forget()
-            self._transfer_pod_hidden = True
-            for btn in self.btn_stop, self.btn_clean, self.btn_folder, self.btn_opts, self.btn_resume, self.btn_pause, self.btn_delete:
-                try:
-                    btn.pack_forget()
-                except Exception:
-                    pass
-            if self.btn_overflow:
-                self.btn_overflow.pack(side=tk.LEFT, padx=3)
-        elif w < 980:
-            # Compact: hide management tools (Stop, Clear, Folder, Settings), keep transfer (Resume, Pause, Delete)
-            if hasattr(self, "secondary_group"):
-                self.secondary_group.pack_forget()
-            self._transfer_pod_hidden = True
-            for btn in self.btn_stop, self.btn_clean, self.btn_folder, self.btn_opts:
-                try:
-                    btn.pack_forget()
-                except Exception:
-                    pass
-            if self.btn_overflow:
-                self.btn_overflow.pack(side=tk.LEFT, padx=3)
-        else:
-            # Normal: show all buttons
-            if self.btn_overflow:
-                self.btn_overflow.pack_forget()
-            if hasattr(self, "secondary_group"):
-                self.secondary_group.pack(side=tk.LEFT, padx=(0, 8))
-            for btn in self.secondary_buttons:
-                try:
-                    btn.pack(side=tk.LEFT, padx=1)
-                except Exception:
-                    pass
-            # Restore transfer pod if previously hidden
-            if self._transfer_pod_hidden and hasattr(self, "pod_transfer"):
-                self.pod_transfer.pack(side=tk.LEFT, padx=(0, 8))
-            self._transfer_pod_hidden = False
-
-    def _show_overflow_menu(self):
-        if not self.btn_overflow:
-            return
-        try:
-            x = self.btn_overflow.winfo_rootx()
-            y = self.btn_overflow.winfo_rooty() + self.btn_overflow.winfo_height() + 2
-            self.overflow_menu.post(x, y)
-        except Exception:
-            pass
-
     def _build_main_content(self):
         self.paned = ModernMainPaned(self.root, bg=THEME["bg_dark"])
-        self.paned.pack(fill=tk.BOTH, expand=True, padx=10, pady=(2, 6))
+        self.paned.pack(fill=tk.BOTH, expand=True, padx=16, pady=(16, 12))
         self._transition_overlay = _SidebarTransitionOverlay(self)
         self.paned._on_container_resize = self._on_paned_container_resize
 
-        # Left Sidebar: Floating Liquid Glass Navigation Rail
+        # Left Sidebar: Floating Liquid Glass Navigation Rail (232 px)
         self.sidebar_frame = SidebarGlassContainer(
             self.paned.container,
             width=SIDEBAR_WIDTH_EXPANDED,
-            r=RADIUS_LG,
+            r=RADIUS_PANEL,
         )
         self.sidebar_visible = True
         self.sidebar_compact = False
+        self._sidebar_compact_rows = False
         sidebar_inner = self.sidebar_frame.inner_frame
+        self.sidebar_frame.bind("<Configure>", lambda e: self._adapt_sidebar_density(e.height), add="+")
 
-        # Bottom Container holding Liquid Glass storage card & compact folder button
-        self.sidebar_bottom = tk.Canvas(sidebar_inner, bg=THEME["tree_bg"], highlightthickness=0, bd=0, height=88)
+        # Bottom Container holding open storage block & compact folder button
+        self.sidebar_bottom = tk.Canvas(sidebar_inner, bg=THEME["tree_bg"], highlightthickness=0, bd=0, height=82)
         self.sidebar_bottom.pack_propagate(False)
         self.sidebar_bottom.pack(side=tk.BOTTOM, fill=tk.X, pady=0)
         self.sidebar_bottom.bind(
             "<Configure>",
-            lambda e: self._on_sidebar_bottom_configure(e.width),
+            lambda e: self._on_sidebar_bottom_configure(e.width, e.height),
             add="+",
         )
 
-        # Compact Folder Button (for compact mode)
+        # Compact Folder Button (for compact 56px mode)
         self.btn_compact_folder = GlassButtonCanvas(
             self.sidebar_bottom,
-            text="📁",
+            text="",
             command=self.open_selected_folder,
             width=34,
             height=34,
             radius=9,
             font=(FONT_DISPLAY, 11),
             tooltip=tr("tip_folder"),
+            icon="folder",
         )
 
-        # Storage Card (for expanded mode)
+        # Storage footer block (for expanded 232px mode)
         self.storage_card = TactileStorageCard(self.sidebar_bottom, on_open_folder=self.open_selected_folder, r=RADIUS_SM)
-        self.storage_card.place(x=0, y=3, width=204, height=84)
+        self.storage_card.place(x=0, y=0, width=216, height=82)
         tk.Misc.lift(self.storage_card)
 
-        # Sidebar Header with Rounded Glass Hamburger (☰) Toggle Button
-        self.sidebar_header = tk.Canvas(sidebar_inner, bg=THEME["tree_bg"], highlightthickness=0, bd=0, height=40)
+        # Slim top sidebar header displaying LIBRARY section title + discreet collapse button
+        self.sidebar_header = tk.Canvas(sidebar_inner, bg=THEME["tree_bg"], highlightthickness=0, bd=0, height=26)
         self.sidebar_header.pack_propagate(False)
         self.sidebar_header.pack(side=tk.TOP, fill=tk.X, pady=0)
         self.sidebar_header.bind(
             "<Configure>",
-            lambda _e: _apply_canvas_glass_backdrop(self.sidebar_header, tint_rgba=GLASS_FILL_RGBA),
+            lambda e: self._on_sidebar_header_configure(e.width),
             add="+",
         )
+
+        nav_title_id = self.sidebar_header.create_text(
+            12,
+            13,
+            text=tr("sec_library"),
+            fill=THEME["text_tertiary"],
+            font=(FONT_DISPLAY, 7, "bold"),
+            anchor=tk.W,
+        )
+        self.lbl_sec_pustaka = _CanvasTextWidgetAdapter(
+            self.sidebar_header,
+            nav_title_id,
+            text=tr("sec_library"),
+            fg=THEME["text_tertiary"],
+        )
+        self.lbl_sidebar_title = self.lbl_sec_pustaka
 
         self.btn_hamburger = GlassButtonCanvas(
             self.sidebar_header,
             text="☰",
             command=self.toggle_sidebar_compact,
-            width=30,
-            height=30,
-            radius=9,
-            font=(FONT_DISPLAY, 10),
+            width=24,
+            height=22,
+            radius=6,
+            font=(FONT_DISPLAY, 9),
         )
         self.btn_hamburger.bind("<Button-3>", lambda e: self.menubar.tk_popup(e.x_root, e.y_root))
-        self.btn_hamburger.place(x=6, y=4, width=30, height=30)
+        self.btn_hamburger.place(x=184, y=2, width=24, height=22)
 
-        nav_title_id = self.sidebar_header.create_text(
-            44,
-            19,
-            text=tr("nav_title"),
-            fill=THEME["text_tertiary"],
-            font=(FONT_DISPLAY, 8, "bold"),
-            anchor=tk.W,
-        )
-        self.lbl_sidebar_title = _CanvasTextWidgetAdapter(
-            self.sidebar_header,
-            nav_title_id,
-            text=tr("nav_title"),
-            fg=THEME["text_tertiary"],
-        )
-
-        # Scrollable nav container fills the middle between header and bottom
+        # Scrollable nav container fills middle between top LIBRARY title and bottom Saving to block
         self.nav_scroller = SidebarNavScroller(sidebar_inner, bg=THEME["tree_bg"])
         self.nav_scroller.pack(side=tk.TOP, fill=tk.BOTH, expand=True, pady=0)
 
-        # Section 1: "Library" / "Pustaka"
-        self.frame_sec_pustaka = SidebarSectionCanvas(self.nav_scroller.inner, text=tr("sec_library"), height=22, show_divider=False)
-        self.frame_sec_pustaka.pack(side=tk.TOP, fill=tk.X)
-        self.lbl_sec_pustaka = self.frame_sec_pustaka.label_adapter
-
         pustaka_specs = [
             ("all", "📥", tr("nav_all")),
-            ("downloading", "⚡", tr("nav_downloading")),
+            ("in_progress", "⚡", tr("nav_in_progress")),
             ("finished", "✓", tr("nav_finished")),
+            ("failed", "✕", tr("nav_failed")),
         ]
         for key, icon, label in pustaka_specs:
             item = SidebarNavItem(
@@ -3783,8 +3695,8 @@ class IDMGUIApp:
             item.pack(fill=tk.X)
             self.sidebar_items[key] = item
 
-        # Section 2: "File Categories" / "Kategori Berkas"
-        self.frame_sec_kategori = SidebarSectionCanvas(self.nav_scroller.inner, text=tr("sec_categories"), height=30, show_divider=True)
+        # Section 2: "CATEGORIES" / "KATEGORI"
+        self.frame_sec_kategori = SidebarSectionCanvas(self.nav_scroller.inner, text=tr("sec_categories_short"), height=26, show_divider=True)
         self.frame_sec_kategori.pack(side=tk.TOP, fill=tk.X, pady=0)
         self.lbl_sec_kategori = self.frame_sec_kategori.label_adapter
 
@@ -3808,38 +3720,161 @@ class IDMGUIApp:
             item.pack(fill=tk.X)
             self.sidebar_items[key] = item
 
-        # Activate 'all' item by default (rounded glass active pill handles indicator directly)
         self.sidebar_items["all"].set_active(True)
 
-        # Dummy hidden category_tree for total backward compatibility
+        # Dummy hidden category_tree for backward compatibility
         self.category_tree = ttk.Treeview(sidebar_inner)
-
         self.paned.add(self.sidebar_frame, minsize=56)
 
-        # Right Container: Dashboard Live Stats + Downloads Table
+        # Right Container: Top Header -> Transfer Strip -> Contextual Toolbar -> Table
         right_container = tk.Frame(self.paned.container, bg=THEME["bg_dark"])
+        self.right_container = right_container
 
-        # 1. Live Telemetry Metric Strip (Single Unified Liquid Glass Canvas to eliminate Win32 child slice artifacts)
-        self.stat_bar = TactileStatBar(
-            right_container,
-            pods=[
-                (tr("stat_speed"), "0 B/s", THEME["accent_glow"]),
-                (tr("stat_active"), "0", THEME["text_primary"]),
-                (tr("stat_files"), "0", THEME["text_primary"]),
-            ],
-            r=RADIUS_LG,
-            height=70,
-            gap=8,
+        # 1. Top Header Row (Left: Page Title | Right: Search 260px, Settings 38x38, Add URL solid primary)
+        self.header_frame = tk.Frame(right_container, bg=THEME["bg_dark"], height=40)
+        self.header_frame.pack_propagate(False)
+        self.header_frame.pack(side=tk.TOP, fill=tk.X, pady=(0, 14))
+        self.header_frame.bind("<Configure>", lambda e: self._update_header_layout(e.width), add="+")
+
+        self.lbl_page_title = tk.Label(
+            self.header_frame,
+            text=tr("nav_all"),
+            bg=THEME["bg_dark"],
+            fg=THEME["text_primary"],
+            font=(FONT_DISPLAY, 16, "bold"),
+            anchor=tk.W,
         )
-        self.stat_bar.pack(side=tk.TOP, fill=tk.X, pady=(0, 6))
-        self.card_speed, self.card_active, self.card_total = self.stat_bar.pods
-        self.lbl_stat_speed = self.card_speed.lbl_val
-        self.lbl_stat_active = self.card_active.lbl_val
-        self.lbl_stat_total = self.card_total.lbl_val
+        self.lbl_page_title.pack(side=tk.LEFT, fill=tk.Y)
 
-        # 2. Downloads Table Frame inside Liquid Glass rounded container
-        self.table_container = TactileTableContainer(right_container, r=RADIUS_LG)
-        self.table_container.pack(side=tk.BOTTOM, fill=tk.BOTH, expand=True, padx=0, pady=(0, 0))
+        self.btn_add = create_modern_button(
+            self.header_frame,
+            text=tr("tb_add_url"),
+            command=self.open_add_url_dialog,
+            kind="primary",
+            icon="add",
+            padx=14,
+            pady=6,
+            height=38,
+            radius=RADIUS_BTN,
+            tooltip=tr("tip_add"),
+        )
+        self.btn_add.pack(side=tk.RIGHT, padx=(8, 0))
+
+        self.btn_opts = create_modern_button(
+            self.header_frame,
+            text="",
+            command=self.open_options_dialog,
+            kind="toolbar",
+            icon="settings",
+            width=38,
+            height=38,
+            padx=0,
+            pady=0,
+            radius=RADIUS_BTN,
+            tooltip=tr("tip_settings"),
+        )
+        self.btn_opts.pack(side=tk.RIGHT, padx=(8, 0))
+
+        self.search_entry_capsule = GlassSearchEntry(
+            self.header_frame,
+            placeholder=tr("tb_search_placeholder"),
+            on_change=lambda _text: None,
+            width=260,
+            height=38,
+            radius=RADIUS_BTN,
+            bg=THEME["bg_dark"],
+        )
+        self.search_entry_capsule.resize(260)
+        self.search_entry_capsule.pack(side=tk.RIGHT, padx=0)
+
+        self.search_canvas = self.search_entry_capsule
+        self.search_entry = self.search_entry_capsule.entry
+        self.search_var = self.search_entry_capsule.entry_var
+
+        # 2. Transfer Strip (Single 92px translucent glass panel with sparkline + metrics)
+        self.stat_bar = TransferStripPanel(right_container, r=RADIUS_PANEL, height=92)
+        self.stat_bar.pack(side=tk.TOP, fill=tk.X, pady=(0, 14))
+        self.card_speed = self.stat_bar.card_speed
+        self.card_active = self.stat_bar.card_active
+        self.card_total = self.stat_bar.card_total
+        self.lbl_stat_speed = self.stat_bar.lbl_stat_speed
+        self.lbl_stat_active = self.stat_bar.lbl_stat_active
+        self.lbl_stat_total = self.stat_bar.lbl_stat_total
+
+        # 3. Contextual Action Toolbar (Pause/Resume toggle, Remove, separator, Clear finished)
+        self.contextual_bar = tk.Frame(right_container, bg=THEME["bg_dark"], height=32)
+        self.contextual_bar.pack_propagate(False)
+        self.contextual_bar.pack(side=tk.TOP, fill=tk.X, pady=(0, 12))
+
+        self.lbl_selection_count = tk.Label(
+            self.contextual_bar,
+            text=tr("sel_none"),
+            bg=THEME["bg_dark"],
+            fg=THEME["text_muted"],
+            font=(FONT_FAMILY, 9),
+            anchor=tk.W,
+        )
+        self.lbl_selection_count.pack(side=tk.LEFT, padx=(0, 10))
+
+        self.btn_toggle_pause_resume = create_modern_button(
+            self.contextual_bar,
+            text=tr("tb_pause"),
+            command=self.pause_selected,
+            kind="toolbar",
+            icon="pause",
+            padx=11,
+            pady=4,
+            height=30,
+            radius=RADIUS_BTN,
+            tooltip=tr("tip_pause"),
+        )
+        self.btn_toggle_pause_resume.config(state="disabled")
+        self.btn_toggle_pause_resume.pack(side=tk.LEFT, padx=(0, 6))
+
+        self.btn_delete = create_modern_button(
+            self.contextual_bar,
+            text=tr("tb_remove"),
+            command=self.delete_selected,
+            kind="danger",
+            icon="delete",
+            padx=11,
+            pady=4,
+            height=30,
+            radius=RADIUS_BTN,
+            tooltip=tr("tip_delete"),
+        )
+        self.btn_delete.config(state="disabled")
+        self.btn_delete.pack(side=tk.LEFT, padx=(0, 8))
+
+        self.ctx_separator = tk.Frame(self.contextual_bar, width=1, height=18, bg=THEME["glass_border"])
+        self.ctx_separator.pack(side=tk.LEFT, padx=(0, 8))
+
+        self.btn_clean = create_modern_button(
+            self.contextual_bar,
+            text=tr("tb_clear_finished"),
+            command=self.delete_completed,
+            kind="toolbar",
+            icon="clear",
+            padx=11,
+            pady=4,
+            height=30,
+            radius=RADIUS_BTN,
+            tooltip=tr("tip_clear"),
+        )
+        self.btn_clean.config(state="disabled")
+        self.btn_clean.pack(side=tk.LEFT)
+
+        self.toolbar_buttons = [
+            (self.btn_add, tr("tip_add")),
+            (self.btn_opts, tr("tip_settings")),
+            (self.btn_toggle_pause_resume, tr("tip_pause")),
+            (self.btn_delete, tr("tip_delete")),
+            (self.btn_clean, tr("tip_clear")),
+        ]
+
+        # 4. Downloads Table Frame
+        self.table_container = TactileTableContainer(right_container, r=RADIUS_PANEL)
+        self.table_container.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=0, pady=(0, 0))
         table_frame = self.table_container.inner_frame
 
         cols = ("name", "size", "status", "progress", "speed", "url")
@@ -3849,6 +3884,7 @@ class IDMGUIApp:
             on_add_url_click=self.open_add_url_dialog,
         )
         self.tree.pack(fill=tk.BOTH, expand=True)
+        self.tree.bind("<<TreeviewSelect>>", lambda _e: self._sync_contextual_toolbar(), add="+")
 
         self.tree.heading("name", text=tr("col_name"), command=lambda: self.sort_by_column("name"))
         self.tree.heading("size", text=tr("col_size"), command=lambda: self.sort_by_column("size"))
@@ -3916,43 +3952,159 @@ class IDMGUIApp:
         self.paned.add(right_container, minsize=400)
 
     def _build_statusbar(self):
-        # Translucent Liquid Glass bottom status capsule
+        self.statusbar_outer = tk.Frame(self.root, bg=THEME["bg_dark"], height=29)
+        self.statusbar_outer.pack_propagate(False)
+        self.statusbar_outer.pack(side=tk.BOTTOM, fill=tk.X)
+
+        self.statusbar_divider = tk.Frame(self.statusbar_outer, bg=THEME["glass_border"], height=1)
+        self.statusbar_divider.pack(side=tk.TOP, fill=tk.X)
+
         self.statusbar_container = tk.Frame(
-            self.root,
-            bg=THEME["surface_alt"],
-            highlightbackground=THEME["glass_border"],
-            highlightthickness=1,
-            height=26,
+            self.statusbar_outer,
+            bg=THEME["bg_dark"],
+            height=28,
         )
         self.statusbar_container.pack_propagate(False)
-        self.statusbar_container.pack(side=tk.BOTTOM, fill=tk.X, padx=8, pady=(0, 6))
+        self.statusbar_container.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=16)
 
         self.statusbar = tk.Label(
             self.statusbar_container,
-            text="⚡ Siap (IPC Server Port 19900 Aktif)",
+            text=tr("statusbar_summary_v2", total=0, active=0, speed="0 B/s"),
             bd=0,
             relief=tk.FLAT,
             anchor=tk.W,
-            bg=THEME["surface_alt"],
-            fg=THEME["text_secondary"],
+            bg=THEME["bg_dark"],
+            fg=THEME["text_muted"],
             font=FONT_SMALL,
-            padx=10,
+            padx=0,
             pady=2,
         )
         self.statusbar.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
         self.lbl_status_ipc = tk.Label(
             self.statusbar_container,
-            text="● IPC: 127.0.0.1:19900",
+            text=tr("statusbar_ipc"),
             bd=0,
             relief=tk.FLAT,
             anchor=tk.E,
-            bg=THEME["surface_alt"],
+            bg=THEME["bg_dark"],
             fg=THEME["accent_glow"],
             font=FONT_SMALL,
-            padx=10,
+            padx=0,
         )
         self.lbl_status_ipc.pack(side=tk.RIGHT)
+
+    def _on_sidebar_header_configure(self, width: int):
+        _apply_canvas_glass_backdrop(self.sidebar_header, tint_rgba=GLASS_FILL_RGBA)
+        if not self.sidebar_compact and width >= 100:
+            self.btn_hamburger.place(x=max(4, width - 28), y=2, width=24, height=22)
+
+    def _adapt_sidebar_density(self, panel_h: int):
+        if panel_h < 120:
+            return
+        compact_rows = panel_h < 490
+        if compact_rows != getattr(self, "_sidebar_compact_rows", False):
+            self._sidebar_compact_rows = compact_rows
+            item_h = 26 if compact_rows else 32
+            for item in self.sidebar_items.values():
+                if hasattr(item, "set_row_height"):
+                    item.set_row_height(item_h)
+            if hasattr(self, "frame_sec_kategori"):
+                try:
+                    self.frame_sec_kategori.configure(height=22 if compact_rows else 26)
+                except Exception:
+                    pass
+            bot_h = 56 if compact_rows else 82
+            try:
+                self.sidebar_bottom.configure(height=bot_h)
+                if not self.sidebar_compact:
+                    bw = self.sidebar_bottom.winfo_width() or 216
+                    self.storage_card.place(x=0, y=0, width=bw, height=bot_h)
+            except Exception:
+                pass
+            if hasattr(self, "nav_scroller"):
+                self.nav_scroller._update_scrollregion()
+
+    def _update_header_layout(self, width: Optional[int] = None):
+        w = width if width is not None else (self.header_frame.winfo_width() if hasattr(self, "header_frame") else 0)
+        if w < 120 or not hasattr(self, "search_entry_capsule"):
+            return
+        try:
+            title_font_sz = 14 if w < 620 else 16
+            if hasattr(self, "lbl_page_title") and self.lbl_page_title:
+                self.lbl_page_title.configure(font=(FONT_DISPLAY, title_font_sz, "bold"))
+                title_w = self.lbl_page_title.winfo_reqwidth()
+            else:
+                title_w = 130
+            add_w = self.btn_add.winfo_reqwidth() if self.btn_add else 100
+            opts_w = 38
+            # Overhead gaps: title->search (12), opts padx(8), add padx(8)
+            avail = w - title_w - add_w - opts_w - 28
+            target_w = max(135, min(260, avail))
+            if target_w != getattr(self.search_entry_capsule, "entry_width", None):
+                self.search_entry_capsule.resize(target_w)
+        except Exception:
+            pass
+
+    def _sync_contextual_toolbar(self):
+        if not hasattr(self, "contextual_bar"):
+            return
+        tids = self._get_selected_task_ids()
+        valid_tasks = []
+        for tid in tids:
+            t = self.queue.get_task(tid) if hasattr(self, "queue") else None
+            if t is not None:
+                valid_tasks.append(t)
+        n = len(valid_tasks)
+        if self.lbl_selection_count:
+            if n == 0:
+                self.lbl_selection_count.config(text=tr("sel_none"), fg=THEME["text_muted"])
+            else:
+                self.lbl_selection_count.config(text=tr("sel_count", count=n), fg=THEME["text_secondary"])
+
+        if self.btn_delete:
+            self.btn_delete.config(state="normal" if n > 0 else "disabled")
+
+        if self.btn_toggle_pause_resume:
+            has_active = any(t.status in (TaskStatus.DOWNLOADING, TaskStatus.QUEUED) for t in valid_tasks)
+            has_resumable = any(t.status in (TaskStatus.PAUSED, TaskStatus.FAILED, TaskStatus.CANCELLED) for t in valid_tasks)
+            if n == 0:
+                self.btn_toggle_pause_resume.config(
+                    text=tr("tb_pause"),
+                    icon="pause",
+                    command=self.pause_selected,
+                    tooltip=tr("tip_pause"),
+                    state="disabled",
+                )
+            elif has_active:
+                self.btn_toggle_pause_resume.config(
+                    text=tr("tb_pause"),
+                    icon="pause",
+                    command=self.pause_selected,
+                    tooltip=tr("tip_pause"),
+                    state="normal",
+                )
+            elif has_resumable:
+                self.btn_toggle_pause_resume.config(
+                    text=tr("tb_resume"),
+                    icon="resume",
+                    command=self.resume_selected,
+                    tooltip=tr("tip_resume"),
+                    state="normal",
+                )
+            else:
+                self.btn_toggle_pause_resume.config(
+                    text=tr("tb_pause"),
+                    icon="pause",
+                    command=self.pause_selected,
+                    tooltip=tr("tip_pause"),
+                    state="disabled",
+                )
+
+        if self.btn_clean:
+            all_tasks = self.queue.list_tasks() if hasattr(self, "queue") else []
+            has_finished = any(t.status == TaskStatus.COMPLETED for t in all_tasks)
+            self.btn_clean.config(state="normal" if has_finished else "disabled")
 
     def _on_options_saved(self, new_lang: str):
         cur_l = getattr(self, "_active_lang", None) or self.settings.get_language()
@@ -3998,10 +4150,28 @@ class IDMGUIApp:
         cat = cat_map.get(item_text, "Video")
         self.open_options_dialog(initial_category=cat)
 
+    def _get_page_title_for_key(self, key: str) -> str:
+        key_map = {
+            "all": "nav_all",
+            "in_progress": "nav_in_progress",
+            "finished": "nav_finished",
+            "failed": "nav_failed",
+            "video": "cat_video",
+            "music": "cat_music",
+            "pictures": "cat_pictures",
+            "programs": "cat_programs",
+            "documents": "cat_documents",
+            "compressed": "cat_compressed",
+        }
+        return tr(key_map.get(key, "nav_all"))
+
     def _on_sidebar_item_click(self, key: str):
         self.active_category_filter = key
         for k, item in self.sidebar_items.items():
             item.set_active(k == key)
+        if hasattr(self, "lbl_page_title") and self.lbl_page_title:
+            self.lbl_page_title.config(text=self._get_page_title_for_key(key))
+            self._update_header_layout()
         self._animate_sidebar_glide_to_active(key)
         self._tick_ui()
 
@@ -4598,22 +4768,24 @@ class IDMGUIApp:
             cat_counts = {k: 0 for k in self.sidebar_items}
             cat_counts["all"] = len(all_tasks)
             for t in all_tasks:
-                if t.status in (TaskStatus.DOWNLOADING, TaskStatus.QUEUED):
-                    cat_counts["downloading"] += 1
-                if t.status == TaskStatus.COMPLETED:
+                if t.status in (TaskStatus.DOWNLOADING, TaskStatus.PAUSED, TaskStatus.QUEUED) and "in_progress" in cat_counts:
+                    cat_counts["in_progress"] += 1
+                if t.status == TaskStatus.COMPLETED and "finished" in cat_counts:
                     cat_counts["finished"] += 1
+                if t.status in (TaskStatus.FAILED, TaskStatus.CANCELLED) and "failed" in cat_counts:
+                    cat_counts["failed"] += 1
                 c = self._detect_category(t.url, t.output_path).lower()
-                if "video" in c:
+                if "video" in c and "video" in cat_counts:
                     cat_counts["video"] += 1
-                elif "musik" in c or "audio" in c:
+                elif ("musik" in c or "audio" in c) and "music" in cat_counts:
                     cat_counts["music"] += 1
-                elif "gambar" in c or "image" in c:
+                elif ("gambar" in c or "image" in c) and "pictures" in cat_counts:
                     cat_counts["pictures"] += 1
-                elif "program" in c or "exe" in c or "msi" in c:
+                elif ("program" in c or "exe" in c or "msi" in c) and "programs" in cat_counts:
                     cat_counts["programs"] += 1
-                elif "dokumen" in c or "pdf" in c or "doc" in c:
+                elif ("dokumen" in c or "pdf" in c or "doc" in c) and "documents" in cat_counts:
                     cat_counts["documents"] += 1
-                elif "kompres" in c or "zip" in c:
+                elif ("kompres" in c or "zip" in c) and "compressed" in cat_counts:
                     cat_counts["compressed"] += 1
 
             for k, count in cat_counts.items():
@@ -4624,10 +4796,12 @@ class IDMGUIApp:
         tasks = all_tasks
         if hasattr(self, "active_category_filter") and self.active_category_filter:
             kf = self.active_category_filter
-            if kf == "downloading":
-                tasks = [t for t in tasks if t.status in (TaskStatus.DOWNLOADING, TaskStatus.QUEUED)]
+            if kf in ("in_progress", "downloading"):
+                tasks = [t for t in tasks if t.status in (TaskStatus.DOWNLOADING, TaskStatus.PAUSED, TaskStatus.QUEUED)]
             elif kf == "finished":
                 tasks = [t for t in tasks if t.status == TaskStatus.COMPLETED]
+            elif kf == "failed":
+                tasks = [t for t in tasks if t.status in (TaskStatus.FAILED, TaskStatus.CANCELLED)]
             elif kf in ("video", "music", "pictures", "programs", "documents", "compressed"):
                 cat_map_check = {
                     "video": "video",
@@ -4646,13 +4820,37 @@ class IDMGUIApp:
             query = self.search_entry_capsule.get().strip().lower()
         elif hasattr(self, "search_var") and self.search_var:
             raw_q = self.search_var.get().strip().lower()
-            if raw_q not in ("cari unduhan...", "search downloads...", "cari...", "search..."):
+            if raw_q not in ("cari unduhan", "cari unduhan...", "search downloads", "search downloads...", "cari...", "search..."):
                 query = raw_q
         if query:
             tasks = [t for t in tasks if query in os.path.basename(t.output_path).lower() or query in (t.url or "").lower()]
 
         total_speed = 0.0
-        active_count = 0
+        running_count = 0
+        queued_count = 0
+        for t_all in all_tasks:
+            tid_all = t_all.task_id
+            if t_all.status == TaskStatus.DOWNLOADING:
+                running_count += 1
+                prev_b = self.last_bytes.get(tid_all, 0)
+                prev_t = self.last_time.get(tid_all, now)
+                dt = now - prev_t
+                if dt >= 0.5:
+                    speed = (t_all.bytes_downloaded - prev_b) / dt
+                    self.task_speeds[tid_all] = speed
+                    self.last_bytes[tid_all] = t_all.bytes_downloaded
+                    self.last_time[tid_all] = now
+                total_speed += self.task_speeds.get(tid_all, 0.0)
+            elif t_all.status == TaskStatus.QUEUED:
+                queued_count += 1
+
+        # Sample sparkline ring buffer (1 sample/sec)
+        if not hasattr(self, "speed_history"):
+            self.speed_history = deque([0.0] * 60, maxlen=60)
+        last_ts = getattr(self, "_last_spark_sample_ts", 0.0)
+        if (now - last_ts) >= 0.9 or (total_speed > 0 and max(self.speed_history) == 0.0):
+            self.speed_history.append(float(total_speed))
+            self._last_spark_sample_ts = now
 
         # Update or insert table rows
         for task in tasks:
@@ -4662,17 +4860,7 @@ class IDMGUIApp:
 
             # Compute transfer rate
             if task.status == TaskStatus.DOWNLOADING:
-                active_count += 1
-                prev_b = self.last_bytes.get(tid, 0)
-                prev_t = self.last_time.get(tid, now)
-                dt = now - prev_t
-                if dt >= 0.5:
-                    speed = (task.bytes_downloaded - prev_b) / dt
-                    self.task_speeds[tid] = speed
-                    self.last_bytes[tid] = task.bytes_downloaded
-                    self.last_time[tid] = now
                 curr_speed = self.task_speeds.get(tid, 0.0)
-                total_speed += curr_speed
                 speed_str = f"{format_bytes(int(curr_speed))}/s"
             else:
                 speed_str = "--"
@@ -4747,23 +4935,28 @@ class IDMGUIApp:
             if bool(self.empty_state_frame.place_info()):
                 self.empty_state_frame.place_forget()
 
-        # Update Live Dashboard Metric Cards
-        if hasattr(self, "lbl_stat_speed") and self.lbl_stat_speed:
-            speed_val_str = f"{format_bytes(int(total_speed))}/s"
-            self.lbl_stat_speed.config(
-                text=speed_val_str,
-                fg=THEME["success"] if total_speed > 0 else THEME["accent_primary"],
+        # Update unified Transfer Strip telemetry & sparkline ring buffer
+        speed_val_str = f"{format_bytes(int(total_speed))}/s"
+        if hasattr(self, "stat_bar") and hasattr(self.stat_bar, "set_metrics"):
+            self.stat_bar.set_metrics(
+                total_speed_bps=total_speed,
+                running=running_count,
+                queued=queued_count,
+                total_files=len(all_tasks),
+                speed_history=list(self.speed_history),
             )
-        if hasattr(self, "lbl_stat_active") and self.lbl_stat_active:
-            queued_count = sum(1 for t in tasks if t.status == TaskStatus.QUEUED)
-            self.lbl_stat_active.config(text=tr("stat_running_queued", running=active_count, queued=queued_count))
-        if hasattr(self, "lbl_stat_total") and self.lbl_stat_total:
-            total_bytes_dl = sum(t.bytes_downloaded for t in tasks)
-            self.lbl_stat_total.config(text=tr("stat_files_summary", count=len(tasks), size=format_bytes(total_bytes_dl)))
+        if hasattr(self, "storage_card") and hasattr(self.storage_card, "refresh_path"):
+            new_disp = self.storage_card._resolve_default_path()
+            if new_disp != self.storage_card._display_path:
+                self.storage_card.refresh_path()
+
+        self._sync_contextual_toolbar()
 
         self.statusbar.config(
-            text=tr("statusbar_summary", total=len(tasks), active=active_count, speed=f"{format_bytes(int(total_speed))}/s")
+            text=tr("statusbar_summary_v2", total=len(all_tasks), active=running_count, speed=speed_val_str)
         )
+        if hasattr(self, "lbl_status_ipc") and self.lbl_status_ipc:
+            self.lbl_status_ipc.config(text=tr("statusbar_ipc"))
         self.root.after(1000, self._tick_ui)
 
     def _get_selected_task_id(self) -> Optional[str]:
@@ -4777,11 +4970,13 @@ class IDMGUIApp:
         tids = self._get_selected_task_ids()
         for tid in tids:
             self.resume_task_by_id(tid)
+        self._sync_contextual_toolbar()
 
     def pause_selected(self):
         tids = self._get_selected_task_ids()
         for tid in tids:
             self.pause_task_by_id(tid)
+        self._sync_contextual_toolbar()
 
     def delete_selected(self, confirm: bool = True):
         tids = self._get_selected_task_ids()
@@ -4795,13 +4990,23 @@ class IDMGUIApp:
                 return
         for tid in tids:
             self.delete_task_by_id(tid)
+        self._sync_contextual_toolbar()
 
     def open_selected_folder(self):
+        target_dir: Optional[str] = None
         tid = self._get_selected_task_id()
         if tid:
             task = self.queue.get_task(tid)
             if task and os.path.exists(os.path.dirname(task.output_path)):
-                os.startfile(os.path.dirname(task.output_path))
+                target_dir = os.path.dirname(task.output_path)
+        if not target_dir:
+            target_dir = self.settings.get_category_path("General")
+            try:
+                os.makedirs(target_dir, exist_ok=True)
+            except Exception:
+                pass
+        if target_dir and os.path.exists(target_dir):
+            os.startfile(target_dir)
 
     def on_double_click_item(self, event):
         tid = self._get_selected_task_id()
@@ -4833,6 +5038,7 @@ class IDMGUIApp:
     def delete_completed(self):
         for task in self.queue.list_tasks(status=TaskStatus.COMPLETED):
             self.delete_task_by_id(task.task_id)
+        self._sync_contextual_toolbar()
 
     def open_selected_file(self):
         tid = self._get_selected_task_id()
@@ -4878,10 +5084,15 @@ class IDMGUIApp:
             except Exception as e:
                 messagebox.showerror(tr("delete_error_title"), tr("delete_error_msg", err=e), parent=self.root)
 
-    def _on_sidebar_bottom_configure(self, width: int):
+    def _on_sidebar_bottom_configure(self, width: int, height: Optional[int] = None):
         _apply_canvas_glass_backdrop(self.sidebar_bottom, tint_rgba=GLASS_FILL_RGBA)
         if not self.sidebar_compact and width >= 120:
-            self.storage_card.place(x=0, y=3, width=width, height=84)
+            h = height if (height is not None and height >= 36) else (self.sidebar_bottom.winfo_height() or 82)
+            self.storage_card.place(x=0, y=0, width=width, height=max(48, h))
+            self.storage_card._redraw(force=False)
+            self.storage_card.btn_open._redraw()
+        elif self.sidebar_compact:
+            self.btn_compact_folder._redraw()
 
     def _flush_paned_geometry(self):
         """Synchronously flush permanent place() -> Canvas.create_window -> GlassTableView cascade."""
@@ -4933,8 +5144,6 @@ class IDMGUIApp:
                             state="normal",
                             fill=interpolate_color(THEME["surface_alt"], target_fg, a),
                         )
-            if hasattr(self, "frame_sec_pustaka"):
-                self.frame_sec_pustaka.set_fade(a)
             if hasattr(self, "frame_sec_kategori"):
                 self.frame_sec_kategori.set_fade(a)
             if hasattr(self, "storage_card") and expanded_on_screen:
@@ -4958,12 +5167,11 @@ class IDMGUIApp:
 
         if self.sidebar_compact:
             try:
-                self.lbl_sidebar_title.place_forget()
                 self.lbl_sec_pustaka.place_forget()
                 self.lbl_sec_kategori.place_forget()
                 self.storage_card.place_forget()
-                self.btn_compact_folder.place(x=6, y=49, width=34, height=34)
-                self.btn_hamburger.place(x=8, y=4, width=30, height=30)
+                self.btn_compact_folder.place(x=6, y=20, width=34, height=34)
+                self.btn_hamburger.place(x=8, y=2, width=30, height=22)
             except Exception:
                 pass
             for item in self.sidebar_items.values():
@@ -4971,12 +5179,12 @@ class IDMGUIApp:
         else:
             try:
                 self.btn_compact_folder.place_forget()
-                self.btn_hamburger.place(x=6, y=4, width=30, height=30)
-                self.lbl_sidebar_title.place(x=44, y=19)
-                self.lbl_sec_pustaka.place(x=10, y=3)
-                self.lbl_sec_kategori.place(x=10, y=12)
                 inner_w = max(140, target_w - 16)
-                self.storage_card.place(x=0, y=3, width=inner_w, height=84)
+                self.btn_hamburger.place(x=max(4, inner_w - 28), y=2, width=24, height=22)
+                self.lbl_sec_pustaka.place(x=12, y=13)
+                self.lbl_sec_kategori.place(x=10, y=12)
+                bot_h = 56 if getattr(self, "_sidebar_compact_rows", False) else 82
+                self.storage_card.place(x=0, y=0, width=inner_w, height=bot_h)
                 tk.Misc.lift(self.storage_card)
             except Exception:
                 pass
@@ -5039,7 +5247,6 @@ class IDMGUIApp:
             self.btn_hamburger._redraw()
             self.btn_compact_folder._redraw()
             self.storage_card._redraw(force=force)
-            self.frame_sec_pustaka._redraw(force=force)
             self.frame_sec_kategori._redraw(force=force)
             for item in self.sidebar_items.values():
                 item._redraw(force=force)
@@ -5292,7 +5499,7 @@ class IDMGUIApp:
                 start_sb_w=start_w,
                 start_fade=cur_fade,
                 start_compact=cur_compact,
-                target_sb_x=-(target_w + 8),
+                target_sb_x=-(target_w + 16),
                 target_sb_w=target_w,
                 target_compact=self.sidebar_compact,
                 target_visible=False,
@@ -5308,7 +5515,7 @@ class IDMGUIApp:
                 self._commit_sidebar_real_layout(show_sidebar=True, target_w=target_w)
                 return
 
-            start_x = cur_x if cur_x is not None else -(target_w + 8)
+            start_x = cur_x if cur_x is not None else -(target_w + 16)
             start_w = cur_w if cur_w is not None else target_w
             if not self._run_overlay_transition(
                 mode="visibility",
@@ -5334,7 +5541,6 @@ class IDMGUIApp:
         # 1. Update menu
         self._build_menu()
         self._build_context_menu()
-        self._build_overflow_menu()
 
         # Update system tray menu
         new_m = self._build_tray_menu()
@@ -5344,31 +5550,16 @@ class IDMGUIApp:
             except Exception:
                 pass
 
-        # 2. Update toolbar buttons
+        # 2. Update header, search & contextual toolbar buttons
         try:
+            if hasattr(self, "lbl_page_title") and self.lbl_page_title:
+                self.lbl_page_title.config(text=self._get_page_title_for_key(self.active_category_filter))
             self.btn_add.config(text=tr("tb_add_url"), tooltip=tr("tip_add"))
-            self.btn_resume.config(text=tr("tb_resume"), tooltip=tr("tip_resume"))
-            self.btn_pause.config(text=tr("tb_pause"), tooltip=tr("tip_pause"))
-            self.btn_delete.config(text=tr("tb_delete"), tooltip=tr("tip_delete"))
-            self.btn_stop.config(text=tr("tb_stop"), tooltip=tr("tip_stop"))
-            self.btn_clean.config(text=tr("tb_clear"), tooltip=tr("tip_clear"))
-            self.btn_folder.config(text=tr("tb_open_folder"), tooltip=tr("tip_folder"))
-            self.btn_opts.config(text=tr("tb_settings"), tooltip=tr("tip_settings"))
-            if self.btn_overflow:
-                self.btn_overflow.config(text=tr("tb_more"), tooltip=tr("tb_more"))
+            self.btn_opts.config(text="", tooltip=tr("tip_settings"))
+            self.btn_delete.config(text=tr("tb_remove"), tooltip=tr("tip_delete"))
+            self.btn_clean.config(text=tr("tb_clear_finished"), tooltip=tr("tip_clear"))
             if hasattr(self, "btn_compact_folder") and self.btn_compact_folder:
                 self.btn_compact_folder.config(tooltip=tr("tip_folder"))
-
-            self.toolbar_buttons = [
-                (self.btn_add, tr("tip_add")),
-                (self.btn_resume, tr("tip_resume")),
-                (self.btn_pause, tr("tip_pause")),
-                (self.btn_delete, tr("tip_delete")),
-                (self.btn_stop, tr("tip_stop")),
-                (self.btn_clean, tr("tip_clear")),
-                (self.btn_folder, tr("tip_folder")),
-                (self.btn_opts, tr("tip_settings")),
-            ]
 
             if hasattr(self, "search_entry") and self.search_entry:
                 new_ph = tr("tb_search_placeholder")
@@ -5377,34 +5568,34 @@ class IDMGUIApp:
                     cur_raw = self.search_entry.get().strip()
                     self.search_entry_capsule._full_placeholder = new_ph
                     self.search_entry_capsule.placeholder = new_ph
-                    if cur_raw in (old_ph, "Cari unduhan...", "Search downloads...", "Cari...", "Search...", ""):
+                    if cur_raw in (old_ph, "Cari unduhan", "Cari unduhan...", "Search downloads", "Search downloads...", "Cari...", "Search...", ""):
                         self.search_entry.delete(0, tk.END)
                         self.search_entry.insert(0, new_ph)
                         self.search_entry.config(fg=THEME["text_secondary"])
                 else:
                     cur_s = self.search_entry.get().strip()
-                    if cur_s in ("Cari unduhan...", "Search downloads...", ""):
+                    if cur_s in ("Cari unduhan", "Cari unduhan...", "Search downloads", "Search downloads...", ""):
                         self.search_entry.delete(0, tk.END)
                         self.search_entry.insert(0, new_ph)
                         self.search_entry.config(fg=THEME["text_secondary"])
+            self._update_header_layout()
         except Exception:
             pass
 
-        # 3. Update telemetry card titles
+        # 3. Update Transfer Strip labels
         try:
-            self.card_speed.lbl_title.config(text=tr("stat_speed"))
-            self.card_active.lbl_title.config(text=tr("stat_active"))
-            self.card_total.lbl_title.config(text=tr("stat_files"))
+            if hasattr(self, "stat_bar") and hasattr(self.stat_bar, "refresh_labels"):
+                self.stat_bar.refresh_labels()
         except Exception:
             pass
 
         # 4. Update sidebar headers & card
         try:
-            self.lbl_sidebar_title.config(text=tr("nav_title"))
             self.lbl_sec_pustaka.config(text=tr("sec_library"))
-            self.lbl_sec_kategori.config(text=tr("sec_categories"))
-            self.storage_card.lbl_title.config(text=tr("sec_storage"))
-            self.storage_card.btn_open.config(text=tr("tb_open_folder"))
+            self.lbl_sec_kategori.config(text=tr("sec_categories_short"))
+            self.storage_card.lbl_title.config(text=tr("sec_saving_to"))
+            self.storage_card.btn_open.config(text=tr("sb_open_folder"))
+            self.storage_card._redraw(force=True)
             tip = getattr(self.storage_card.btn_open, "tooltip_obj", None)
             if tip:
                 tip.set_text(tr("tip_folder"))
@@ -5414,8 +5605,9 @@ class IDMGUIApp:
         # 5. Update sidebar items
         key_map = {
             "all": "nav_all",
-            "downloading": "nav_downloading",
+            "in_progress": "nav_in_progress",
             "finished": "nav_finished",
+            "failed": "nav_failed",
             "video": "cat_video",
             "music": "cat_music",
             "pictures": "cat_pictures",
@@ -5426,6 +5618,15 @@ class IDMGUIApp:
         for k, tr_k in key_map.items():
             if k in self.sidebar_items:
                 self.sidebar_items[k].set_label(tr(tr_k))
+
+        self._sync_contextual_toolbar()
+        self.toolbar_buttons = [
+            (self.btn_add, tr("tip_add")),
+            (self.btn_opts, tr("tip_settings")),
+            (self.btn_toggle_pause_resume, tr("tip_resume") if (self.btn_toggle_pause_resume and self.btn_toggle_pause_resume.cget("icon") == "resume") else tr("tip_pause")),
+            (self.btn_delete, tr("tip_delete")),
+            (self.btn_clean, tr("tip_clear")),
+        ]
 
         # 6. Update table headings
         try:

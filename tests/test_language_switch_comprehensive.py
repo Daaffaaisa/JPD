@@ -73,41 +73,39 @@ def test_main_window_full_language_switching(tk_root):
     # Switch to English
     app.set_language("en")
 
-    # 1. Toolbar texts & tooltips
+    # 1. Header & Contextual toolbar texts & tooltips
+    assert app.lbl_page_title.cget("text") == "All downloads"
     assert app.btn_add.cget("text") == "Add URL"
     assert app.btn_add.tooltip_obj.text == "Add New URL (Ctrl+N)"
-    assert app.btn_resume.cget("text") == "Resume"
-    assert app.btn_resume.tooltip_obj.text == "Resume Selected Download"
-    assert app.btn_pause.cget("text") == "Pause"
-    assert app.btn_pause.tooltip_obj.text == "Pause Selected Download"
-    assert app.btn_delete.cget("text") == "Delete"
-    assert app.btn_delete.tooltip_obj.text == "Delete Selected Download (Del)"
-    assert app.btn_stop.cget("text") == "Stop"
-    assert app.btn_stop.tooltip_obj.text == "Stop All Downloads"
-    assert app.btn_clean.cget("text") == "Clear"
-    assert app.btn_clean.tooltip_obj.text == "Clear All Completed Downloads"
-    assert app.btn_folder.cget("text") == "Open Folder"
-    assert app.btn_folder.tooltip_obj.text == "Open Selected File Folder"
-    assert app.btn_opts.cget("text") == "Settings"
+    assert app.btn_opts.cget("icon") == "settings"
+    assert app.btn_opts.cget("text") == ""
     assert app.btn_opts.tooltip_obj.text == "Just Press Download Configuration Options"
+    assert app.lbl_selection_count.cget("text") == "No selection"
+    assert app.btn_toggle_pause_resume.cget("text") == "Pause"
+    assert app.btn_toggle_pause_resume.tooltip_obj.text == "Pause Selected Download"
+    assert app.btn_delete.cget("text") == "Remove"
+    assert app.btn_delete.tooltip_obj.text == "Delete Selected Download (Del)"
+    assert app.btn_clean.cget("text") == "Clear finished"
+    assert app.btn_clean.tooltip_obj.text == "Clear All Completed Downloads"
 
     # 2. Sidebar headers and items
-    assert app.lbl_sidebar_title.cget("text") == "NAVIGATION"
     assert app.lbl_sec_pustaka.cget("text") == "LIBRARY"
-    assert app.lbl_sec_kategori.cget("text") == "FILE CATEGORIES"
-    assert app.sidebar_items["all"].raw_text == "All Downloads"
-    assert app.sidebar_items["downloading"].raw_text == "Downloading"
+    assert app.lbl_sec_kategori.cget("text") == "CATEGORIES"
+    assert app.sidebar_items["all"].raw_text == "All downloads"
+    assert app.sidebar_items["in_progress"].raw_text == "In progress"
     assert app.sidebar_items["finished"].raw_text == "Finished"
+    assert app.sidebar_items["failed"].raw_text == "Failed"
     assert app.sidebar_items["music"].raw_text == "Music"
     assert app.sidebar_items["pictures"].raw_text == "Pictures"
     assert app.sidebar_items["compressed"].raw_text == "Compressed"
 
     # 3. Storage card
-    assert app.storage_card.lbl_title.cget("text") == "STORAGE"
-    assert app.storage_card.btn_open.cget("text") == "Open Folder"
+    assert app.storage_card.lbl_title.cget("text") == "Saving to"
+    assert app.storage_card.btn_open.cget("text") == "Open folder"
     assert app.storage_card.btn_open.tooltip_obj.text == "Open Selected File Folder"
 
-    # 4. Table headings
+    # 4. Table headings & Transfer strip
+    assert app.card_speed.lbl_title.cget("text") == "DOWNLOAD SPEED"
     assert app.tree.heading("name", "text") == "File Name"
     assert app.tree.heading("size", "text") == "Size"
     assert app.tree.heading("status", "text") == "Status"
@@ -115,10 +113,9 @@ def test_main_window_full_language_switching(tk_root):
     assert app.tree.heading("speed", "text") == "Speed"
     assert app.tree.heading("url", "text") == "Download URL"
 
-    # 5. Context menu & overflow menu
+    # 5. Context menu & menubar commands
     assert "Resume Download" in app.context_menu.entrycget(0, "label")
     assert "Open File" in app.context_menu.entrycget(3, "label")
-    assert "Clear" in app.overflow_menu.entrycget(1, "label")
 
     # 6. Tray menu if available
     if hasattr(app, "tray_menu_items") and app.tray_menu_items:
@@ -142,13 +139,19 @@ def test_main_window_full_language_switching(tk_root):
 
     # Switch back to Indonesian
     app.set_language("id")
+    assert app.lbl_page_title.cget("text") == "Semua unduhan"
     assert app.btn_add.cget("text") == "Tambah URL"
     assert app.btn_add.tooltip_obj.text == "Tambah URL Baru (Ctrl+N)"
-    assert app.lbl_sidebar_title.cget("text") == "NAVIGASI"
+    assert app.lbl_sec_pustaka.cget("text") == "PUSTAKA"
+    assert app.lbl_sec_kategori.cget("text") == "KATEGORI"
+    assert app.sidebar_items["in_progress"].raw_text == "Dalam proses"
+    assert app.sidebar_items["failed"].raw_text == "Gagal"
     assert app.sidebar_items["music"].raw_text == "Musik"
     assert app.sidebar_items["compressed"].raw_text in ("Terkompresi", "Berkas Terkompresi")
-    assert app.storage_card.lbl_title.cget("text") == "PENYIMPANAN"
-    assert app.storage_card.btn_open.cget("text") == "Buka Folder"
+    assert app.storage_card.lbl_title.cget("text") == "Disimpan ke"
+    assert app.storage_card.btn_open.cget("text") == "Buka folder"
+    assert app.btn_delete.cget("text") == "Hapus"
+    assert app.btn_clean.cget("text") == "Bersihkan selesai"
 
 
 def test_download_info_dialog_language(tk_root):
