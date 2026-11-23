@@ -279,3 +279,366 @@ def test_glass_table_reuses_canvas_items_during_resize():
         assert after_ids == before_ids
     finally:
         root.destroy()
+
+
+def _get_win32_hwnd(root: tk.Tk) -> int:
+    import ctypes
+    user32 = ctypes.WinDLL("user32", use_last_error=False)
+    fid = root.wm_frame()
+    if fid and fid != "0x0":
+        try:
+            return int(fid, 16)
+        except Exception:
+            pass
+    hwnd_c = root.winfo_id()
+    parent = user32.GetParent(hwnd_c)
+    return parent if parent else hwnd_c
+
+
+def _capture_client_printwindow(root: tk.Tk):
+    import ctypes
+    import ctypes.wintypes as wt
+    from PIL import Image
+
+    class _BMIH(ctypes.Structure):
+        _fields_ = [
+            ("biSize", wt.DWORD), ("biWidth", wt.LONG), ("biHeight", wt.LONG),
+            ("biPlanes", wt.WORD), ("biBitCount", wt.WORD), ("biCompression", wt.DWORD),
+            ("biSizeImage", wt.DWORD), ("biXPelsPerMeter", wt.LONG), ("biYPelsPerMeter", wt.LONG),
+            ("biClrUsed", wt.DWORD), ("biClrImportant", wt.DWORD),
+        ]
+
+    class _BMI(ctypes.Structure):
+        _fields_ = [("bmiHeader", _BMIH), ("bmiColors", wt.DWORD * 3)]
+
+    user32 = ctypes.WinDLL("user32", use_last_error=False)
+    gdi32 = ctypes.WinDLL("gdi32", use_last_error=False)
+    hwnd = _get_win32_hwnd(root)
+    rect = wt.RECT()
+    user32.GetWindowRect(hwnd, ctypes.byref(rect))
+    w = max(1, rect.right - rect.left)
+    h = max(1, rect.bottom - rect.top)
+    hdc_win = user32.GetWindowDC(hwnd)
+    hdc_mem = gdi32.CreateCompatibleDC(hdc_win)
+    hbmp = gdi32.CreateCompatibleBitmap(hdc_win, w, h)
+    old = gdi32.SelectObject(hdc_mem, hbmp)
+    ok = user32.PrintWindow(hwnd, hdc_mem, 2)
+    if not ok:
+        user32.PrintWindow(hwnd, hdc_mem, 0)
+    bmi = _BMI()
+    bmi.bmiHeader.biSize = ctypes.sizeof(_BMIH)
+    bmi.bmiHeader.biWidth = w
+    bmi.bmiHeader.biHeight = -h
+    bmi.bmiHeader.biPlanes = 1
+    bmi.bmiHeader.biBitCount = 32
+    bmi.bmiHeader.biCompression = 0
+    buf = ctypes.create_string_buffer(w * h * 4)
+    gdi32.GetDIBits(hdc_mem, hbmp, 0, h, buf, ctypes.byref(bmi), 0)
+    gdi32.SelectObject(hdc_mem, old)
+    gdi32.DeleteObject(hbmp)
+    gdi32.DeleteDC(hdc_mem)
+    user32.ReleaseDC(hwnd, hdc_win)
+    full_img = Image.frombuffer("RGBA", (w, h), bytes(buf), "raw", "BGRA", 0, 1).convert("RGB")
+
+    pt = wt.POINT(0, 0)
+    user32.ClientToScreen(root.winfo_id(), ctypes.byref(pt))
+    crect = wt.RECT()
+    user32.GetClientRect(root.winfo_id(), ctypes.byref(crect))
+    cx = max(0, pt.x - rect.left)
+    cy = max(0, pt.y - rect.top)
+    cw = max(1, crect.right - crect.left)
+    ch = max(1, crect.bottom - crect.top)
+    return full_img.crop((cx, cy, min(w, cx + cw), min(h, cy + ch)))
+
+
+def _populate_deterministic_tasks(app: IDMGUIApp):
+    from collections import deque
+
+    specs = [
+        ("release_bundle_alpha.zip", TaskStatus.COMPLETED, 24_000_000, 1.0),
+        ("stream_capture_clip.mp4", TaskStatus.DOWNLOADING, 48_000_000, 0.62),
+        ("installer_setup_x64.exe", TaskStatus.COMPLETED, 16_000_000, 1.0),
+        ("patch_notes_v2.pdf", TaskStatus.PAUSED, 8_000_000, 0.40),
+        ("broken_archive_part.7z", TaskStatus.FAILED, 12_000_000, 0.25),
+        ("dataset_part_01.tar.gz", TaskStatus.COMPLETED, 32_000_000, 1.0),
+    ]
+    for name, status, total, frac in specs:
+        tid = app.queue.add_task(url=f"https://cdn.example.org/{name}", output_path=f"C:/Downloads/{name}")
+        t = app.queue.get_task(tid)
+        t.status = status
+        t.total_bytes = total
+        t.bytes_downloaded = int(total * frac)
+        t.speed_bps = 0.0
+    app.speed_history = deque([0.0] * 60, maxlen=60)
+    app._tick_ui()
+
+
+def _pump_until(root: tk.Tk, pred, timeout_s: float = 2.0):
+    deadline = time.perf_counter() + timeout_s
+    while time.perf_counter() < deadline:
+        root.update()
+        if pred():
+            return True
+        time.sleep(0.01)
+    root.update()
+    return bool(pred())
+
+
+def _diff_images_strict(im_a, im_b):
+    from PIL import ImageChops
+
+    assert im_a.size == im_b.size, f"Size mismatch {im_a.size} != {im_b.size}"
+    diff = ImageChops.difference(im_a, im_b)
+    w, h = im_a.size
+    px = diff.get_flattened_data() if hasattr(diff, "get_flattened_data") else diff.getdata()
+    changed_coords = []
+    max_ch = 0
+    for idx, (dr, dg, db) in enumerate(px):
+        m = max(dr, dg, db)
+        if m > max_ch:
+            max_ch = m
+        if m > 8:
+            changed_coords.append((idx % w, idx // w))
+    changed_pct = (len(changed_coords) / float(w * h)) * 100.0
+    return changed_pct, max_ch, changed_coords
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Win32 PrintWindow and SC_SIZE modal drag test")
+def test_real_modal_drag_settled_matches_fresh_render_pixel_diff():
+    import ctypes
+    import ctypes.wintypes as wt
+    import threading
+
+    user32 = ctypes.WinDLL("user32", use_last_error=False)
+    WM_SYSCOMMAND = 0x0112
+    SC_SIZE_BR = 0xF008
+    WM_KEYDOWN = 0x0100
+    VK_RETURN = 0x0D
+    VK_LEFT = 0x25
+    VK_UP = 0x26
+
+    root_drag, app_drag = _create_isolated_app("1280x800+50+50")
+    during_imgs = []
+    settled_snapshots = []
+    worker_err = []
+
+    try:
+        _populate_deterministic_tasks(app_drag)
+        for _ in range(6):
+            root_drag.update()
+            time.sleep(0.015)
+
+        hwnd = _get_win32_hwnd(root_drag)
+        rect0 = wt.RECT()
+        user32.GetWindowRect(hwnd, ctypes.byref(rect0))
+        nc_dx = (rect0.right - rect0.left) - root_drag.winfo_width()
+        nc_dy = (rect0.bottom - rect0.top) - root_drag.winfo_height()
+
+        worker_done = [False]
+
+        def drag_driver():
+            try:
+                time.sleep(0.15)
+                # Pattern 1: Fast shrink burst -> clamped minimum -> capture DURING + release
+                user32.PostMessageW(hwnd, WM_SYSCOMMAND, SC_SIZE_BR, 0)
+                time.sleep(0.05)
+                for cw, ch in ((1100, 700), (880, 560), (740, 480), (640, 430)):
+                    user32.SetWindowPos(hwnd, 0, 0, 0, cw + nc_dx, ch + nc_dy, 0x0016)
+                    time.sleep(0.012)
+                during_imgs.append(("fast_shrink", _capture_client_printwindow(root_drag)))
+                for _ in range(18):
+                    user32.PostMessageW(hwnd, WM_KEYDOWN, VK_LEFT, 0)
+                    user32.PostMessageW(hwnd, WM_KEYDOWN, VK_UP, 0)
+                    time.sleep(0.004)
+                user32.PostMessageW(hwnd, WM_KEYDOWN, VK_RETURN, 0)
+            except Exception as exc:
+                worker_err.append(exc)
+            finally:
+                worker_done[0] = True
+
+        def pump_wait_min():
+            if worker_done[0] and not app_drag._in_native_sizemove and not app_drag._resize_overlay.active:
+                root_drag.quit()
+                return
+            root_drag.after(15, pump_wait_min)
+
+        th = threading.Thread(target=drag_driver, daemon=True)
+        th.start()
+        root_drag.after(15, pump_wait_min)
+        root_drag.mainloop()
+        th.join(timeout=3.0)
+        assert not worker_err, f"Worker error: {worker_err}"
+
+        assert _pump_until(
+            root_drag,
+            lambda: (not app_drag._resize_overlay.active) and (not getattr(root_drag, "_window_resizing", True)),
+            timeout_s=1.5,
+        )
+        time.sleep(0.06)
+        root_drag.update()
+
+        # Verify during-drag capture had zero green or cyan progress bars protruding past right border (x >= w - 15)
+        for tag, im_dur in during_imgs:
+            dw, dh = im_dur.size
+            leaked_margin_px = 0
+            px_dur = im_dur.load()
+            for y in range(120, dh - 32):
+                for x in range(dw - 14, dw):
+                    r, g, b = px_dur[x, y]
+                    if (g > 165 and r < 110) or (b > 185 and r < 110):
+                        leaked_margin_px += 1
+            assert leaked_margin_px == 0, f"Progress pixels protruded into right outer margin during {tag}: {leaked_margin_px}"
+
+        # Verify GlassTableView did NOT accumulate duplicate canvas items
+        expected_items = 1 + 14 * len(app_drag.tree._row_widgets)
+        assert len(app_drag.tree.viewport.find_all()) == expected_items
+
+        settled_snapshots.append((
+            "min_clamped",
+            (root_drag.winfo_width(), root_drag.winfo_height()),
+            _capture_client_printwindow(root_drag),
+        ))
+
+        # Pattern 2: Zig-zag -> enlarge -> shrink to 840x500 -> settle
+        worker_done2 = [False]
+
+        def drag_driver_zz():
+            try:
+                user32.PostMessageW(hwnd, WM_SYSCOMMAND, SC_SIZE_BR, 0)
+                time.sleep(0.05)
+                for cw, ch in ((980, 620), (680, 450), (1180, 740), (840, 500)):
+                    user32.SetWindowPos(hwnd, 0, 0, 0, cw + nc_dx, ch + nc_dy, 0x0016)
+                    time.sleep(0.014)
+                during_imgs.append(("zigzag", _capture_client_printwindow(root_drag)))
+                user32.PostMessageW(hwnd, WM_KEYDOWN, VK_RETURN, 0)
+            except Exception as exc:
+                worker_err.append(exc)
+            finally:
+                worker_done2[0] = True
+
+        def pump_wait_zz():
+            if worker_done2[0] and not app_drag._in_native_sizemove and not app_drag._resize_overlay.active:
+                root_drag.quit()
+                return
+            root_drag.after(15, pump_wait_zz)
+
+        th2 = threading.Thread(target=drag_driver_zz, daemon=True)
+        th2.start()
+        root_drag.after(15, pump_wait_zz)
+        root_drag.mainloop()
+        th2.join(timeout=3.0)
+        assert not worker_err, f"Worker error: {worker_err}"
+
+        assert _pump_until(
+            root_drag,
+            lambda: (not app_drag._resize_overlay.active) and (not getattr(root_drag, "_window_resizing", True)),
+            timeout_s=1.5,
+        )
+        time.sleep(0.06)
+        root_drag.update()
+        assert len(app_drag.tree.viewport.find_all()) == 1 + 14 * len(app_drag.tree._row_widgets)
+        settled_snapshots.append((
+            "zigzag_end",
+            (root_drag.winfo_width(), root_drag.winfo_height()),
+            _capture_client_printwindow(root_drag),
+        ))
+    finally:
+        _close_app(root_drag, app_drag)
+
+    # Pixel-diff each settled PrintWindow screenshot against a fresh render at exact same (w, h)
+    for label, (fw, fh), dragged_im in settled_snapshots:
+        root_f, app_f = _create_isolated_app(f"{fw}x{fh}+50+50")
+        try:
+            _populate_deterministic_tasks(app_f)
+            for _ in range(6):
+                root_f.update()
+                time.sleep(0.015)
+            fresh_im = _capture_client_printwindow(root_f)
+            changed_pct, max_ch, coords = _diff_images_strict(dragged_im, fresh_im)
+            outer_diff = [
+                (x, y) for (x, y) in coords
+                if x < 12 or x >= fw - 12 or y < 12 or y >= fh - 32
+            ]
+            assert len(outer_diff) == 0, f"[{label}] Pixels outside panels differ after settle: {outer_diff[:10]}"
+            assert changed_pct <= 0.15, (
+                f"[{label}] Settled UI pixel diff too high vs fresh {fw}x{fh}: "
+                f"changed_pct={changed_pct:.3f}%, max_delta={max_ch}, sample={coords[:10]}"
+            )
+        finally:
+            _close_app(root_f, app_f)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Win32 SetWinEventHook modal drag and watchdog test")
+def test_native_sizemove_hook_and_300ms_watchdog():
+    import ctypes
+    import ctypes.wintypes as wt
+    import threading
+
+    user32 = ctypes.WinDLL("user32", use_last_error=False)
+    WM_SYSCOMMAND = 0x0112
+    SC_SIZE_BR = 0xF008
+    WM_KEYDOWN = 0x0100
+    VK_RETURN = 0x0D
+
+    root, app = _create_isolated_app("1080x680+50+50")
+    try:
+        assert app._orig_wndproc is not None
+        assert app._wndproc_hwnd != 0
+
+        hwnd = _get_win32_hwnd(root)
+        rect0 = wt.RECT()
+        user32.GetWindowRect(hwnd, ctypes.byref(rect0))
+        nc_dx = (rect0.right - rect0.left) - root.winfo_width()
+        nc_dy = (rect0.bottom - rect0.top) - root.winfo_height()
+
+        mid_state = {}
+        err = []
+
+        def hold_and_release():
+            try:
+                time.sleep(0.10)
+                user32.PostMessageW(hwnd, WM_SYSCOMMAND, SC_SIZE_BR, 0)
+                time.sleep(0.05)
+                user32.SetWindowPos(hwnd, 0, 0, 0, 860 + nc_dx, 540 + nc_dy, 0x0016)
+                time.sleep(0.22)  # Exceeds old 125ms settle timer while still inside modal drag!
+                mid_state["ov_active"] = bool(app._resize_overlay.active)
+                mid_state["in_native"] = bool(app._in_native_sizemove)
+                mid_state["exit_t0"] = time.perf_counter()
+                user32.PostMessageW(hwnd, WM_KEYDOWN, VK_RETURN, 0)
+            except Exception as exc:
+                err.append(exc)
+
+        def poll_done():
+            if "exit_t0" in mid_state and not app._in_native_sizemove and not app._resize_overlay.active:
+                mid_state["settle_ms"] = (time.perf_counter() - mid_state["exit_t0"]) * 1000.0
+                root.quit()
+                return
+            root.after(10, poll_done)
+
+        th = threading.Thread(target=hold_and_release, daemon=True)
+        th.start()
+        root.after(10, poll_done)
+        root.mainloop()
+        th.join(timeout=3.0)
+        assert not err, f"Worker error: {err}"
+        assert mid_state.get("ov_active") is True
+        assert mid_state.get("in_native") is True
+        assert mid_state.get("settle_ms", 9999.0) < 250.0
+        assert app._resize_overlay.active is False
+        assert getattr(root, "_window_resizing", False) is False
+
+        # Safety watchdog test: simulate missed MOVESIZEEND (> 300ms idle & mouse button released)
+        app.root.geometry("820x520+50+50")
+        app.root.update()
+        assert app._resize_overlay.active is True
+        app._in_native_sizemove = True
+        app._drag_had_lbutton = True
+        app._last_configure_ts = time.monotonic() - 0.35
+        app._is_lbutton_down = lambda: False  # type: ignore[method-assign]
+        app._check_resize_watchdog()
+        assert app._in_native_sizemove is False
+        assert app._resize_overlay.active is False
+        assert getattr(app.root, "_window_resizing", False) is False
+        assert app.tree._shimmer_paused is False
+    finally:
+        _close_app(root, app)

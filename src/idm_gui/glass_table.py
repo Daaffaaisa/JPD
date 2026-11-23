@@ -80,7 +80,9 @@ class GlassTableView(tk.Frame):
             "url": {"width": 260, "minwidth": 120, "anchor": tk.W, "title": "URL Unduhan"},
         }
         for k in self.columns_keys:
-            self._col_config[k] = defaults.get(k, {"width": 120, "minwidth": 80, "anchor": tk.W, "title": k.title()})
+            cfg = dict(defaults.get(k, {"width": 120, "minwidth": 80, "anchor": tk.W, "title": k.title()}))
+            cfg.setdefault("base_width", cfg["width"])
+            self._col_config[k] = cfg
 
         # Table data store: list of row IDs in display order, and dict of row data
         self._items: list[str] = []
@@ -217,9 +219,10 @@ class GlassTableView(tk.Frame):
         if was_resizing:
             self._last_resize_dims = None
             self._header_last_sig = None
+            self._row_sigs.clear()
             self._responsive_fit_columns()
             self._update_scroll_bounds()
-            self._redraw_header(force=False)
+            self._redraw_header(force=True)
             self._render_viewport()
         if resume_shimmer:
             self.resume_shimmer()
@@ -269,8 +272,8 @@ class GlassTableView(tk.Frame):
         fixed_total = sum(self._col_config[k]["width"] for k in fixed_cols)
         remaining = max(0, vw - fixed_total - 16)
 
-        name_w = self._col_config["name"]["width"]
-        url_w = self._col_config["url"]["width"]
+        name_w = self._col_config["name"].get("base_width", self._col_config["name"]["width"])
+        url_w = self._col_config["url"].get("base_width", self._col_config["url"]["width"])
 
         if remaining >= (name_w + url_w):
             # Room to expand: distribute proportionally between name and url
@@ -910,8 +913,7 @@ class GlassTableView(tk.Frame):
                 cur_x += self._col_config[k]["width"]
 
         rw = self._row_widgets.get(item_id)
-        rsig = self._row_sigs.get(item_id)
-        if rw is None or rsig is None:
+        if rw is None:
             row_tags = ("row_item", f"row_{item_id}")
             bg_rect = self.viewport.create_rectangle(4, y + 2, max(8, vw - 4), y + rh - 2, fill="", outline="", tags=row_tags)
             sel_pip = self.viewport.create_rectangle(4, y + 6, 7, y + rh - 6, fill=THEME["accent_glow"], outline="", tags=row_tags)
@@ -988,6 +990,8 @@ class GlassTableView(tk.Frame):
             rsig = {}
             self._row_widgets[item_id] = rw
             self._row_sigs[item_id] = rsig
+        else:
+            rsig = self._row_sigs.setdefault(item_id, {})
 
         # 1. Row Background: Selected Cyan Tint / Subtle Hover / Clean Hairline
         bg_key = (is_selected, is_hovered, y, vw, rh)
@@ -1438,6 +1442,7 @@ class GlassTableView(tk.Frame):
             return self._col_config[column].get("width", 100)
         if "width" in kwargs:
             self._col_config[column]["width"] = kwargs["width"]
+            self._col_config[column]["base_width"] = kwargs["width"]
         if "minwidth" in kwargs:
             self._col_config[column]["minwidth"] = kwargs["minwidth"]
         if "anchor" in kwargs:

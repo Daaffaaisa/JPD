@@ -1,3 +1,4 @@
+import ctypes
 import os
 import re
 import sys
@@ -71,6 +72,24 @@ from idm_gui.theme import (
     FONT_SMALL,
     FONT_CODE,
 )
+
+if sys.platform == "win32":
+    from ctypes import wintypes as _wt
+    _WIN_USER32 = ctypes.WinDLL("user32", use_last_error=False)
+    _WIN_KERNEL32 = ctypes.WinDLL("kernel32", use_last_error=False)
+    _WIN_EVENT_PROC = ctypes.WINFUNCTYPE(
+        None, _wt.HANDLE, _wt.DWORD, _wt.HWND, _wt.LONG, _wt.LONG, _wt.DWORD, _wt.DWORD
+    )
+    _WIN_USER32.SetWinEventHook.argtypes = [
+        _wt.DWORD, _wt.DWORD, _wt.HMODULE, _WIN_EVENT_PROC, _wt.DWORD, _wt.DWORD, _wt.DWORD
+    ]
+    _WIN_USER32.SetWinEventHook.restype = _wt.HANDLE
+    _WIN_USER32.UnhookWinEvent.argtypes = [_wt.HANDLE]
+    _WIN_USER32.UnhookWinEvent.restype = _wt.BOOL
+else:
+    _WIN_USER32 = None
+    _WIN_KERNEL32 = None
+    _WIN_EVENT_PROC = None
 
 
 def format_bytes(num_bytes: int) -> str:
@@ -3319,6 +3338,9 @@ class _WindowResizeOverlay:
         self._row_pool: list[dict[str, Any]] = []
         self._nav_pool: list[dict[str, Any]] = []
         self._photos: dict[str, Any] = {}
+        self._perm_icons: dict[str, Any] = {}
+        self._perm_cut: Any = None
+        self._perm_cut_opaque: Any = None
         self._bg_caps: dict[str, tuple[int, int]] = {}
         self._fonts: dict[Any, tkfont.Font] = {}
         self._raw_measure: dict[tuple[str, Any], int] = {}
@@ -3348,14 +3370,19 @@ class _WindowResizeOverlay:
         if raw_w <= max_w:
             res = text
         else:
-            lo, hi = 0, len(text)
-            while lo < hi:
-                mid = (lo + hi + 1) // 2
-                if f.measure(text[:mid] + "...") <= max_w:
-                    lo = mid
-                else:
-                    hi = mid - 1
-            res = (text[:lo] + "...") if lo > 0 else text[:3] + "..."
+            ell = "…"
+            ell_w = self._measure_raw(ell, spec)
+            if max_w < ell_w:
+                res = ""
+            else:
+                lo, hi = 0, len(text)
+                while lo < hi:
+                    mid = (lo + hi + 1) // 2
+                    if f.measure(text[:mid] + ell) <= max_w:
+                        lo = mid
+                    else:
+                        hi = mid - 1
+                res = (text[:lo] + ell) if lo > 0 else ell
         if len(self._fit_cache) > 1024:
             self._fit_cache.clear()
         self._fit_cache[ck] = res
@@ -3496,20 +3523,27 @@ class _WindowResizeOverlay:
         }
 
         eng = AmbientMeshEngine.get_shared()
-        cut = eng.get_corner_cutout_overlays(RADIUS_PANEL, THEME["bg_dark"], GLASS_BORDER_RGBA, True, False, self.canvas)
-        self._photos = {"cut": cut}
-        for ic_name, bg_hex in (("settings", "#151b26"), ("add", THEME["accent_primary"]), ("search", "#0e121b")):
-            try:
-                from PIL import Image, ImageTk
-                im = get_hd_icon_image(ic_name, size=14)
-                if im is not None:
-                    hclean = bg_hex.lstrip("#")
-                    bgrgb = (int(hclean[0:2], 16), int(hclean[2:4], 16), int(hclean[4:6], 16))
-                    comp = Image.new("RGB", im.size, bgrgb)
-                    comp.paste(im, mask=im.getchannel("A"))
-                    self._photos[f"ic_{ic_name}"] = ImageTk.PhotoImage(comp, master=self.canvas)
-            except Exception:
-                pass
+        op_mode = is_opaque_mode()
+        if self._perm_cut is None or self._perm_cut_opaque != op_mode:
+            self._perm_cut = eng.get_corner_cutout_overlays(
+                RADIUS_PANEL, THEME["bg_dark"], GLASS_BORDER_RGBA, True, False, self.canvas
+            )
+            self._perm_cut_opaque = op_mode
+        self._photos = {"cut": self._perm_cut}
+        if not self._perm_icons:
+            for ic_name, bg_hex in (("settings", "#151b26"), ("add", THEME["accent_primary"]), ("search", "#0e121b")):
+                try:
+                    from PIL import Image, ImageTk
+                    im = get_hd_icon_image(ic_name, size=14)
+                    if im is not None:
+                        hclean = bg_hex.lstrip("#")
+                        bgrgb = (int(hclean[0:2], 16), int(hclean[2:4], 16), int(hclean[4:6], 16))
+                        comp = Image.new("RGB", im.size, bgrgb)
+                        comp.paste(im, mask=im.getchannel("A"))
+                        self._perm_icons[f"ic_{ic_name}"] = ImageTk.PhotoImage(comp, master=self.canvas)
+                except Exception:
+                    pass
+        self._photos.update(self._perm_icons)
         self._ensure_backdrops(win_w, win_h)
 
     def _ensure_backdrops(self, win_w: int, win_h: int):
@@ -3663,22 +3697,22 @@ class _WindowResizeOverlay:
             self._items[f"st_c{idx}_t"] = c.create_text(0, 0, text=snap[ct_k], fill=THEME["text_muted"], font=(FONT_DISPLAY, 8, "bold"), anchor=tk.W, tags="ov_fg")
             self._items[f"st_c{idx}_v"] = c.create_text(0, 0, text=snap[cv_k], fill=THEME["text_primary"], font=(FONT_DISPLAY, 13, "bold"), anchor=tk.W, tags="ov_fg")
 
-        # Layer 4d: Table header + reusable rows
-        self._items["tbl_hdr_line"] = c.create_line(0, 0, 1, 0, fill=THEME["glass_border"], width=1, tags="ov_fg")
+        # Layer 4d: Table header + reusable rows (clipped cleanly below ov_mask / ov_border)
+        self._items["tbl_hdr_line"] = c.create_line(0, 0, 1, 0, fill=THEME["glass_border"], width=1, tags="ov_tbl_fg")
         self._items["tbl_hdr_txts"] = [
-            c.create_text(0, 0, text=snap["base_cols"][k].get("title", k.title()).upper(), fill=THEME["text_tertiary"], font=(FONT_DISPLAY, 8, "bold"), anchor=snap["base_cols"][k].get("anchor", tk.W), tags="ov_fg")
+            c.create_text(0, 0, text=snap["base_cols"][k].get("title", k.title()).upper(), fill=THEME["text_tertiary"], font=(FONT_DISPLAY, 8, "bold"), anchor=snap["base_cols"][k].get("anchor", tk.W), tags="ov_tbl_fg")
             for k in snap["col_keys"]
         ]
         self._items["tbl_hdr_divs"] = [
-            c.create_line(0, 0, 0, 1, fill=THEME["border"], width=1, tags="ov_fg")
+            c.create_line(0, 0, 0, 1, fill=THEME["border"], width=1, tags="ov_tbl_fg")
             for _ in snap["col_keys"]
         ]
 
         if snap["is_empty"]:
-            self._items["empty_box"] = c.create_rectangle(0, 0, 1, 1, fill=THEME["surface"], outline=THEME["glass_border"], width=1, tags="ov_fg")
-            self._items["empty_ic"] = c.create_text(0, 0, text="📥", font=(FONT_DISPLAY, 24), fill=THEME["accent_glow"], anchor=tk.CENTER, tags="ov_fg")
-            self._items["empty_t"] = c.create_text(0, 0, text=tr("empty_title"), font=(FONT_DISPLAY, 11, "bold"), fill=THEME["text_primary"], anchor=tk.CENTER, tags="ov_fg")
-            self._items["empty_d"] = c.create_text(0, 0, text=tr("empty_desc"), font=(FONT_DISPLAY, 8), fill=THEME["text_tertiary"], anchor=tk.CENTER, tags="ov_fg")
+            self._items["empty_box"] = c.create_rectangle(0, 0, 1, 1, fill=THEME["surface"], outline=THEME["glass_border"], width=1, tags="ov_tbl_fg")
+            self._items["empty_ic"] = c.create_text(0, 0, text="📥", font=(FONT_DISPLAY, 24), fill=THEME["accent_glow"], anchor=tk.CENTER, tags="ov_tbl_fg")
+            self._items["empty_t"] = c.create_text(0, 0, text=tr("empty_title"), font=(FONT_DISPLAY, 11, "bold"), fill=THEME["text_primary"], anchor=tk.CENTER, tags="ov_tbl_fg")
+            self._items["empty_d"] = c.create_text(0, 0, text=tr("empty_desc"), font=(FONT_DISPLAY, 8), fill=THEME["text_tertiary"], anchor=tk.CENTER, tags="ov_tbl_fg")
         else:
             for rdata in snap["rows"]:
                 sel = rdata["selected"]
@@ -3687,19 +3721,19 @@ class _WindowResizeOverlay:
                     "data": rdata,
                     "last_name": rdata["name"],
                     "last_url": rdata["url"],
-                    "bg": c.create_rectangle(0, 0, 1, 1, fill=THEME["selected_fill"] if sel else "", outline=THEME["selected_border"] if sel else "", width=1 if sel else 0, state="normal" if sel else "hidden", tags="ov_fg"),
-                    "pip": c.create_rectangle(0, 0, 1, 1, fill=THEME["accent_glow"], outline="", state="normal" if sel else "hidden", tags="ov_fg"),
-                    "sep": c.create_line(0, 0, 1, 0, fill=THEME["border"], state="hidden" if sel else "normal", tags="ov_fg"),
-                    "icon": c.create_text(0, 0, text=rdata["icon"], font=(FONT_DISPLAY, 11), fill=THEME["accent_glow"], anchor=tk.W, tags="ov_fg"),
-                    "name": c.create_text(0, 0, text=rdata["name"], font=(FONT_DISPLAY, 9, "bold"), fill=THEME["text_primary"], anchor=tk.W, tags="ov_fg"),
-                    "size": c.create_text(0, 0, text=rdata["size"], font=("Consolas", 9), fill=THEME["text_secondary"], anchor=tk.E, tags="ov_fg"),
-                    "dot": c.create_text(0, 0, text="●", font=(FONT_DISPLAY, 7, "bold"), fill=st_c, anchor=tk.W, tags="ov_fg"),
-                    "status": c.create_text(0, 0, text=rdata["status"], font=(FONT_DISPLAY, 8, "bold"), fill=st_c, anchor=tk.W, tags="ov_fg"),
-                    "p_bg": c.create_rectangle(0, 0, 64, 7, fill=THEME["progress_bg"], outline=THEME["border"], width=1, tags="ov_fg"),
-                    "p_fill": c.create_rectangle(0, 0, 4, 5, fill=st_c, outline="", state="normal" if rdata["pct_f"] > 0 else "hidden", tags="ov_fg"),
-                    "p_txt": c.create_text(0, 0, text=rdata["pct_txt"], font=("Consolas", 8), fill=THEME["text_secondary"], anchor=tk.W, tags="ov_fg"),
-                    "speed": c.create_text(0, 0, text=rdata["speed"], font=("Consolas", 9), fill=THEME["text_secondary"], anchor=tk.E, tags="ov_fg"),
-                    "url": c.create_text(0, 0, text=rdata["url"], font=(FONT_DISPLAY, 8), fill=THEME["text_subtle"], anchor=tk.W, tags="ov_fg"),
+                    "bg": c.create_rectangle(0, 0, 1, 1, fill=THEME["selected_fill"] if sel else "", outline=THEME["selected_border"] if sel else "", width=1 if sel else 0, state="normal" if sel else "hidden", tags="ov_tbl_fg"),
+                    "pip": c.create_rectangle(0, 0, 1, 1, fill=THEME["accent_glow"], outline="", state="normal" if sel else "hidden", tags="ov_tbl_fg"),
+                    "sep": c.create_line(0, 0, 1, 0, fill=THEME["border"], state="hidden" if sel else "normal", tags="ov_tbl_fg"),
+                    "icon": c.create_text(0, 0, text=rdata["icon"], font=(FONT_DISPLAY, 11), fill=THEME["accent_glow"], anchor=tk.W, tags="ov_tbl_fg"),
+                    "name": c.create_text(0, 0, text=rdata["name"], font=(FONT_DISPLAY, 9, "bold"), fill=THEME["text_primary"], anchor=tk.W, tags="ov_tbl_fg"),
+                    "size": c.create_text(0, 0, text=rdata["size"], font=("Consolas", 9), fill=THEME["text_secondary"], anchor=tk.E, tags="ov_tbl_fg"),
+                    "dot": c.create_text(0, 0, text="●", font=(FONT_DISPLAY, 7, "bold"), fill=st_c, anchor=tk.W, tags="ov_tbl_fg"),
+                    "status": c.create_text(0, 0, text=rdata["status"], font=(FONT_DISPLAY, 8, "bold"), fill=st_c, anchor=tk.W, tags="ov_tbl_fg"),
+                    "p_bg": c.create_rectangle(0, 0, 64, 7, fill=THEME["progress_bg"], outline=THEME["border"], width=1, tags="ov_tbl_fg"),
+                    "p_fill": c.create_rectangle(0, 0, 4, 5, fill=st_c, outline="", state="normal" if rdata["pct_f"] > 0 else "hidden", tags="ov_tbl_fg"),
+                    "p_txt": c.create_text(0, 0, text=rdata["pct_txt"], font=("Consolas", 8), fill=THEME["text_secondary"], anchor=tk.W, tags="ov_tbl_fg"),
+                    "speed": c.create_text(0, 0, text=rdata["speed"], font=("Consolas", 9), fill=THEME["text_secondary"], anchor=tk.E, tags="ov_tbl_fg"),
+                    "url": c.create_text(0, 0, text=rdata["url"], font=(FONT_DISPLAY, 8), fill=THEME["text_subtle"], anchor=tk.W, tags="ov_tbl_fg"),
                 }
                 self._row_pool.append(rw)
 
@@ -3709,7 +3743,8 @@ class _WindowResizeOverlay:
         self._items["sb_r"] = c.create_text(0, 0, text=snap["status_right"], fill=THEME["accent_glow"], font=FONT_SMALL, anchor=tk.E, tags="ov_fg")
 
         c.tag_lower("ov_bg")
-        c.tag_raise("ov_mask", "ov_bg")
+        c.tag_raise("ov_tbl_fg", "ov_bg")
+        c.tag_raise("ov_mask", "ov_tbl_fg")
         c.tag_raise("ov_border", "ov_mask")
         c.tag_raise("ov_fg", "ov_border")
 
@@ -3744,6 +3779,7 @@ class _WindowResizeOverlay:
         self._last_dims = (win_w, win_h)
         self._ensure_backdrops(win_w, win_h)
         c = self.canvas
+        c.configure(width=win_w, height=win_h)
         snap = self._snap
         it = self._items
 
@@ -3932,13 +3968,14 @@ class _WindowResizeOverlay:
             c.coords(it[f"st_c{idx_m}_v"], cx_m, smid_y + 10)
             cx_m += col_w_m + col_gap
 
-        # Table interior + live column reflow
+        # Table interior + live column reflow (strictly clipped within [ix, vp_right])
         tpad = 10
         ix = rx + tpad
         iy = tc_y + tpad
         iw = max(40, rw - 2 * tpad)
         ih = max(40, (body_bot - tc_y) - 2 * tpad)
         vw = max(40, iw - snap["sb_col_w"])
+        vp_right = ix + vw
         hdr_h = 32
         vp_y = iy + hdr_h
         vp_h = max(20, ih - hdr_h)
@@ -3948,13 +3985,33 @@ class _WindowResizeOverlay:
         c.coords(it["tbl_hdr_line"], ix + 4, iy + hdr_h - 1, max(ix + 4, ix + iw - 4), iy + hdr_h - 1)
         col_x: dict[str, int] = {}
         cur_cx = ix
+        hdr_font = (FONT_DISPLAY, 8, "bold")
         for idx_c, k in enumerate(col_keys):
             cw_k = cols[k]
             col_x[k] = cur_cx
+            raw_title = snap["base_cols"][k].get("title", k.title()).upper()
             anchor = snap["base_cols"][k].get("anchor", tk.W)
-            tx = cur_cx + 14 if anchor == tk.W else (cur_cx + cw_k - 14 if anchor == tk.E else cur_cx + cw_k // 2)
-            c.coords(it["tbl_hdr_txts"][idx_c], tx, iy + hdr_h // 2)
-            show_d = (cur_cx - ix) + cw_k < iw
+            col_right = cur_cx + cw_k
+            vis_left = cur_cx + 10
+            vis_right = min(col_right, vp_right) - 6
+            avail_hdr = vis_right - vis_left
+            if cur_cx >= vp_right - 18 or avail_hdr < 18:
+                c.itemconfigure(it["tbl_hdr_txts"][idx_c], state="hidden")
+            else:
+                if anchor == tk.E and col_right <= vp_right:
+                    tx = col_right - 14
+                    use_anchor = tk.E
+                elif anchor == tk.CENTER and col_right <= vp_right:
+                    tx = cur_cx + cw_k // 2
+                    use_anchor = tk.CENTER
+                else:
+                    tx = cur_cx + 14
+                    use_anchor = tk.W
+                    avail_hdr = max(0, vis_right - tx)
+                disp_title = self._fit_text(raw_title, max(12, avail_hdr), hdr_font)
+                c.itemconfigure(it["tbl_hdr_txts"][idx_c], state="normal", text=disp_title, anchor=use_anchor)
+                c.coords(it["tbl_hdr_txts"][idx_c], tx, iy + hdr_h // 2)
+            show_d = (cur_cx + cw_k) < (vp_right - 2)
             c.itemconfigure(it["tbl_hdr_divs"][idx_c], state="normal" if show_d else "hidden")
             if show_d:
                 c.coords(it["tbl_hdr_divs"][idx_c], cur_cx + cw_k, iy + 6, cur_cx + cw_k, iy + hdr_h - 6)
@@ -3963,7 +4020,7 @@ class _WindowResizeOverlay:
         if snap["is_empty"]:
             ecx = ix + vw // 2
             ecy = vp_y + vp_h // 2
-            ecw = min(420, max(280, vw - 60))
+            ecw = min(420, max(180, vw - 24))
             ech = 176
             c.coords(it["empty_box"], ecx - ecw // 2, ecy - ech // 2, ecx + ecw // 2, ecy + ech // 2)
             c.coords(it["empty_ic"], ecx, ecy - 44)
@@ -3971,10 +4028,8 @@ class _WindowResizeOverlay:
             c.coords(it["empty_d"], ecx, ecy + 15)
         else:
             rh = snap["rh"]
-            avail_name_w = max(24, cols["name"] - 48)
-            url_lx = col_x["url"] + 14
-            avail_url_w = max(80, (ix + vw) - url_lx - 14)
             name_spec = (FONT_DISPLAY, 9, "bold")
+            status_spec = (FONT_DISPLAY, 8, "bold")
             url_spec = (FONT_DISPLAY, 8)
             for row_obj in self._row_pool:
                 rd = row_obj["data"]
@@ -3988,47 +4043,98 @@ class _WindowResizeOverlay:
                         for hk in ("bg", "pip", "sep", "icon", "name", "size", "dot", "status", "p_bg", "p_fill", "p_txt", "speed", "url"):
                             c.itemconfigure(row_obj[hk], state="hidden")
                     continue
-                if row_obj.get("last_vis") is not True:
-                    row_obj["last_vis"] = True
-                    c.itemconfigure(row_obj["bg"], state="normal" if sel else "hidden")
-                    c.itemconfigure(row_obj["pip"], state="normal" if sel else "hidden")
-                    c.itemconfigure(row_obj["sep"], state="hidden" if sel else "normal")
-                    for hk in ("icon", "name", "size", "dot", "status", "p_bg", "p_txt", "speed", "url"):
-                        c.itemconfigure(row_obj[hk], state="normal")
-                    if rd["pct_f"] > 0:
-                        c.itemconfigure(row_obj["p_fill"], state="normal")
+                row_obj["last_vis"] = True
+                c.itemconfigure(row_obj["bg"], state="normal" if sel else "hidden")
+                c.itemconfigure(row_obj["pip"], state="normal" if sel else "hidden")
+                c.itemconfigure(row_obj["sep"], state="hidden" if sel else "normal")
                 if sel:
-                    c.coords(row_obj["bg"], ix + 4, ry_top + 2, ix + vw - 4, ry_top + rh - 2)
+                    c.coords(row_obj["bg"], ix + 4, ry_top + 2, max(ix + 8, vp_right - 4), ry_top + rh - 2)
                     c.coords(row_obj["pip"], ix + 4, ry_top + 6, ix + 7, ry_top + rh - 6)
                 else:
-                    c.coords(row_obj["sep"], ix + 12, ry_top + rh - 1, max(ix + 12, ix + vw - 12), ry_top + rh - 1)
+                    c.coords(row_obj["sep"], ix + 12, ry_top + rh - 1, max(ix + 12, vp_right - 12), ry_top + rh - 1)
+
                 nx = col_x["name"] + 14
-                c.coords(row_obj["icon"], nx, mid_r)
-                c.coords(row_obj["name"], nx + 24, mid_r)
-                dn = self._fit_text(rd["name"], avail_name_w, name_spec)
-                if dn != row_obj["last_name"]:
-                    c.itemconfigure(row_obj["name"], text=dn)
-                    row_obj["last_name"] = dn
-                c.coords(row_obj["size"], col_x["size"] + cols["size"] - 14, mid_r)
+                avail_name_w = min(cols["name"] - 48, vp_right - (nx + 24) - 6)
+                if nx >= vp_right - 14:
+                    c.itemconfigure(row_obj["icon"], state="hidden")
+                    c.itemconfigure(row_obj["name"], state="hidden")
+                else:
+                    c.itemconfigure(row_obj["icon"], state="normal")
+                    c.coords(row_obj["icon"], nx, mid_r)
+                    if avail_name_w >= 14:
+                        c.itemconfigure(row_obj["name"], state="normal")
+                        c.coords(row_obj["name"], nx + 24, mid_r)
+                        dn = self._fit_text(rd["name"], avail_name_w, name_spec)
+                        if dn != row_obj["last_name"]:
+                            c.itemconfigure(row_obj["name"], text=dn)
+                            row_obj["last_name"] = dn
+                    else:
+                        c.itemconfigure(row_obj["name"], state="hidden")
+
+                size_rx = col_x["size"] + cols["size"] - 14
+                if col_x["size"] >= vp_right - 20 or size_rx > vp_right - 4:
+                    c.itemconfigure(row_obj["size"], state="hidden")
+                else:
+                    c.itemconfigure(row_obj["size"], state="normal")
+                    c.coords(row_obj["size"], size_rx, mid_r)
+
                 st_lx = col_x["status"] + 14
-                c.coords(row_obj["dot"], st_lx, mid_r)
-                c.coords(row_obj["status"], st_lx + 12, mid_r)
+                if st_lx >= vp_right - 10:
+                    c.itemconfigure(row_obj["dot"], state="hidden")
+                    c.itemconfigure(row_obj["status"], state="hidden")
+                else:
+                    c.itemconfigure(row_obj["dot"], state="normal")
+                    c.coords(row_obj["dot"], st_lx, mid_r)
+                    avail_st_w = min(col_x["status"] + cols["status"], vp_right) - (st_lx + 12) - 4
+                    if avail_st_w >= 16:
+                        ds = self._fit_text(rd["status"], avail_st_w, status_spec)
+                        c.itemconfigure(row_obj["status"], state="normal", text=ds)
+                        c.coords(row_obj["status"], st_lx + 12, mid_r)
+                    else:
+                        c.itemconfigure(row_obj["status"], state="hidden")
+
                 bx = col_x["progress"] + 14
                 by = mid_r - 3
-                c.coords(row_obj["p_bg"], bx, by, bx + 64, by + 7)
-                if rd["pct_f"] > 0:
-                    fw = max(1, min(64, int(64 * rd["pct_f"])))
-                    c.itemconfigure(row_obj["p_fill"], state="normal")
-                    c.coords(row_obj["p_fill"], bx, by, bx + fw, by + 7)
-                else:
+                avail_prog = vp_right - bx - 4
+                if avail_prog < 12:
+                    c.itemconfigure(row_obj["p_bg"], state="hidden")
                     c.itemconfigure(row_obj["p_fill"], state="hidden")
-                c.coords(row_obj["p_txt"], bx + 72, mid_r)
-                c.coords(row_obj["speed"], col_x["speed"] + cols["speed"] - 14, mid_r)
-                c.coords(row_obj["url"], url_lx, mid_r)
-                du = self._fit_text(rd["url"], avail_url_w, url_spec)
-                if du != row_obj["last_url"]:
-                    c.itemconfigure(row_obj["url"], text=du)
-                    row_obj["last_url"] = du
+                    c.itemconfigure(row_obj["p_txt"], state="hidden")
+                else:
+                    bar_w_vis = min(64, avail_prog)
+                    bar_r = bx + bar_w_vis
+                    c.itemconfigure(row_obj["p_bg"], state="normal")
+                    c.coords(row_obj["p_bg"], bx, by, bar_r, by + 7)
+                    if rd["pct_f"] > 0:
+                        fw = max(1, min(bar_w_vis, int(64 * rd["pct_f"])))
+                        c.itemconfigure(row_obj["p_fill"], state="normal")
+                        c.coords(row_obj["p_fill"], bx, by, min(bar_r, bx + fw), by + 7)
+                    else:
+                        c.itemconfigure(row_obj["p_fill"], state="hidden")
+                    if bx + 72 + 26 <= vp_right - 2:
+                        c.itemconfigure(row_obj["p_txt"], state="normal")
+                        c.coords(row_obj["p_txt"], bx + 72, mid_r)
+                    else:
+                        c.itemconfigure(row_obj["p_txt"], state="hidden")
+
+                spd_rx = col_x["speed"] + cols["speed"] - 14
+                if col_x["speed"] >= vp_right - 20 or spd_rx > vp_right - 4:
+                    c.itemconfigure(row_obj["speed"], state="hidden")
+                else:
+                    c.itemconfigure(row_obj["speed"], state="normal")
+                    c.coords(row_obj["speed"], spd_rx, mid_r)
+
+                url_lx = col_x["url"] + 14
+                avail_url_w = vp_right - url_lx - 14
+                if avail_url_w < 24:
+                    c.itemconfigure(row_obj["url"], state="hidden")
+                else:
+                    c.itemconfigure(row_obj["url"], state="normal")
+                    c.coords(row_obj["url"], url_lx, mid_r)
+                    du = self._fit_text(rd["url"], avail_url_w, url_spec)
+                    if du != row_obj["last_url"]:
+                        c.itemconfigure(row_obj["url"], text=du)
+                        row_obj["last_url"] = du
 
         # Statusbar
         sb_top = win_h - 29
@@ -4070,6 +4176,12 @@ class _WindowResizeOverlay:
                 self.canvas.delete("all")
             except Exception:
                 pass
+            if restore_ui:
+                try:
+                    app.root.update_idletasks()
+                    app._force_win32_repaint()
+                except Exception:
+                    pass
             self._items.clear()
             self._row_pool.clear()
             self._nav_pool.clear()
@@ -4079,6 +4191,8 @@ class _WindowResizeOverlay:
             self._fit_cache.clear()
             self._raw_measure.clear()
             self._last_dims = (0, 0)
+            if restore_ui:
+                app._force_win32_repaint()
 
 
 
@@ -4158,11 +4272,21 @@ class IDMGUIApp:
 
         self.root._window_resizing = False  # type: ignore[attr-defined]
         self._resize_settle_id: Optional[str] = None
+        self._resize_watchdog_id: Optional[str] = None
+        self._resize_poll_id: Optional[str] = None
         self._last_root_dims: Optional[tuple[int, int]] = None
         self._resize_overlay_armed: bool = False
+        self._in_native_sizemove: bool = False
+        self._native_exit_pending: bool = False
+        self._drag_had_lbutton: bool = False
+        self._last_configure_ts: float = 0.0
+        self._wndproc_hwnd: int = 0
+        self._orig_wndproc: Optional[int] = None
+        self._wndproc_cb: Any = None
         self.root.bind("<Configure>", self._on_root_configure, add="+")
         self.root.bind("<Unmap>", self._on_root_unmap, add="+")
         self.root.bind("<Map>", self._on_root_map, add="+")
+        self.root.bind("<Destroy>", self._on_root_destroy, add="+")
         self.root.after_idle(self._arm_resize_overlay)
 
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -6297,6 +6421,9 @@ class IDMGUIApp:
                         height=max(10, th - (tpad * 2)),
                     )
             self.root.update_idletasks()
+            if hasattr(self, "tree") and hasattr(self.tree, "viewport"):
+                self.tree._responsive_fit_columns()
+            self.root.update_idletasks()
         except Exception:
             pass
 
@@ -6472,6 +6599,210 @@ class IDMGUIApp:
                 pass
             self._resize_settle_id = None
 
+    def _cancel_resize_watchdog(self):
+        wid = getattr(self, "_resize_watchdog_id", None)
+        if wid is not None:
+            try:
+                self.root.after_cancel(wid)
+            except Exception:
+                pass
+            self._resize_watchdog_id = None
+
+    def _cancel_resize_poll(self):
+        pid_ev = getattr(self, "_resize_poll_id", None)
+        if pid_ev is not None:
+            try:
+                self.root.after_cancel(pid_ev)
+            except Exception:
+                pass
+            self._resize_poll_id = None
+
+    def _schedule_resize_exit_poll(self):
+        if getattr(self, "_resize_poll_id", None) is not None:
+            return
+        try:
+            self._resize_poll_id = self.root.after(4, self._poll_resize_exit)
+        except Exception:
+            self._resize_poll_id = None
+
+    def _poll_resize_exit(self):
+        self._resize_poll_id = None
+        try:
+            if not self.root.winfo_exists():
+                return
+        except Exception:
+            return
+        ov_res = getattr(self, "_resize_overlay", None)
+        active = bool(getattr(self.root, "_window_resizing", False) or (ov_res is not None and ov_res.active))
+        if not active:
+            self._native_exit_pending = False
+            return
+        if not self._in_native_sizemove and getattr(self, "_native_exit_pending", False):
+            self._native_exit_pending = False
+            self._on_native_exitsizemove()
+            return
+        if self._in_native_sizemove:
+            if self._is_lbutton_down():
+                self._drag_had_lbutton = True
+            self._schedule_resize_exit_poll()
+
+    def _schedule_resize_watchdog(self):
+        self._cancel_resize_watchdog()
+        try:
+            self._resize_watchdog_id = self.root.after(320, self._check_resize_watchdog)
+        except Exception:
+            self._resize_watchdog_id = None
+
+    def _is_lbutton_down(self) -> bool:
+        if sys.platform != "win32":
+            return False
+        try:
+            return bool(ctypes.windll.user32.GetAsyncKeyState(0x01) & 0x8000)
+        except Exception:
+            return False
+
+    def _check_resize_watchdog(self):
+        self._resize_watchdog_id = None
+        try:
+            if not self.root.winfo_exists():
+                return
+        except Exception:
+            return
+        ov_res = getattr(self, "_resize_overlay", None)
+        active = bool(getattr(self.root, "_window_resizing", False) or (ov_res is not None and ov_res.active))
+        if not active:
+            return
+
+        if not self._in_native_sizemove and getattr(self, "_native_exit_pending", False):
+            self._native_exit_pending = False
+            self._on_native_exitsizemove()
+            return
+
+        elapsed = time.monotonic() - float(getattr(self, "_last_configure_ts", 0.0) or 0.0)
+        if elapsed < 0.30:
+            rem_ms = max(25, int((0.32 - elapsed) * 1000) + 10)
+            try:
+                self._resize_watchdog_id = self.root.after(rem_ms, self._check_resize_watchdog)
+            except Exception:
+                pass
+            return
+
+        lbtn_down = self._is_lbutton_down()
+        if lbtn_down:
+            self._drag_had_lbutton = True
+            try:
+                self._resize_watchdog_id = self.root.after(150, self._check_resize_watchdog)
+            except Exception:
+                pass
+            return
+
+        if (not self._in_native_sizemove) or self._drag_had_lbutton:
+            self._in_native_sizemove = False
+            self._native_exit_pending = False
+            self._drag_had_lbutton = False
+            self._finish_window_resize(force_redraw=True)
+        else:
+            try:
+                self._resize_watchdog_id = self.root.after(150, self._check_resize_watchdog)
+            except Exception:
+                pass
+
+    def _force_win32_repaint(self):
+        if sys.platform != "win32" or _WIN_USER32 is None:
+            return
+        try:
+            rdw_flags = 0x0001 | 0x0004 | 0x0080 | 0x0100  # RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW
+            hwnd_f = getattr(self, "_wndproc_hwnd", 0)
+            if not hwnd_f:
+                f_str = self.root.wm_frame()
+                if f_str and f_str != "0x0":
+                    hwnd_f = int(f_str, 16)
+            if hwnd_f:
+                _WIN_USER32.RedrawWindow(hwnd_f, None, None, rdw_flags)
+            hwnd_c = self.root.winfo_id()
+            if hwnd_c:
+                _WIN_USER32.RedrawWindow(hwnd_c, None, None, rdw_flags)
+        except Exception:
+            pass
+
+    def _install_resize_wndproc_hook(self):
+        if sys.platform != "win32" or _WIN_USER32 is None or _WIN_EVENT_PROC is None or _WIN_KERNEL32 is None:
+            return
+        try:
+            if not self.root.winfo_exists():
+                return
+            f_str = self.root.wm_frame()
+            hwnd = int(f_str, 16) if (f_str and f_str != "0x0") else _WIN_USER32.GetParent(self.root.winfo_id())
+            if not hwnd or not _WIN_USER32.IsWindow(hwnd):
+                return
+            if self._wndproc_hwnd == hwnd and self._orig_wndproc:
+                return
+            self._uninstall_resize_wndproc_hook()
+
+            ev_start = 0x000A  # EVENT_SYSTEM_MOVESIZESTART (matches WM_ENTERSIZEMOVE)
+            ev_end = 0x000B    # EVENT_SYSTEM_MOVESIZEEND (matches WM_EXITSIZEMOVE)
+            app_ref = self
+
+            # Pure Python flag writes ONLY: never call Tk/Tcl APIs directly from a WinEvent callback
+            def _on_win_event(hook_handle, event_id, ev_hwnd, id_obj, id_child, ev_tid, ev_time):
+                if ev_hwnd != hwnd:
+                    return
+                if event_id == ev_start:
+                    app_ref._in_native_sizemove = True
+                    app_ref._native_exit_pending = False
+                    app_ref._last_configure_ts = time.monotonic()
+                elif event_id == ev_end:
+                    if app_ref._in_native_sizemove:
+                        app_ref._native_exit_pending = True
+                    app_ref._in_native_sizemove = False
+
+            cb = _WIN_EVENT_PROC(_on_win_event)
+            pid = _WIN_KERNEL32.GetCurrentProcessId()
+            tid = _WIN_KERNEL32.GetCurrentThreadId()
+            hook = _WIN_USER32.SetWinEventHook(ev_start, ev_end, None, cb, pid, tid, 0x0000)
+            if hook:
+                self._wndproc_cb = cb
+                self._orig_wndproc = hook
+                self._wndproc_hwnd = hwnd
+        except Exception:
+            pass
+
+    def _uninstall_resize_wndproc_hook(self):
+        if sys.platform != "win32" or _WIN_USER32 is None:
+            return
+        hook = getattr(self, "_orig_wndproc", None)
+        if hook:
+            try:
+                _WIN_USER32.UnhookWinEvent(hook)
+            except Exception:
+                pass
+        self._wndproc_hwnd = 0
+        self._orig_wndproc = None
+        self._wndproc_cb = None
+
+    def _on_native_exitsizemove(self):
+        if self._in_native_sizemove:
+            return
+        self._native_exit_pending = False
+        try:
+            if not self.root.winfo_exists():
+                return
+            rw = self.root.winfo_width()
+            rh = self.root.winfo_height()
+            if rw > 1 and rh > 1:
+                self._last_root_dims = (rw, rh)
+        except Exception:
+            pass
+        self._finish_window_resize(force_redraw=True)
+
+    def _on_root_destroy(self, event=None):
+        if event is not None and getattr(event, "widget", None) is not self.root:
+            return
+        self._cancel_resize_settle()
+        self._cancel_resize_watchdog()
+        self._cancel_resize_poll()
+        self._uninstall_resize_wndproc_hook()
+
     def _arm_resize_overlay(self, attempt: int = 0):
         try:
             if not self.root.winfo_exists():
@@ -6491,6 +6822,7 @@ class IDMGUIApp:
             h = self.root.winfo_height()
             if w > 1 and h > 1:
                 self._last_root_dims = (w, h)
+            self._install_resize_wndproc_hook()
         except Exception:
             pass
         self._resize_overlay_armed = True
@@ -6517,6 +6849,9 @@ class IDMGUIApp:
         if dims == self._last_root_dims:
             return
         self._last_root_dims = dims
+        self._last_configure_ts = time.monotonic()
+        if self._in_native_sizemove and self._is_lbutton_down():
+            self._drag_had_lbutton = True
 
         self.root._window_resizing = True  # type: ignore[attr-defined]
         if hasattr(self, "tree") and hasattr(self.tree, "set_resizing"):
@@ -6528,10 +6863,23 @@ class IDMGUIApp:
             except Exception:
                 pass
         self._cancel_resize_settle()
-        self._resize_settle_id = self.root.after(125, self._finish_window_resize)
+        if not self._in_native_sizemove and getattr(self, "_native_exit_pending", False):
+            self._native_exit_pending = False
+            try:
+                self._resize_settle_id = self.root.after(0, self._on_native_exitsizemove)
+            except Exception:
+                pass
+        elif not self._in_native_sizemove:
+            self._resize_settle_id = self.root.after(125, self._finish_window_resize)
+        else:
+            self._schedule_resize_exit_poll()
+        self._schedule_resize_watchdog()
 
     def _finish_window_resize(self, force_redraw: bool = True):
         self._cancel_resize_settle()
+        self._cancel_resize_watchdog()
+        self._cancel_resize_poll()
+        self._native_exit_pending = False
         viewable = False
         try:
             state = self.root.state()
@@ -6561,6 +6909,8 @@ class IDMGUIApp:
                 self._refresh_right_glass(force=False)
                 if hasattr(self, "stat_bar") and hasattr(self.stat_bar, "_redraw_fg"):
                     self.stat_bar._redraw_fg(force=False)
+                self.root.update_idletasks()
+                self._force_win32_repaint()
             except Exception:
                 pass
 
@@ -6572,7 +6922,12 @@ class IDMGUIApp:
         except Exception:
             state = "normal"
         if state in ("iconic", "withdrawn"):
+            self._in_native_sizemove = False
+            self._native_exit_pending = False
+            self._drag_had_lbutton = False
             self._cancel_resize_settle()
+            self._cancel_resize_watchdog()
+            self._cancel_resize_poll()
             ov_res = getattr(self, "_resize_overlay", None)
             if ov_res is not None and ov_res.active:
                 ov_res.finish(restore_ui=False, resume_shimmer=False)
@@ -6586,6 +6941,7 @@ class IDMGUIApp:
     def _on_root_map(self, event=None):
         if event is not None and getattr(event, "widget", None) is not self.root:
             return
+        self._install_resize_wndproc_hook()
         self._finish_window_resize(force_redraw=True)
         if hasattr(self, "tree") and hasattr(self.tree, "resume_shimmer"):
             self.tree.resume_shimmer()
