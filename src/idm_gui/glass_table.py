@@ -257,38 +257,45 @@ class GlassTableView(tk.Frame):
         self._redraw_header()
         self._render_viewport()
 
+    def compute_column_widths(self, vw: int) -> dict[str, int]:
+        """Pure responsive column width distribution shared by viewport and resize overlay."""
+        widths = {k: int(self._col_config[k]["width"]) for k in self.columns_keys}
+        if vw < 320:
+            return widths
+
+        fixed_cols = ["size", "status", "progress", "speed"]
+        fixed_total = sum(widths[k] for k in fixed_cols if k in widths)
+        remaining = max(0, vw - fixed_total - 16)
+
+        name_w = int(self._col_config["name"].get("base_width", widths.get("name", 220)))
+        url_w = int(self._col_config["url"].get("base_width", widths.get("url", 240)))
+
+        if remaining >= (name_w + url_w):
+            expand = remaining - (name_w + url_w)
+            widths["name"] = name_w + int(expand * 0.4)
+            widths["url"] = url_w + int(expand * 0.6)
+        else:
+            if remaining > 220:
+                widths["name"] = max(120, int(remaining * 0.45))
+                widths["url"] = max(100, remaining - widths["name"])
+            else:
+                widths["name"] = max(110, int(remaining * 0.6))
+                widths["url"] = max(80, remaining - widths["name"])
+        return widths
+
     def _responsive_fit_columns(self):
         """Dynamically fit all 6 columns to the available viewport width so Speed & URL
         are always visible (or gracefully narrow) without clipping."""
         try:
             vw = self.viewport.winfo_width()
-            vh = self.viewport.winfo_height()
         except Exception:
             return
         if vw < 320:
             return
-
-        fixed_cols = ["size", "status", "progress", "speed"]
-        fixed_total = sum(self._col_config[k]["width"] for k in fixed_cols)
-        remaining = max(0, vw - fixed_total - 16)
-
-        name_w = self._col_config["name"].get("base_width", self._col_config["name"]["width"])
-        url_w = self._col_config["url"].get("base_width", self._col_config["url"]["width"])
-
-        if remaining >= (name_w + url_w):
-            # Room to expand: distribute proportionally between name and url
-            expand = remaining - (name_w + url_w)
-            self._col_config["name"]["width"] = name_w + int(expand * 0.4)
-            self._col_config["url"]["width"] = url_w + int(expand * 0.6)
-        else:
-            # Tight space: shrink name and url to fit
-            if remaining > 220:
-                self._col_config["name"]["width"] = max(120, int(remaining * 0.45))
-                self._col_config["url"]["width"] = max(100, remaining - self._col_config["name"]["width"])
-            else:
-                # Very compact: hide URL by minimising it, shrink name
-                self._col_config["name"]["width"] = max(110, int(remaining * 0.6))
-                self._col_config["url"]["width"] = max(80, remaining - self._col_config["name"]["width"])
+        widths = self.compute_column_widths(vw)
+        for k, w in widths.items():
+            if k in self._col_config:
+                self._col_config[k]["width"] = w
 
     def _on_mouse_wheel(self, event):
         delta = -1 if event.delta > 0 else 1
@@ -708,53 +715,98 @@ class GlassTableView(tk.Frame):
                 self.header_canvas.coords(fb_id, 0, 0, hw, hh)
                 self.header_canvas.itemconfigure(fb_id, fill=THEME["tree_bg"])
 
-        bot_id = self._header_items.get("bot")
+        col_widths = {k: int(self._col_config[k]["width"]) for k in self.columns_keys}
+        self._paint_header_items(
+            self.header_canvas,
+            self._header_items,
+            ox=0,
+            oy=0,
+            hw=hw,
+            col_widths=col_widths,
+            tags="hdr_fg",
+            clip_right=None,
+        )
+        self.header_canvas.tag_lower("hdr_bg")
+
+    def _paint_header_items(
+        self,
+        canvas: tk.Canvas,
+        item_map: dict[str, Any],
+        *,
+        ox: int,
+        oy: int,
+        hw: int,
+        col_widths: dict[str, int],
+        tags: Any,
+        clip_right: Optional[int] = None,
+    ):
+        """Single source of truth for table header line, titles, and column dividers."""
+        hh = 32
+        bot_id = item_map.get("bot")
         if bot_id is None:
-            self._header_items["bot"] = self.header_canvas.create_line(
-                4, hh - 1, max(4, hw - 4), hh - 1, fill=THEME["glass_border"], width=1, tags="hdr_fg"
+            item_map["bot"] = canvas.create_line(
+                ox + 4, oy + hh - 1, max(ox + 4, ox + hw - 4), oy + hh - 1,
+                fill=THEME["glass_border"], width=1, tags=tags,
             )
         else:
-            self.header_canvas.coords(bot_id, 4, hh - 1, max(4, hw - 4), hh - 1)
-            self.header_canvas.itemconfigure(bot_id, fill=THEME["glass_border"])
+            canvas.coords(bot_id, ox + 4, oy + hh - 1, max(ox + 4, ox + hw - 4), oy + hh - 1)
+            canvas.itemconfigure(bot_id, fill=THEME["glass_border"], state="normal")
 
-        cur_x = 0
+        cur_x = ox
+        limit_r = clip_right if clip_right is not None else (ox + hw)
         for k in self.columns_keys:
             conf = self._col_config[k]
-            cw = conf["width"]
-            title = conf.get("title", k.title())
+            cw = int(col_widths[k])
+            title = conf.get("title", k.title()).upper()
             anchor = conf.get("anchor", tk.W)
-            tx = cur_x + 14 if anchor == tk.W else (cur_x + cw - 14 if anchor == tk.E else cur_x + (cw // 2))
 
             txt_key = f"txt_{k}"
-            txt_id = self._header_items.get(txt_key)
+            txt_id = item_map.get(txt_key)
             if txt_id is None:
-                self._header_items[txt_key] = self.header_canvas.create_text(
-                    tx,
-                    hh // 2,
-                    text=title.upper(),
-                    fill=THEME["text_tertiary"],
-                    font=(FONT_DISPLAY, 8, "bold"),
-                    anchor=anchor,
-                    tags="hdr_fg",
+                txt_id = canvas.create_text(
+                    cur_x + 14, oy + (hh // 2), text=title, fill=THEME["text_tertiary"],
+                    font=(FONT_DISPLAY, 8, "bold"), anchor=anchor, tags=tags,
                 )
+                item_map[txt_key] = txt_id
+
+            if clip_right is not None:
+                col_r = cur_x + cw
+                vis_r = min(col_r, limit_r) - 6
+                if cur_x >= limit_r - 18 or (vis_r - (cur_x + 10)) < 16:
+                    canvas.itemconfigure(txt_id, state="hidden")
+                else:
+                    if anchor == tk.E and col_r <= limit_r:
+                        tx, u_anchor = col_r - 14, tk.E
+                        disp = self._fit_text_with_ellipsis(title, max(16, cw - 20), (FONT_DISPLAY, 8, "bold")) if cw < 40 else title
+                    elif anchor == tk.CENTER and col_r <= limit_r:
+                        tx, u_anchor = cur_x + (cw // 2), tk.CENTER
+                        disp = title
+                    else:
+                        tx, u_anchor = cur_x + 14, tk.W
+                        avail = max(12, vis_r - tx)
+                        disp = title if self._measure_text_raw(title, (FONT_DISPLAY, 8, "bold")) <= avail else ""
+                    if disp:
+                        canvas.coords(txt_id, tx, oy + (hh // 2))
+                        canvas.itemconfigure(txt_id, state="normal", text=disp, anchor=u_anchor, fill=THEME["text_tertiary"])
+                    else:
+                        canvas.itemconfigure(txt_id, state="hidden")
             else:
-                self.header_canvas.coords(txt_id, tx, hh // 2)
-                self.header_canvas.itemconfigure(txt_id, text=title.upper(), anchor=anchor, fill=THEME["text_tertiary"])
+                tx = cur_x + 14 if anchor == tk.W else (cur_x + cw - 14 if anchor == tk.E else cur_x + (cw // 2))
+                canvas.coords(txt_id, tx, oy + (hh // 2))
+                canvas.itemconfigure(txt_id, state="normal", text=title, anchor=anchor, fill=THEME["text_tertiary"])
 
             div_key = f"div_{k}"
-            div_id = self._header_items.get(div_key)
-            show_div = (cur_x + cw) < hw
+            div_id = item_map.get(div_key)
+            show_div = (cur_x + cw) < (limit_r - 1 if clip_right is not None else ox + hw)
             if div_id is None:
-                div_id = self.header_canvas.create_line(
-                    cur_x + cw, 6, cur_x + cw, hh - 6, fill=THEME["border"], width=1, tags="hdr_fg"
+                div_id = canvas.create_line(
+                    cur_x + cw, oy + 6, cur_x + cw, oy + hh - 6, fill=THEME["border"], width=1, tags=tags,
                 )
-                self._header_items[div_key] = div_id
+                item_map[div_key] = div_id
             else:
-                self.header_canvas.coords(div_id, cur_x + cw, 6, cur_x + cw, hh - 6)
-            self.header_canvas.itemconfigure(div_id, state="normal" if show_div else "hidden", fill=THEME["border"])
+                canvas.coords(div_id, cur_x + cw, oy + 6, cur_x + cw, oy + hh - 6)
+            canvas.itemconfigure(div_id, state="normal" if show_div else "hidden", fill=THEME["border"])
             cur_x += cw
-
-        self.header_canvas.tag_lower("hdr_bg")
 
     def _schedule_coalesced_render(self):
         """Coalesce bursts of insert()/item() calls into a single viewport render.
@@ -887,17 +939,75 @@ class GlassTableView(tk.Frame):
         col_x: Optional[dict[str, int]] = None,
         resizing: Optional[bool] = None,
     ):
+        if col_x is None:
+            col_x = {}
+            cur_x = 0
+            for k in self.columns_keys:
+                col_x[k] = cur_x
+                cur_x += self._col_config[k]["width"]
+        col_widths = {k: int(self._col_config[k]["width"]) for k in self.columns_keys}
+        if resizing is None:
+            resizing = getattr(self, "_resizing", False)
+        rw = self._row_widgets.get(item_id)
+        rsig = self._row_sigs.setdefault(item_id, {}) if rw is not None else {}
+        rw, rsig = self._paint_row_items(
+            self.viewport,
+            rw,
+            rsig,
+            item_id=item_id,
+            ox=0,
+            y=y,
+            vw=vw,
+            col_widths=col_widths,
+            col_x=col_x,
+            resizing=bool(resizing),
+            tags=("row_item", f"row_{item_id}"),
+            clip_right=None,
+        )
+        self._row_widgets[item_id] = rw
+        self._row_sigs[item_id] = rsig
+
+    def _measure_text_raw(self, text: str, font_spec: tuple[Any, ...]) -> int:
+        wkey = (text, font_spec)
+        w = self._full_text_widths.get(wkey)
+        if w is None:
+            try:
+                w = int(self._get_cached_font(font_spec).measure(text))
+            except Exception:
+                w = len(text) * 7
+            self._full_text_widths[wkey] = w
+        return w
+
+    def _paint_row_items(
+        self,
+        canvas: tk.Canvas,
+        rw: Optional[dict[str, Any]],
+        rsig: dict[str, Any],
+        *,
+        item_id: str,
+        ox: int,
+        y: int,
+        vw: int,
+        col_widths: dict[str, int],
+        col_x: dict[str, int],
+        resizing: bool,
+        tags: Any,
+        clip_right: Optional[int] = None,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Single source of truth for table row/cell creation, layout, and updates.
+
+        Both GlassTableView.viewport (ox=0, clip_right=None) and _WindowResizeOverlay
+        (ox=ix, clip_right=ix+vw) invoke this method directly so Stage C row changes
+        propagate automatically to the resize overlay.
+        """
         data = self._data.get(item_id, {})
         values = data.get("values", [])
-        tags = data.get("tags", ())
+        row_data_tags = data.get("tags", ())
         is_selected = item_id in self._selected_ids
         is_hovered = item_id == self._hover_id
         rh = self.row_height
         mid_y = y + (rh // 2)
-        if resizing is None:
-            resizing = getattr(self, "_resizing", False)
 
-        # Extract values once cleanly
         fn = str(values[0]) if len(values) > 0 else ""
         size_str = str(values[1]) if len(values) > 1 else ""
         status_str = str(values[2]) if len(values) > 2 else ""
@@ -905,66 +1015,57 @@ class GlassTableView(tk.Frame):
         speed_str = str(values[4]) if len(values) > 4 else ""
         url_str = str(values[5]) if len(values) > 5 else ""
 
-        if col_x is None:
-            col_x = {}
-            cur_x = 0
-            for k in self.columns_keys:
-                col_x[k] = cur_x
-                cur_x += self._col_config[k]["width"]
-
-        rw = self._row_widgets.get(item_id)
         if rw is None:
-            row_tags = ("row_item", f"row_{item_id}")
-            bg_rect = self.viewport.create_rectangle(4, y + 2, max(8, vw - 4), y + rh - 2, fill="", outline="", tags=row_tags)
-            sel_pip = self.viewport.create_rectangle(4, y + 6, 7, y + rh - 6, fill=THEME["accent_glow"], outline="", tags=row_tags)
-            sep_line = self.viewport.create_line(12, y + rh - 1, max(12, vw - 12), y + rh - 1, fill=THEME["border"], tags=row_tags)
+            bg_rect = canvas.create_rectangle(ox + 4, y + 2, max(ox + 8, ox + vw - 4), y + rh - 2, fill="", outline="", tags=tags)
+            sel_pip = canvas.create_rectangle(ox + 4, y + 6, ox + 7, y + rh - 6, fill=THEME["accent_glow"], outline="", tags=tags)
+            sep_line = canvas.create_line(ox + 12, y + rh - 1, max(ox + 12, ox + vw - 12), y + rh - 1, fill=THEME["border"], tags=tags)
 
-            name_x = col_x["name"] + 14
-            icon_txt = self.viewport.create_text(
-                name_x, mid_y, text="", font=(FONT_DISPLAY, 11), fill=THEME["accent_glow"], anchor=tk.W, tags=row_tags
+            name_x = ox + col_x["name"] + 14
+            icon_txt = canvas.create_text(
+                name_x, mid_y, text="", font=(FONT_DISPLAY, 11), fill=THEME["accent_glow"], anchor=tk.W, tags=tags
             )
-            name_txt = self.viewport.create_text(
-                name_x + 24, mid_y, text="", font=(FONT_DISPLAY, 9, "bold"), fill=THEME["text_primary"], anchor=tk.W, tags=row_tags
+            name_txt = canvas.create_text(
+                name_x + 24, mid_y, text="", font=(FONT_DISPLAY, 9, "bold"), fill=THEME["text_primary"], anchor=tk.W, tags=tags
             )
-            size_right_x = col_x["size"] + self._col_config["size"]["width"] - 14
-            size_txt = self.viewport.create_text(
-                size_right_x, mid_y, text="", font=("Consolas", 9), fill=THEME["text_secondary"], anchor=tk.E, tags=row_tags
+            size_right_x = ox + col_x["size"] + col_widths["size"] - 14
+            size_txt = canvas.create_text(
+                size_right_x, mid_y, text="", font=("Consolas", 9), fill=THEME["text_secondary"], anchor=tk.E, tags=tags
             )
-            status_left_x = col_x["status"] + 14
-            status_dot = self.viewport.create_text(
-                status_left_x, mid_y, text="●", font=(FONT_DISPLAY, 7, "bold"), fill=THEME["text_secondary"], anchor=tk.W, tags=row_tags
+            status_left_x = ox + col_x["status"] + 14
+            status_dot = canvas.create_text(
+                status_left_x, mid_y, text="●", font=(FONT_DISPLAY, 7, "bold"), fill=THEME["text_secondary"], anchor=tk.W, tags=tags
             )
-            status_txt = self.viewport.create_text(
-                status_left_x + 12, mid_y, text="", font=(FONT_DISPLAY, 8, "bold"), fill=THEME["text_secondary"], anchor=tk.W, tags=row_tags
+            status_txt = canvas.create_text(
+                status_left_x + 12, mid_y, text="", font=(FONT_DISPLAY, 8, "bold"), fill=THEME["text_secondary"], anchor=tk.W, tags=tags
             )
 
-            prog_left_x = col_x["progress"] + 14
+            prog_left_x = ox + col_x["progress"] + 14
             bar_w = 64
             bar_h = 7
             bx = prog_left_x
             by = mid_y - (bar_h // 2)
             prog_trough = draw_round_rectangle(
-                self.viewport, bx, by, bx + bar_w, by + bar_h, r=3,
-                fill=THEME["progress_bg"], outline=THEME["border"], width=1, tags=row_tags
+                canvas, bx, by, bx + bar_w, by + bar_h, r=3,
+                fill=THEME["progress_bg"], outline=THEME["border"], width=1, tags=tags
             )
             prog_fill = draw_round_rectangle(
-                self.viewport, bx, by, bx + 4, by + bar_h, r=2,
-                fill=THEME["accent_glow"], outline="", tags=row_tags
+                canvas, bx, by, bx + 4, by + bar_h, r=2,
+                fill=THEME["accent_glow"], outline="", tags=tags
             )
-            prog_shim = self.viewport.create_rectangle(
-                bx, by + 1, bx + 4, by + bar_h - 1, fill="#ffffff", outline="", state="hidden", tags=row_tags
+            prog_shim = canvas.create_rectangle(
+                bx, by + 1, bx + 4, by + bar_h - 1, fill="#ffffff", outline="", state="hidden", tags=tags
             )
-            prog_pct = self.viewport.create_text(
-                bx + bar_w + 8, mid_y, text="0.0%", font=("Consolas", 8), fill=THEME["text_secondary"], anchor=tk.W, tags=row_tags
+            prog_pct = canvas.create_text(
+                bx + bar_w + 8, mid_y, text="0.0%", font=("Consolas", 8), fill=THEME["text_secondary"], anchor=tk.W, tags=tags
             )
 
-            speed_right_x = col_x["speed"] + self._col_config["speed"]["width"] - 14
-            speed_txt = self.viewport.create_text(
-                speed_right_x, mid_y, text="", font=("Consolas", 9), fill=THEME["text_secondary"], anchor=tk.E, tags=row_tags
+            speed_right_x = ox + col_x["speed"] + col_widths["speed"] - 14
+            speed_txt = canvas.create_text(
+                speed_right_x, mid_y, text="", font=("Consolas", 9), fill=THEME["text_secondary"], anchor=tk.E, tags=tags
             )
-            url_left_x = col_x["url"] + 14
-            url_txt = self.viewport.create_text(
-                url_left_x, mid_y, text="", font=(FONT_DISPLAY, 8), fill=THEME["text_subtle"], anchor=tk.W, tags=row_tags
+            url_left_x = ox + col_x["url"] + 14
+            url_txt = canvas.create_text(
+                url_left_x, mid_y, text="", font=(FONT_DISPLAY, 8), fill=THEME["text_subtle"], anchor=tk.W, tags=tags
             )
             rw = {
                 "bg_rect": bg_rect,
@@ -988,99 +1089,128 @@ class GlassTableView(tk.Frame):
                 ],
             }
             rsig = {}
-            self._row_widgets[item_id] = rw
-            self._row_sigs[item_id] = rsig
-        else:
-            rsig = self._row_sigs.setdefault(item_id, {})
 
         # 1. Row Background: Selected Cyan Tint / Subtle Hover / Clean Hairline
-        bg_key = (is_selected, is_hovered, y, vw, rh)
+        bg_key = (is_selected, is_hovered, ox, y, vw, rh)
         if rsig.get("bg") != bg_key:
             rsig["bg"] = bg_key
             if is_selected:
-                self.viewport.coords(rw["bg_rect"], 4, y + 2, max(8, vw - 4), y + rh - 2)
-                self.viewport.itemconfigure(
+                canvas.coords(rw["bg_rect"], ox + 4, y + 2, max(ox + 8, ox + vw - 4), y + rh - 2)
+                canvas.itemconfigure(
                     rw["bg_rect"], state="normal", fill=THEME["selected_fill"], outline=THEME["selected_border"], width=1, stipple=""
                 )
-                self.viewport.coords(rw["sel_pip"], 4, y + 6, 7, y + rh - 6)
-                self.viewport.itemconfigure(rw["sel_pip"], state="normal", fill=THEME["accent_glow"])
-                self.viewport.itemconfigure(rw["sep_line"], state="hidden")
+                canvas.coords(rw["sel_pip"], ox + 4, y + 6, ox + 7, y + rh - 6)
+                canvas.itemconfigure(rw["sel_pip"], state="normal", fill=THEME["accent_glow"])
+                canvas.itemconfigure(rw["sep_line"], state="hidden")
             elif is_hovered:
-                self.viewport.coords(rw["bg_rect"], 4, y + 2, max(8, vw - 4), y + rh - 2)
-                self.viewport.itemconfigure(
+                canvas.coords(rw["bg_rect"], ox + 4, y + 2, max(ox + 8, ox + vw - 4), y + rh - 2)
+                canvas.itemconfigure(
                     rw["bg_rect"], state="normal", fill="#171e2b", outline=THEME["border"], width=1, stipple="gray50"
                 )
-                self.viewport.itemconfigure(rw["sel_pip"], state="hidden")
-                self.viewport.itemconfigure(rw["sep_line"], state="hidden")
+                canvas.itemconfigure(rw["sel_pip"], state="hidden")
+                canvas.itemconfigure(rw["sep_line"], state="hidden")
             else:
-                self.viewport.itemconfigure(rw["bg_rect"], state="hidden")
-                self.viewport.itemconfigure(rw["sel_pip"], state="hidden")
-                self.viewport.coords(rw["sep_line"], 12, y + rh - 1, max(12, vw - 12), y + rh - 1)
-                self.viewport.itemconfigure(rw["sep_line"], state="normal", fill=THEME["border"])
+                canvas.itemconfigure(rw["bg_rect"], state="hidden")
+                canvas.itemconfigure(rw["sel_pip"], state="hidden")
+                canvas.coords(rw["sep_line"], ox + 12, y + rh - 1, max(ox + 12, ox + vw - 12), y + rh - 1)
+                canvas.itemconfigure(rw["sep_line"], state="normal", fill=THEME["border"])
 
-        # 2. Col 0: File Name (Consistent Category Emoji Icon + Pure White Bold Text)
-        name_x = col_x["name"] + 14
-        avail_name_w = self._col_config["name"]["width"] - 48
+        limit_r = clip_right if clip_right is not None else (ox + vw)
+
+        # 2. Col 0: File Name (Consistent Category Icon + Pure White Bold Text)
+        name_x = ox + col_x["name"] + 14
+        avail_name_w = int(col_widths["name"]) - 48
+        if clip_right is not None:
+            avail_name_w = min(avail_name_w, limit_r - (name_x + 24) - 6)
         eff_name_w = (avail_name_w // 16) * 16 if (resizing and avail_name_w > 32) else avail_name_w
-        if rsig.get("name_xy") != (name_x, mid_y):
-            rsig["name_xy"] = (name_x, mid_y)
-            self.viewport.coords(rw["icon_txt"], name_x, mid_y)
-            self.viewport.coords(rw["name_txt"], name_x + 24, mid_y)
-        if rsig.get("name_val") != (eff_name_w, fn):
-            rsig["name_val"] = (eff_name_w, fn)
-            fn_clean = _ICON_PREFIX_RE.sub("", fn).strip()
-            icon = self._get_file_icon(fn_clean)
-            disp_name = self._fit_text_with_ellipsis(fn_clean, eff_name_w, (FONT_DISPLAY, 9, "bold"))
-            self.viewport.itemconfigure(rw["icon_txt"], text=icon, fill=THEME["accent_glow"])
-            self.viewport.itemconfigure(rw["name_txt"], text=disp_name, fill=THEME["text_primary"])
+        if rsig.get("name_xy") != (name_x, mid_y, clip_right is not None and name_x >= limit_r - 14):
+            rsig["name_xy"] = (name_x, mid_y, clip_right is not None and name_x >= limit_r - 14)
+            canvas.coords(rw["icon_txt"], name_x, mid_y)
+            canvas.coords(rw["name_txt"], name_x + 24, mid_y)
+        if rsig.get("name_val") != (eff_name_w, fn, clip_right is not None):
+            rsig["name_val"] = (eff_name_w, fn, clip_right is not None)
+            if clip_right is not None and name_x >= limit_r - 14:
+                canvas.itemconfigure(rw["icon_txt"], state="hidden")
+                canvas.itemconfigure(rw["name_txt"], state="hidden")
+            else:
+                fn_clean = _ICON_PREFIX_RE.sub("", fn).strip()
+                icon = self._get_file_icon(fn_clean)
+                canvas.itemconfigure(rw["icon_txt"], state="normal", text=icon, fill=THEME["accent_glow"])
+                if clip_right is not None and eff_name_w < 14:
+                    canvas.itemconfigure(rw["name_txt"], state="hidden")
+                else:
+                    disp_name = self._fit_text_with_ellipsis(fn_clean, max(21, eff_name_w), (FONT_DISPLAY, 9, "bold")) if (clip_right is None or eff_name_w >= 21) else ""
+                    canvas.itemconfigure(rw["name_txt"], state="normal" if disp_name else "hidden", text=disp_name, fill=THEME["text_primary"])
 
         # 3. Col 1: Size (Right-aligned cool slate under SIZE header)
-        size_right_x = col_x["size"] + self._col_config["size"]["width"] - 14
-        if rsig.get("size_xy") != (size_right_x, mid_y):
-            rsig["size_xy"] = (size_right_x, mid_y)
-            self.viewport.coords(rw["size_txt"], size_right_x, mid_y)
+        size_right_x = ox + col_x["size"] + int(col_widths["size"]) - 14
+        size_hide = clip_right is not None and (size_right_x > limit_r - 4 or ox + col_x["size"] >= limit_r - 20)
+        if rsig.get("size_xy") != (size_right_x, mid_y, size_hide):
+            rsig["size_xy"] = (size_right_x, mid_y, size_hide)
+            canvas.coords(rw["size_txt"], size_right_x, mid_y)
+            canvas.itemconfigure(rw["size_txt"], state="hidden" if size_hide else "normal")
         if rsig.get("size_val") != size_str:
             rsig["size_val"] = size_str
-            self.viewport.itemconfigure(rw["size_txt"], text=size_str, fill=THEME["text_secondary"])
+            canvas.itemconfigure(rw["size_txt"], text=size_str, fill=THEME["text_secondary"])
 
         # 4. Col 2: Status (Dot + Semantic Colored Text under STATUS header)
-        status_left_x = col_x["status"] + 14
-        _, st_color = self._get_status_style(status_str, tags)
-        if rsig.get("status_xy") != (status_left_x, mid_y):
-            rsig["status_xy"] = (status_left_x, mid_y)
-            self.viewport.coords(rw["status_dot"], status_left_x, mid_y)
-            self.viewport.coords(rw["status_txt"], status_left_x + 12, mid_y)
-        if rsig.get("status_val") != (status_str, st_color):
-            rsig["status_val"] = (status_str, st_color)
+        status_left_x = ox + col_x["status"] + 14
+        _, st_color = self._get_status_style(status_str, row_data_tags)
+        avail_st_w = (min(ox + col_x["status"] + int(col_widths["status"]), limit_r) - (status_left_x + 12) - 4) if clip_right is not None else 999
+        st_dot_hide = clip_right is not None and status_left_x >= limit_r - 10
+        if rsig.get("status_xy") != (status_left_x, mid_y, st_dot_hide, avail_st_w):
+            rsig["status_xy"] = (status_left_x, mid_y, st_dot_hide, avail_st_w)
+            canvas.coords(rw["status_dot"], status_left_x, mid_y)
+            canvas.coords(rw["status_txt"], status_left_x + 12, mid_y)
+            canvas.itemconfigure(rw["status_dot"], state="hidden" if st_dot_hide else "normal")
+        if rsig.get("status_val") != (status_str, st_color, avail_st_w):
+            rsig["status_val"] = (status_str, st_color, avail_st_w)
             clean_status = status_str.replace("⚡ ", "").replace("✓ ", "").replace("⏸ ", "").replace("❌ ", "").strip()
-            self.viewport.itemconfigure(rw["status_dot"], fill=st_color)
-            self.viewport.itemconfigure(rw["status_txt"], text=clean_status, fill=st_color)
+            canvas.itemconfigure(rw["status_dot"], fill=st_color)
+            if clip_right is not None:
+                if st_dot_hide or avail_st_w < 16:
+                    canvas.itemconfigure(rw["status_txt"], state="hidden")
+                else:
+                    disp_st = self._fit_text_with_ellipsis(clean_status, avail_st_w, (FONT_DISPLAY, 8, "bold")) if self._measure_text_raw(clean_status, (FONT_DISPLAY, 8, "bold")) > avail_st_w else clean_status
+                    canvas.itemconfigure(rw["status_txt"], state="normal", text=disp_st, fill=st_color)
+            else:
+                canvas.itemconfigure(rw["status_txt"], state="normal", text=clean_status, fill=st_color)
 
         # 5. Col 3: Progress Bar Pill + Shimmer Wave + Percent
-        prog_left_x = col_x["progress"] + 14
+        prog_left_x = ox + col_x["progress"] + 14
         pct_float, pct_text = self._parse_progress(prog_val)
         bar_w = 64
         bar_h = 7
         bx = prog_left_x
         by = mid_y - (bar_h // 2)
-        if rsig.get("trough_xy") != (bx, by):
-            rsig["trough_xy"] = (bx, by)
-            self.viewport.coords(rw["prog_trough"], *round_rectangle_points(bx, by, bx + bar_w, by + bar_h, 3))
-            self.viewport.coords(rw["prog_pct"], bx + bar_w + 8, mid_y)
+        avail_prog = (limit_r - bx - 4) if clip_right is not None else (bar_w + 48)
+        bar_vis_w = min(bar_w, avail_prog) if clip_right is not None else bar_w
+        hide_bar = clip_right is not None and avail_prog < 12
+        hide_pct = clip_right is not None and (bx + bar_w + 8 + 28 > limit_r - 2)
 
-        fill_w = max(0, min(bar_w, int(bar_w * pct_float)))
-        if rsig.get("fill_key") != (bx, by, fill_w, st_color):
-            rsig["fill_key"] = (bx, by, fill_w, st_color)
-            if fill_w > 0:
-                pts = round_rectangle_points(bx, by, bx + fill_w, by + bar_h, min(3, max(0, fill_w // 2)))
-                self.viewport.coords(rw["prog_fill"], *pts)
-                self.viewport.itemconfigure(rw["prog_fill"], state="normal", fill=st_color)
+        if rsig.get("trough_xy") != (bx, by, bar_vis_w, hide_bar, hide_pct):
+            rsig["trough_xy"] = (bx, by, bar_vis_w, hide_bar, hide_pct)
+            if hide_bar:
+                canvas.itemconfigure(rw["prog_trough"], state="hidden")
             else:
-                self.viewport.itemconfigure(rw["prog_fill"], state="hidden")
+                canvas.coords(rw["prog_trough"], *round_rectangle_points(bx, by, bx + bar_vis_w, by + bar_h, min(3, max(1, bar_vis_w // 2))))
+                canvas.itemconfigure(rw["prog_trough"], state="normal")
+            canvas.coords(rw["prog_pct"], bx + bar_w + 8, mid_y)
+            canvas.itemconfigure(rw["prog_pct"], state="hidden" if (hide_bar or hide_pct) else "normal")
+
+        fill_w = max(0, min(bar_vis_w, int(bar_w * pct_float)))
+        if rsig.get("fill_key") != (bx, by, fill_w, st_color, hide_bar):
+            rsig["fill_key"] = (bx, by, fill_w, st_color, hide_bar)
+            if (not hide_bar) and fill_w > 0:
+                pts = round_rectangle_points(bx, by, bx + fill_w, by + bar_h, min(3, max(0, fill_w // 2)))
+                canvas.coords(rw["prog_fill"], *pts)
+                canvas.itemconfigure(rw["prog_fill"], state="normal", fill=st_color)
+            else:
+                canvas.itemconfigure(rw["prog_fill"], state="hidden")
 
         # Active shimmer wave sweep (paused cleanly during window resize)
         shim_coords: Optional[tuple[int, int, int, int]] = None
-        if fill_w > 8 and "downloading" in tags and not is_reduced_motion() and not resizing:
+        if (not hide_bar) and fill_w > 8 and "downloading" in row_data_tags and not is_reduced_motion() and not resizing:
             shim_w = 16
             shim_x = bx + int((self._shimmer_phase * (fill_w + shim_w))) - shim_w
             cx1 = max(bx, shim_x)
@@ -1090,62 +1220,214 @@ class GlassTableView(tk.Frame):
         if rsig.get("shim_key") != shim_coords:
             rsig["shim_key"] = shim_coords
             if shim_coords is not None:
-                self.viewport.coords(rw["prog_shim"], *shim_coords)
-                self.viewport.itemconfigure(rw["prog_shim"], state="normal")
+                canvas.coords(rw["prog_shim"], *shim_coords)
+                canvas.itemconfigure(rw["prog_shim"], state="normal")
             else:
-                self.viewport.itemconfigure(rw["prog_shim"], state="hidden")
+                canvas.itemconfigure(rw["prog_shim"], state="hidden")
 
         if rsig.get("pct_val") != pct_text:
             rsig["pct_val"] = pct_text
-            self.viewport.itemconfigure(rw["prog_pct"], text=pct_text, fill=THEME["text_secondary"])
+            canvas.itemconfigure(rw["prog_pct"], text=pct_text, fill=THEME["text_secondary"])
 
         # 6. Col 4: Speed (Right-aligned cool slate under SPEED header)
-        speed_right_x = col_x["speed"] + self._col_config["speed"]["width"] - 14
-        if rsig.get("speed_xy") != (speed_right_x, mid_y):
-            rsig["speed_xy"] = (speed_right_x, mid_y)
-            self.viewport.coords(rw["speed_txt"], speed_right_x, mid_y)
+        speed_right_x = ox + col_x["speed"] + int(col_widths["speed"]) - 14
+        speed_hide = clip_right is not None and (ox + col_x["speed"] >= limit_r - 20 or speed_right_x > limit_r - 4)
+        if rsig.get("speed_xy") != (speed_right_x, mid_y, speed_hide):
+            rsig["speed_xy"] = (speed_right_x, mid_y, speed_hide)
+            canvas.coords(rw["speed_txt"], speed_right_x, mid_y)
+            canvas.itemconfigure(rw["speed_txt"], state="hidden" if speed_hide else "normal")
         if rsig.get("speed_val") != speed_str:
             rsig["speed_val"] = speed_str
-            self.viewport.itemconfigure(rw["speed_txt"], text=speed_str, fill=THEME["text_secondary"])
+            canvas.itemconfigure(rw["speed_txt"], text=speed_str, fill=THEME["text_secondary"])
 
         # 7. Col 5: URL (Dimmed with ellipsis under DOWNLOAD URL header)
-        url_left_x = col_x["url"] + 14
-        avail_url_w = max(80, vw - url_left_x - 14)
+        url_left_x = ox + col_x["url"] + 14
+        if clip_right is not None:
+            avail_url_w = limit_r - url_left_x - 14
+            url_hide = avail_url_w < 24
+        else:
+            avail_url_w = max(80, vw - (col_x["url"] + 14) - 14)
+            url_hide = False
         eff_url_w = (avail_url_w // 16) * 16 if (resizing and avail_url_w > 96) else avail_url_w
-        if rsig.get("url_xy") != (url_left_x, mid_y):
-            rsig["url_xy"] = (url_left_x, mid_y)
-            self.viewport.coords(rw["url_txt"], url_left_x, mid_y)
-        if rsig.get("url_val") != (eff_url_w, url_str):
-            rsig["url_val"] = (eff_url_w, url_str)
-            disp_url = self._fit_text_with_ellipsis(url_str, eff_url_w, (FONT_DISPLAY, 8))
-            self.viewport.itemconfigure(rw["url_txt"], text=disp_url, fill=THEME["text_subtle"])
+        if rsig.get("url_xy") != (url_left_x, mid_y, url_hide):
+            rsig["url_xy"] = (url_left_x, mid_y, url_hide)
+            canvas.coords(rw["url_txt"], url_left_x, mid_y)
+            canvas.itemconfigure(rw["url_txt"], state="hidden" if url_hide else "normal")
+        if rsig.get("url_val") != (eff_url_w, url_str, url_hide):
+            rsig["url_val"] = (eff_url_w, url_str, url_hide)
+            if url_hide:
+                canvas.itemconfigure(rw["url_txt"], state="hidden")
+            else:
+                disp_url = self._fit_text_with_ellipsis(url_str, max(21, eff_url_w), (FONT_DISPLAY, 8))
+                canvas.itemconfigure(rw["url_txt"], state="normal", text=disp_url, fill=THEME["text_subtle"])
+        return rw, rsig
+
+    def paint_overlay_table(
+        self,
+        canvas: tk.Canvas,
+        ov_state: dict[str, Any],
+        *,
+        ox: int,
+        oy: int,
+        iw: int,
+        ih: int,
+        tags: str = "ov_tbl_fg",
+    ):
+        """Render table header + visible rows/empty-state into the resize overlay canvas
+        using the exact same GlassTableView cell/header renderers and live data."""
+        hdr_h = 32
+        sb_w = int(getattr(self.scrollbar, "bar_width", 8) or 8)
+        vw = max(40, iw - sb_w)
+        vp_y = oy + hdr_h
+        vp_h = max(20, ih - hdr_h)
+        vp_right = ox + vw
+
+        col_widths = self.compute_column_widths(vw)
+        hdr_items = ov_state.setdefault("hdr_items", {})
+        self._paint_header_items(
+            canvas,
+            hdr_items,
+            ox=ox,
+            oy=oy,
+            hw=iw,
+            col_widths=col_widths,
+            tags=tags,
+            clip_right=vp_right,
+        )
+
+        # Update empty state vs live rows
+        empty_items = ov_state.setdefault("empty_items", [])
+        row_pool: dict[str, dict[str, Any]] = ov_state.setdefault("row_pool", {})
+        row_sigs: dict[str, dict[str, Any]] = ov_state.setdefault("row_sigs", {})
+
+        if not self._items:
+            for iid_old, rw_old in list(row_pool.items()):
+                for cid in rw_old["all"]:
+                    canvas.itemconfigure(cid, state="hidden")
+            for cid in empty_items:
+                canvas.delete(cid)
+            empty_items.clear()
+            empty_items.extend(self._paint_empty_items(canvas, ox=ox, oy=vp_y, vw=vw, vh=vp_h, tags=tags, for_overlay=True))
+        else:
+            if empty_items:
+                for cid in empty_items:
+                    canvas.delete(cid)
+                empty_items.clear()
+
+            col_x: dict[str, int] = {}
+            cur_x = 0
+            for k in self.columns_keys:
+                col_x[k] = cur_x
+                cur_x += col_widths[k]
+
+            rh = self.row_height
+            total_rows = len(self._items)
+            start_idx = max(0, self._scroll_offset_y // rh)
+            end_idx = min(total_rows, (self._scroll_offset_y + vp_h) // rh + 1)
+            visible_set = set(self._items[start_idx:end_idx])
+
+            for old_iid, old_rw in list(row_pool.items()):
+                if old_iid not in visible_set:
+                    if old_iid not in self._data:
+                        for cid in old_rw["all"]:
+                            canvas.delete(cid)
+                        row_pool.pop(old_iid, None)
+                        row_sigs.pop(old_iid, None)
+                    elif row_sigs.get(old_iid, {}).get("ov_vis") is not False:
+                        row_sigs.setdefault(old_iid, {})["ov_vis"] = False
+                        for cid in old_rw["all"]:
+                            canvas.itemconfigure(cid, state="hidden")
+
+            for idx in range(start_idx, end_idx):
+                iid = self._items[idx]
+                ry = vp_y + (idx * rh) - self._scroll_offset_y
+                if ry + rh - 4 > vp_y + vp_h or ry < vp_y:
+                    if iid in row_pool and row_sigs.get(iid, {}).get("ov_vis") is not False:
+                        row_sigs.setdefault(iid, {})["ov_vis"] = False
+                        for cid in row_pool[iid]["all"]:
+                            canvas.itemconfigure(cid, state="hidden")
+                    continue
+                rw = row_pool.get(iid)
+                rsig = row_sigs.get(iid, {})
+                was_hidden = rsig.get("ov_vis") is False
+                if was_hidden:
+                    rsig.clear()
+                rsig["ov_vis"] = True
+                rw, rsig = self._paint_row_items(
+                    canvas,
+                    rw,
+                    rsig,
+                    item_id=iid,
+                    ox=ox,
+                    y=ry,
+                    vw=vw,
+                    col_widths=col_widths,
+                    col_x=col_x,
+                    resizing=True,
+                    tags=tags,
+                    clip_right=vp_right,
+                )
+                row_pool[iid] = rw
+                row_sigs[iid] = rsig
+
+        # Mirror GlassThinScrollbar thumb when content overflows viewport
+        total_h = len(self._items) * self.row_height
+        sb_id = ov_state.get("sb_thumb")
+        if total_h > vp_h and vp_h >= 20 and len(self._items) > 0:
+            first = self._scroll_offset_y / float(total_h)
+            last = min(1.0, (self._scroll_offset_y + vp_h) / float(total_h))
+            sb_top = vp_y + int(first * vp_h)
+            sb_bot = min(vp_y + vp_h, max(sb_top + 20, vp_y + int(last * vp_h)))
+            pts = round_rectangle_points(ox + vw + 1, sb_top, ox + iw - 1, sb_bot, min(sb_w // 2, 4))
+            if sb_id is None:
+                ov_state["sb_thumb"] = canvas.create_polygon(
+                    pts, fill=self.scrollbar.active_color, outline="", smooth=True, tags=tags
+                )
+            else:
+                canvas.coords(sb_id, *pts)
+                canvas.itemconfigure(sb_id, state="normal", fill=self.scrollbar.active_color)
+        elif sb_id is not None:
+            canvas.itemconfigure(sb_id, state="hidden")
 
     def _render_empty_state(self, vw: int, vh: int):
-        cx = vw // 2
-        cy = vh // 2
+        self._paint_empty_items(self.viewport, ox=0, oy=0, vw=vw, vh=vh, tags="empty_state", for_overlay=False)
 
+    def _paint_empty_items(
+        self,
+        canvas: tk.Canvas,
+        *,
+        ox: int,
+        oy: int,
+        vw: int,
+        vh: int,
+        tags: Any,
+        for_overlay: bool = False,
+    ) -> list[int]:
+        """Single source of truth for table empty state card rendering."""
+        cx = ox + (vw // 2)
+        cy = oy + (vh // 2)
         card_w = min(420, max(280, vw - 60))
         card_h = 176
         x1 = cx - (card_w // 2)
         y1 = cy - (card_h // 2)
         x2 = x1 + card_w
         y2 = y1 + card_h
+        created: list[int] = []
 
-        # Render smooth supersampled Liquid Glass empty state pod (9-sliced during resize)
         drew_glass_card = False
         if vw >= 60 and vh >= 60:
             try:
                 engine = AmbientMeshEngine.get_shared()
-                resizing = getattr(self, "_resizing", False)
+                resizing = for_overlay or getattr(self, "_resizing", False)
                 if resizing and self._empty_card_pil is not None:
                     self._empty_card_photo = engine.create_9slice_panel_photo(
-                        self._empty_card_pil, card_w, card_h, RADIUS_LG, master=self.viewport
+                        self._empty_card_pil, card_w, card_h, RADIUS_LG, master=canvas
                     )
                     self._empty_card_key = None
                 else:
-                    vx, vy, _, _ = get_widget_root_coords(self.viewport)
-                    qrx = ((vx + x1) // 16) * 16
-                    qry = ((vy + y1) // 16) * 16
+                    vx, vy, _, _ = get_widget_root_coords(canvas)
+                    qrx = ((vx + x1 - ox) // 16) * 16
+                    qry = ((vy + y1 - oy) // 16) * 16
                     key = (card_w, card_h, qrx, qry, is_opaque_mode())
                     if key != self._empty_card_key or self._empty_card_photo is None:
                         from PIL import ImageTk
@@ -1161,41 +1443,45 @@ class GlassTableView(tk.Frame):
                             caustic=False,
                         )
                         self._empty_card_pil = pil_im
-                        self._empty_card_photo = ImageTk.PhotoImage(pil_im, master=self.viewport)
+                        self._empty_card_photo = ImageTk.PhotoImage(pil_im, master=canvas)
                         self._empty_card_key = key
-                self.viewport.create_image(x1, y1, image=self._empty_card_photo, anchor=tk.NW, tags="empty_state")
-                drew_glass_card = True
+                if self._empty_card_photo is not None:
+                    created.append(canvas.create_image(x1, y1, image=self._empty_card_photo, anchor=tk.NW, tags=tags))
+                    drew_glass_card = True
             except Exception:
                 drew_glass_card = False
 
         if not drew_glass_card:
-            draw_liquid_glass_panel(
-                self.viewport,
-                x1, y1, x2, y2,
-                r=RADIUS_LG,
-                fill=THEME["tree_bg"],
-                border=THEME["glass_border"],
-                rim_highlight=THEME["glass_rim"],
-                refraction=THEME["glass_refraction"],
-                shadow=True,
-                tags="empty_state",
+            created.append(
+                draw_liquid_glass_panel(
+                    canvas,
+                    x1, y1, x2, y2,
+                    r=RADIUS_LG,
+                    fill=THEME["tree_bg"],
+                    border=THEME["glass_border"],
+                    rim_highlight=THEME["glass_rim"],
+                    refraction=THEME["glass_refraction"],
+                    shadow=True,
+                    tags=tags,
+                )
             )
 
-        # Vector Download Tray Glyph
-        self.viewport.create_text(cx, cy - 44, text="📥", font=(FONT_DISPLAY, 24), fill=THEME["accent_glow"], anchor=tk.CENTER, tags="empty_state")
-        self.viewport.create_text(cx, cy - 10, text=tr("empty_title"), font=(FONT_DISPLAY, 11, "bold"), fill=THEME["text_primary"], anchor=tk.CENTER, tags="empty_state")
-        self.viewport.create_text(cx, cy + 15, text=tr("empty_desc"), font=(FONT_DISPLAY, 8), fill=THEME["text_tertiary"], anchor=tk.CENTER, width=card_w - 48, justify=tk.CENTER, tags="empty_state")
+        created.append(canvas.create_text(cx, cy - 44, text="📥", font=(FONT_DISPLAY, 24), fill=THEME["accent_glow"], anchor=tk.CENTER, tags=tags))
+        created.append(canvas.create_text(cx, cy - 10, text=tr("empty_title"), font=(FONT_DISPLAY, 11, "bold"), fill=THEME["text_primary"], anchor=tk.CENTER, tags=tags))
+        created.append(canvas.create_text(cx, cy + 15, text=tr("empty_desc"), font=(FONT_DISPLAY, 8), fill=THEME["text_tertiary"], anchor=tk.CENTER, width=card_w - 48, justify=tk.CENTER, tags=tags))
 
-        # Quick Action Button
         btn_w = 180
         btn_h = 30
         bx1 = cx - (btn_w // 2)
         by1 = cy + 42
         bx2 = bx1 + btn_w
         by2 = by1 + btn_h
-        self._empty_btn_bounds = (bx1, by1, bx2, by2)
-        draw_round_rectangle(self.viewport, bx1, by1, bx2, by2, r=15, fill=THEME["accent_primary"], outline=THEME["accent_glow"], tags=("empty_state", "empty_btn"))
-        self.viewport.create_text(cx, by1 + (btn_h // 2), text=tr("empty_btn"), font=(FONT_DISPLAY, 8, "bold"), fill=THEME["accent_fg"], anchor=tk.CENTER, tags=("empty_state", "empty_btn"))
+        if not for_overlay:
+            self._empty_btn_bounds = (bx1, by1, bx2, by2)
+        btn_tags = tags if for_overlay else ("empty_state", "empty_btn")
+        created.append(draw_round_rectangle(canvas, bx1, by1, bx2, by2, r=15, fill=THEME["accent_primary"], outline=THEME["accent_glow"], tags=btn_tags))
+        created.append(canvas.create_text(cx, by1 + (btn_h // 2), text=tr("empty_btn"), font=(FONT_DISPLAY, 8, "bold"), fill=THEME["accent_fg"], anchor=tk.CENTER, tags=btn_tags))
+        return created
 
     # =========================================================================
     # SHIMMER WAVE ANIMATION LOOP

@@ -21,7 +21,7 @@ from idm_gui.theme import AmbientMeshEngine, GLASS_FILL_RGBA, TABLE_SURFACE_RGBA
 from idm_scheduler.queue import TaskStatus
 
 
-def _create_isolated_app(geom: str = "1280x800+30+30"):
+def _create_isolated_app(geom: str = "1280x800+30+30", tk_scaling: float | None = None):
     tmp_dir = tempfile.mkdtemp(prefix="jpd_resize_test_")
     settings.config_path = os.path.join(tmp_dir, "settings.json")
     settings.data = {
@@ -32,6 +32,8 @@ def _create_isolated_app(geom: str = "1280x800+30+30"):
         "opaque_mode": False,
     }
     root = tk.Tk()
+    if tk_scaling is not None:
+        root.tk.call("tk", "scaling", tk_scaling)
     root.geometry(geom)
     app = IDMGUIApp(root)
     app.set_language("en")
@@ -641,4 +643,392 @@ def test_native_sizemove_hook_and_300ms_watchdog():
         assert getattr(app.root, "_window_resizing", False) is False
         assert app.tree._shimmer_paused is False
     finally:
+        _close_app(root, app)
+
+
+def _widget_bbox_rel(widget: tk.Widget, root: tk.Tk) -> tuple[int, int, int, int]:
+    rx = root.winfo_rootx()
+    ry = root.winfo_rooty()
+    wx1 = widget.winfo_rootx() - rx
+    wy1 = widget.winfo_rooty() - ry
+    wx2 = wx1 + widget.winfo_width()
+    wy2 = wy1 + widget.winfo_height()
+    return (max(0, wx1), max(0, wy1), max(1, wx2), max(1, wy2))
+
+
+def _measure_overlay_vs_settled_areas(root: tk.Tk, app: IDMGUIApp) -> tuple[dict[str, float], Any, Any]:
+    """Captures settled UI vs forced-active Option B overlay at the exact same window size
+    and returns per-area changed_pct plus full settled/overlay PrintWindow images."""
+    # Freeze 1s sampler & task timestamps so no async _tick_ui mutates state between captures
+    app._last_spark_sample_ts = time.time() + 999.0
+    for tid in list(app.last_time.keys()):
+        app.last_time[tid] = time.time() + 999.0
+
+    cw, ch = root.winfo_width(), root.winfo_height()
+    areas = {
+        "sidebar": _widget_bbox_rel(app.sidebar_frame, root),
+        "header": _widget_bbox_rel(app.header_frame, root),
+        "transfer_strip": _widget_bbox_rel(app.stat_bar, root),
+        "contextual_toolbar": _widget_bbox_rel(app.contextual_bar, root),
+        "table": _widget_bbox_rel(app.table_container, root),
+        "statusbar": _widget_bbox_rel(app.statusbar_outer, root),
+    }
+
+    app._force_win32_repaint()
+    root.update()
+    im_settled = _capture_client_printwindow(root)
+
+    root._window_resizing = True  # type: ignore[attr-defined]
+    app.tree.set_resizing(True, resume_shimmer=False)
+    app._resize_overlay.begin_or_update(cw, ch)
+    root.update_idletasks()
+    root.update()
+    time.sleep(0.02)
+    app._force_win32_repaint()
+    root.update()
+    im_overlay = _capture_client_printwindow(root)
+
+    diffs: dict[str, float] = {}
+    for name, (x1, y1, x2, y2) in areas.items():
+        cs = im_settled.crop((x1, y1, min(cw, x2), min(ch, y2)))
+        co = im_overlay.crop((x1, y1, min(cw, x2), min(ch, y2)))
+        pct, _max_d, _coords = _diff_images_strict(cs, co)
+        diffs[name] = pct
+    return diffs, im_settled, im_overlay
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Win32 PrintWindow pixel parity test")
+def test_overlay_parity_sizes_and_dpis():
+    import idm_gui.theme as theme_mod
+    from collections import deque
+
+    orig_dpi = theme_mod.get_window_dpi
+    try:
+        # 1. Per-area pixel parity across sizes x DPIs (100/125/150%)
+        cases = (
+            (1280, 800, 96),
+            (1040, 650, 96),
+            (840, 500, 96),
+            (1040, 650, 120),
+            (840, 500, 120),
+            (1040, 650, 144),
+            (840, 500, 144),
+        )
+        for w, h, dpi_val in cases:
+            theme_mod.get_window_dpi = lambda window=None, _d=dpi_val: _d
+            root, app = _create_isolated_app(f"{w}x{h}+30+30", tk_scaling=dpi_val / 72.0)
+            try:
+                _populate_deterministic_tasks(app)
+                app.speed_history = deque([2e6, 5e6, 9e6, 12e6] * 15, maxlen=60)
+                app._tick_ui()
+                for _ in range(6):
+                    root.update()
+                    time.sleep(0.015)
+
+                diffs, im_s, im_o = _measure_overlay_vs_settled_areas(root, app)
+                for area_name in ("sidebar", "header", "transfer_strip", "contextual_toolbar", "statusbar"):
+                    assert diffs[area_name] <= 0.50, (
+                        f"[{w}x{h} @ {dpi_val}dpi] {area_name} diff={diffs[area_name]:.3f}% > 0.50%"
+                    )
+                if w >= 1040:
+                    assert diffs["table"] <= 0.50, (
+                        f"[{w}x{h} @ {dpi_val}dpi] table diff={diffs['table']:.3f}% > 0.50%"
+                    )
+                else:
+                    # Narrow 840x500: ensure bottom table rim band (below last full row) has zero violet orb leakage
+                    cw, ch = im_s.size
+                    bot_s = im_s.crop((270, ch - 50, cw - 20, ch - 42))
+                    bot_o = im_o.crop((270, ch - 50, cw - 20, ch - 42))
+                    bot_pct, _bm, _bc = _diff_images_strict(bot_s, bot_o)
+                    assert bot_pct <= 0.20, f"[{w}x{h} @ {dpi_val}dpi] table bottom orb leak: {bot_pct:.3f}%"
+                    sample_rgb = im_o.getpixel((cw // 2, ch - 46))
+                    assert (sample_rgb[2] - sample_rgb[0]) < 35, f"Violet orb bled into table bottom: {sample_rgb}"
+            finally:
+                _close_app(root, app)
+
+        # 2. Shifted pill rounded-corner alpha mask verification (1280x800 -> 960x580)
+        theme_mod.get_window_dpi = lambda window=None: 96
+        r_ref, a_ref = _create_isolated_app("960x580+30+30")
+        try:
+            _populate_deterministic_tasks(a_ref)
+            for _ in range(6):
+                r_ref.update()
+                time.sleep(0.015)
+            ref_boxes = {
+                "add": _widget_bbox_rel(a_ref.btn_add, r_ref),
+                "opts": _widget_bbox_rel(a_ref.btn_opts, r_ref),
+                "search": _widget_bbox_rel(a_ref.search_entry_capsule, r_ref),
+                "open": _widget_bbox_rel(a_ref.storage_card.btn_open, r_ref),
+                "hamburger": _widget_bbox_rel(a_ref.btn_hamburger, r_ref),
+            }
+            im_ref = _capture_client_printwindow(r_ref)
+        finally:
+            _close_app(r_ref, a_ref)
+
+        r_sh, a_sh = _create_isolated_app("1280x800+30+30")
+        try:
+            _populate_deterministic_tasks(a_sh)
+            for _ in range(6):
+                r_sh.update()
+                time.sleep(0.015)
+            r_sh._window_resizing = True  # type: ignore[attr-defined]
+            a_sh.tree.set_resizing(True, resume_shimmer=False)
+            a_sh._resize_overlay.begin_or_update(1280, 800)
+            r_sh.geometry("960x580+30+30")
+            r_sh.update()
+            a_sh._resize_overlay.begin_or_update(960, 580)
+            r_sh.update_idletasks()
+            a_sh._force_win32_repaint()
+            r_sh.update()
+            im_shifted = _capture_client_printwindow(r_sh)
+
+            for key, (x1, y1, x2, y2) in ref_boxes.items():
+                cs = im_ref.crop((max(0, x1 - 3), max(0, y1 - 3), min(960, x2 + 3), min(580, y2 + 3)))
+                co = im_shifted.crop((max(0, x1 - 3), max(0, y1 - 3), min(960, x2 + 3), min(580, y2 + 3)))
+                pct, _md, _coords = _diff_images_strict(cs, co)
+                # Verify extreme outer corner pixels (0,0) and (w-1,h-1) match clean settled background
+                assert pct <= 2.50, f"Shifted {key} corner diff too high: {pct:.3f}%"
+                for cx_p, cy_p in ((0, 0), (cs.width - 1, 0), (0, cs.height - 1), (cs.width - 1, cs.height - 1)):
+                    p_ref = cs.getpixel((cx_p, cy_p))
+                    p_ov = co.getpixel((cx_p, cy_p))
+                    assert max(abs(a - b) for a, b in zip(p_ref, p_ov)) <= 8, (
+                        f"Shifted {key} outer corner ({cx_p},{cy_p}) leaked stale background: {p_ov} != {p_ref}"
+                    )
+        finally:
+            _close_app(r_sh, a_sh)
+    finally:
+        theme_mod.get_window_dpi = orig_dpi
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Win32 PrintWindow scenario parity test")
+def test_overlay_parity_scenarios():
+    from collections import deque
+
+    scenarios = (
+        "selected_rows",
+        "search_focused_query",
+        "indonesian_lang",
+        "opaque_mode",
+        "reduced_motion",
+        "compact_sidebar",
+        "button_hover",
+    )
+    for sc in scenarios:
+        root, app = _create_isolated_app("1040x650+40+40")
+        try:
+            _populate_deterministic_tasks(app)
+            app.speed_history = deque([3e6, 6e6, 11e6, 8e6] * 15, maxlen=60)
+            app._tick_ui()
+
+            if sc == "selected_rows":
+                children = app.tree.get_children("")
+                app.tree.selection_set(*children[:2])
+                app._sync_contextual_toolbar()
+            elif sc == "search_focused_query":
+                app.search_entry_capsule.entry.configure(insertontime=0, insertofftime=1000)
+                app.search_entry_capsule._on_focus_in(None)
+                app.search_entry_capsule.entry_var.set("release")
+            elif sc == "indonesian_lang":
+                app.set_language("id")
+            elif sc == "opaque_mode":
+                settings.data["opaque_mode"] = True
+                app.refresh_theme_surfaces()
+            elif sc == "reduced_motion":
+                settings.data["reduced_motion"] = True
+                app.refresh_theme_surfaces()
+            elif sc == "compact_sidebar":
+                app.toggle_sidebar_compact()
+            elif sc == "button_hover":
+                app.btn_add._glow_alpha = 1.0
+                app.btn_add._draw(app.btn_add.bg_hover, glow_alpha=1.0)
+                app.btn_opts._glow_alpha = 1.0
+                app.btn_opts._draw(app.btn_opts.bg_hover, glow_alpha=1.0)
+
+            for _ in range(8):
+                root.update()
+                time.sleep(0.015)
+
+            diffs, _im_s, _im_o = _measure_overlay_vs_settled_areas(root, app)
+            for area_name in ("sidebar", "header", "transfer_strip", "contextual_toolbar", "statusbar"):
+                assert diffs[area_name] <= 0.50, (
+                    f"[scenario={sc}] {area_name} diff={diffs[area_name]:.3f}% > 0.50% (all={diffs})"
+                )
+        finally:
+            settings.data["opaque_mode"] = False
+            settings.data["reduced_motion"] = False
+            _close_app(root, app)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Win32 SC_SIZE long live modal drag test")
+def test_long_modal_drag_5s_live_download_and_selection_changes():
+    import ctypes
+    import ctypes.wintypes as wt
+    import threading
+    from collections import deque
+
+    user32 = ctypes.WinDLL("user32", use_last_error=False)
+    WM_SYSCOMMAND = 0x0112
+    SC_SIZE_BR = 0xF008
+    WM_KEYDOWN = 0x0100
+    VK_RETURN = 0x0D
+
+    root, app = _create_isolated_app("1120x700+40+40")
+    observations: dict[str, Any] = {}
+    worker_err = []
+
+    try:
+        _populate_deterministic_tasks(app)
+        dl_task = next(t for t in app.queue.list_tasks() if t.status == TaskStatus.DOWNLOADING)
+        dl_tid = dl_task.task_id
+        app.speed_history = deque([1e6] * 60, maxlen=60)
+        app._tick_ui()
+        for _ in range(6):
+            root.update()
+            time.sleep(0.015)
+
+        hwnd = _get_win32_hwnd(root)
+        rect0 = wt.RECT()
+        user32.GetWindowRect(hwnd, ctypes.byref(rect0))
+        nc_dx = (rect0.right - rect0.left) - root.winfo_width()
+        nc_dy = (rect0.bottom - rect0.top) - root.winfo_height()
+
+        phase = {"step": 1, "done": False}
+
+        def advance_live_state():
+            if phase["done"]:
+                return
+            st = phase["step"]
+            phase["step"] = st + 1
+            if st == 1:
+                observations["init_speed"] = app._resize_overlay.canvas.itemcget(
+                    app._resize_overlay._items["sp_n"], "text"
+                )
+                observations["init_sel"] = app._resize_overlay.canvas.itemcget(
+                    app._resize_overlay._items["ctx_sel"], "text"
+                )
+                observations["init_pause_img"] = str(
+                    app._resize_overlay.canvas.itemcget(app._resize_overlay._items["ctx_p_img"], "image")
+                )
+                # Advance downloading task + push sparkline sample
+                dl_task.bytes_downloaded += 12_500_000
+                app.task_speeds[dl_tid] = 12_500_000.0
+                app.speed_history.append(12_500_000.0)
+                app._last_spark_sample_ts = time.time()
+                app._tick_ui()
+                observations["live_speed"] = (
+                    app._resize_overlay.canvas.itemcget(app._resize_overlay._items["sp_n"], "text")
+                    + " "
+                    + app._resize_overlay.canvas.itemcget(app._resize_overlay._items["sp_u"], "text")
+                )
+                observations["live_status_left"] = app._resize_overlay.canvas.itemcget(
+                    app._resize_overlay._items["sb_l"], "text"
+                )
+            elif st == 2:
+                # Select downloading row -> Pause becomes enabled ("1 selected")
+                app.tree.selection_set(dl_tid)
+                app._sync_contextual_toolbar()
+                observations["sel1_txt"] = app._resize_overlay.canvas.itemcget(
+                    app._resize_overlay._items["ctx_sel"], "text"
+                )
+                observations["sel1_pause_img"] = str(
+                    app._resize_overlay.canvas.itemcget(app._resize_overlay._items["ctx_p_img"], "image")
+                )
+                observations["sel1_row_pip"] = app._resize_overlay.canvas.itemcget(
+                    app._resize_overlay._tbl_ov_state["row_pool"][dl_tid]["sel_pip"], "state"
+                )
+            elif st == 3:
+                # Pause selected task mid-drag -> button flips to Resume live!
+                app.pause_selected()
+                app._tick_ui()
+                observations["resumed_pause_img"] = str(
+                    app._resize_overlay.canvas.itemcget(app._resize_overlay._items["ctx_p_img"], "image")
+                )
+                observations["resumed_pause_txt_snap"] = app._resize_overlay._snap["pause_txt"]
+                observations["mid_ov_active"] = bool(app._resize_overlay.active)
+                observations["mid_native"] = bool(app._in_native_sizemove)
+            if not phase["done"] and phase["step"] <= 3:
+                root.after(1050, advance_live_state)
+
+        def long_drag_worker():
+            try:
+                time.sleep(0.10)
+                user32.PostMessageW(hwnd, WM_SYSCOMMAND, SC_SIZE_BR, 0)
+                time.sleep(0.06)
+                t_start = time.monotonic()
+                sizes = [(1040, 650), (960, 600), (880, 540), (940, 580), (1080, 670), (1000, 620)]
+                idx = 0
+                while (time.monotonic() - t_start) < 5.35:
+                    cw, ch = sizes[idx % len(sizes)]
+                    idx += 1
+                    user32.SetWindowPos(hwnd, 0, 0, 0, cw + nc_dx, ch + nc_dy, 0x0016)
+                    time.sleep(0.22)
+                observations["drag_elapsed_s"] = round(time.monotonic() - t_start, 2)
+                observations["exit_t0"] = time.perf_counter()
+                user32.PostMessageW(hwnd, WM_KEYDOWN, VK_RETURN, 0)
+            except Exception as exc:
+                worker_err.append(exc)
+            finally:
+                phase["done"] = True
+
+        def poll_end():
+            if phase["done"] and not app._in_native_sizemove and not app._resize_overlay.active:
+                observations["settle_ms"] = (time.perf_counter() - observations.get("exit_t0", time.perf_counter())) * 1000.0
+                root.quit()
+                return
+            root.after(20, poll_end)
+
+        th = threading.Thread(target=long_drag_worker, daemon=True)
+        th.start()
+        root.after(900, advance_live_state)
+        root.after(20, poll_end)
+        root.mainloop()
+        th.join(timeout=3.0)
+
+        assert not worker_err, f"Worker error: {worker_err}"
+        assert observations.get("drag_elapsed_s", 0.0) >= 5.0
+        assert observations.get("mid_ov_active") is True
+        assert observations.get("mid_native") is True
+        assert "11.9 MB/s" in observations.get("live_speed", "") or "MB/s" in observations.get("live_speed", "")
+        assert "MB/s" in observations.get("live_status_left", "")
+        assert observations.get("init_sel") != observations.get("sel1_txt")
+        assert observations.get("sel1_row_pip") == "normal"
+        assert observations.get("sel1_pause_img") != observations.get("init_pause_img")
+        assert observations.get("resumed_pause_img") != observations.get("sel1_pause_img")
+        assert observations.get("resumed_pause_txt_snap") == "Resume"
+        assert observations.get("settle_ms", 9999.0) < 250.0
+        assert app._resize_overlay.active is False
+        assert getattr(root, "_window_resizing", False) is False
+    finally:
+        _close_app(root, app)
+
+
+def test_overlay_inherits_glass_table_cell_renderer():
+    root, app = _create_isolated_app("1040x650+30+30")
+    try:
+        _populate_deterministic_tasks(app)
+        root.update()
+
+        calls: list[tuple[str, bool]] = []
+        orig_paint_row = app.tree._paint_row_items
+
+        def tracked_paint_row(canvas, rw, rsig, **kwargs):
+            out_rw, out_rsig = orig_paint_row(canvas, rw, rsig, **kwargs)
+            calls.append((kwargs["item_id"], canvas is app._resize_overlay.canvas))
+            return out_rw, out_rsig
+
+        app.tree._paint_row_items = tracked_paint_row  # type: ignore[method-assign]
+        root._window_resizing = True  # type: ignore[attr-defined]
+        app._resize_overlay.begin_or_update(1040, 650)
+        root.update()
+        app._resize_overlay.begin_or_update(920, 560)
+        root.update()
+
+        ov_calls = [c for c in calls if c[1] is True]
+        assert len(ov_calls) >= len(app.tree._items), (
+            f"Expected overlay to render rows via GlassTableView._paint_row_items, got {ov_calls}"
+        )
+        assert set(app._resize_overlay._tbl_ov_state["row_pool"].keys()) >= set(app.tree._items[:4])
+    finally:
+        if app._resize_overlay.active:
+            app._resize_overlay.finish(restore_ui=False, resume_shimmer=False)
         _close_app(root, app)

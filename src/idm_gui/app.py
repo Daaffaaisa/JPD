@@ -42,6 +42,7 @@ from idm_gui.theme import (
     setup_global_ttk_theme,
     create_modern_button,
     draw_round_rectangle,
+    round_rectangle_points,
     draw_liquid_glass_panel,
     RADIUS_SM,
     RADIUS_MD,
@@ -63,6 +64,7 @@ from idm_gui.theme import (
     GlassThinScrollbar,
     scale_px,
     get_widget_root_coords,
+    get_window_dpi,
     Tooltip,
     FONT_DISPLAY,
     FONT_FAMILY,
@@ -76,6 +78,7 @@ from idm_gui.theme import (
 if sys.platform == "win32":
     from ctypes import wintypes as _wt
     _WIN_USER32 = ctypes.WinDLL("user32", use_last_error=False)
+    _WIN_GDI32 = ctypes.WinDLL("gdi32", use_last_error=False)
     _WIN_KERNEL32 = ctypes.WinDLL("kernel32", use_last_error=False)
     _WIN_EVENT_PROC = ctypes.WINFUNCTYPE(
         None, _wt.HANDLE, _wt.DWORD, _wt.HWND, _wt.LONG, _wt.LONG, _wt.DWORD, _wt.DWORD
@@ -86,10 +89,209 @@ if sys.platform == "win32":
     _WIN_USER32.SetWinEventHook.restype = _wt.HANDLE
     _WIN_USER32.UnhookWinEvent.argtypes = [_wt.HANDLE]
     _WIN_USER32.UnhookWinEvent.restype = _wt.BOOL
+
+    class _OWBitmapInfoHeader(ctypes.Structure):
+        _fields_ = [
+            ("biSize", _wt.DWORD),
+            ("biWidth", _wt.LONG),
+            ("biHeight", _wt.LONG),
+            ("biPlanes", _wt.WORD),
+            ("biBitCount", _wt.WORD),
+            ("biCompression", _wt.DWORD),
+            ("biSizeImage", _wt.DWORD),
+            ("biXPelsPerMeter", _wt.LONG),
+            ("biYPelsPerMeter", _wt.LONG),
+            ("biClrUsed", _wt.DWORD),
+            ("biClrImportant", _wt.DWORD),
+        ]
+
+    class _OWBitmapInfo(ctypes.Structure):
+        _fields_ = [("bmiHeader", _OWBitmapInfoHeader), ("bmiColors", _wt.DWORD * 3)]
 else:
     _WIN_USER32 = None
+    _WIN_GDI32 = None
     _WIN_KERNEL32 = None
     _WIN_EVENT_PROC = None
+
+
+_OV_ALPHA_MASK_CACHE: dict[tuple[int, int, int, int], Any] = {}
+
+
+def compute_header_layout(header_w: int, title_w: int, add_w: int, opts_w: int = 38) -> tuple[int, int]:
+    """Single source of truth for header title font size and responsive Search width."""
+    title_font_sz = 14 if header_w < 620 else 16
+    avail = header_w - title_w - add_w - opts_w - 28
+    search_w = max(135, min(260, avail))
+    return title_font_sz, search_w
+
+
+def _capture_root_client_pil(root: tk.Tk) -> Optional[Any]:
+    """Captures the root window client area once via Win32 PrintWindow (RGB PIL Image)."""
+    if sys.platform != "win32" or _WIN_USER32 is None or _WIN_GDI32 is None:
+        return None
+    try:
+        from PIL import Image
+
+        f_str = root.wm_frame()
+        hwnd = int(f_str, 16) if (f_str and f_str != "0x0") else (_WIN_USER32.GetParent(root.winfo_id()) or root.winfo_id())
+        if not hwnd or not _WIN_USER32.IsWindow(hwnd):
+            return None
+
+        rect = _wt.RECT()
+        _WIN_USER32.GetWindowRect(hwnd, ctypes.byref(rect))
+        w = max(1, rect.right - rect.left)
+        h = max(1, rect.bottom - rect.top)
+        hdc_win = _WIN_USER32.GetWindowDC(hwnd)
+        if not hdc_win:
+            return None
+        hdc_mem = _WIN_GDI32.CreateCompatibleDC(hdc_win)
+        hbmp = _WIN_GDI32.CreateCompatibleBitmap(hdc_win, w, h)
+        old = _WIN_GDI32.SelectObject(hdc_mem, hbmp)
+        try:
+            ok = _WIN_USER32.PrintWindow(hwnd, hdc_mem, 2)
+            if not ok:
+                _WIN_USER32.PrintWindow(hwnd, hdc_mem, 0)
+            bmi = _OWBitmapInfo()
+            bmi.bmiHeader.biSize = ctypes.sizeof(_OWBitmapInfoHeader)
+            bmi.bmiHeader.biWidth = w
+            bmi.bmiHeader.biHeight = -h
+            bmi.bmiHeader.biPlanes = 1
+            bmi.bmiHeader.biBitCount = 32
+            bmi.bmiHeader.biCompression = 0
+            buf = ctypes.create_string_buffer(w * h * 4)
+            _WIN_GDI32.GetDIBits(hdc_mem, hbmp, 0, h, buf, ctypes.byref(bmi), 0)
+            full = Image.frombuffer("RGBA", (w, h), bytes(buf), "raw", "BGRA", 0, 1).convert("RGB")
+        finally:
+            _WIN_GDI32.SelectObject(hdc_mem, old)
+            _WIN_GDI32.DeleteObject(hbmp)
+            _WIN_GDI32.DeleteDC(hdc_mem)
+            _WIN_USER32.ReleaseDC(hwnd, hdc_win)
+
+        pt = _wt.POINT(0, 0)
+        _WIN_USER32.ClientToScreen(root.winfo_id(), ctypes.byref(pt))
+        crect = _wt.RECT()
+        _WIN_USER32.GetClientRect(root.winfo_id(), ctypes.byref(crect))
+        cx = max(0, pt.x - rect.left)
+        cy = max(0, pt.y - rect.top)
+        cw = max(1, crect.right - crect.left)
+        ch = max(1, crect.bottom - crect.top)
+        return full.crop((cx, cy, min(w, cx + cw), min(h, cy + ch)))
+    except Exception:
+        return None
+
+
+def _get_rounded_alpha_mask(w: int, h: int, r: int, inset: int = 1) -> Any:
+    """Cached 4x SSAA quadratic-spline rounded-rectangle alpha mask matching Tk draw_round_rectangle."""
+    from PIL import Image, ImageDraw
+
+    w = max(2, int(w))
+    h = max(2, int(h))
+    inset = max(0, min(inset, (min(w, h) // 2) - 1))
+    r = max(1, min(int(r), max(1, (min(w, h) - inset) // 2)))
+    key = (w, h, r, inset)
+    cached = _OV_ALPHA_MASK_CACHE.get(key)
+    if cached is not None:
+        return cached
+    scale = 4
+    sw, sh = w * scale, h * scale
+    m = Image.new("L", (sw, sh), 0)
+    d = ImageDraw.Draw(m)
+    # Match Tk draw_round_rectangle(inset, inset, w - inset, h - inset) inclusive pixel bounds [inset .. w-1]
+    x1 = float(inset * scale)
+    y1 = float(inset * scale)
+    x2 = float(sw - 1) if inset <= 1 else float((w - inset + 1) * scale - 1)
+    y2 = float(sh - 1) if inset <= 1 else float((h - inset + 1) * scale - 1)
+    # Tk create_polygon(..., smooth=True) spans corner midpoint-to-midpoint = 0.5 * r
+    sr = float(r * scale) * 0.5
+
+    def _qbez(p0: tuple[float, float], p1: tuple[float, float], p2: tuple[float, float], steps: int = 10):
+        pts = []
+        for i in range(steps + 1):
+            t = i / steps
+            u = 1.0 - t
+            pts.append((u * u * p0[0] + 2.0 * u * t * p1[0] + t * t * p2[0], u * u * p0[1] + 2.0 * u * t * p1[1] + t * t * p2[1]))
+        return pts
+
+    poly = (
+        _qbez((x1 + sr, y1), (x1, y1), (x1, y1 + sr))
+        + _qbez((x1, y2 - sr), (x1, y2), (x1 + sr, y2))
+        + _qbez((x2 - sr, y2), (x2, y2), (x2, y2 - sr))
+        + _qbez((x2, y1 + sr), (x2, y1), (x2 - sr, y1))
+    )
+    d.polygon(poly, fill=255)
+    out = m.resize((w, h), Image.Resampling.BOX)
+    if len(_OV_ALPHA_MASK_CACHE) > 96:
+        _OV_ALPHA_MASK_CACHE.clear()
+    _OV_ALPHA_MASK_CACHE[key] = out
+    return out
+
+
+def _render_button_rgba_fallback(
+    w: int,
+    h: int,
+    r: int,
+    kind: str,
+    text: str,
+    icon_name: Optional[str],
+    state: str = "normal",
+    dpi: int = 96,
+) -> Any:
+    """Crisp RGBA pill fallback matching RoundedButton tokens when button state changes mid-drag."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    def _rgb(hx: str) -> tuple[int, int, int, int]:
+        c = hx.lstrip("#")
+        return (int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16), 255)
+
+    w = max(8, int(w))
+    h = max(8, int(h))
+    r = max(1, min(int(r), (min(w, h) - 2) // 2))
+    im = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+
+    if state == "disabled":
+        if kind == "danger":
+            fill_c, border_c, fg_c, glint_c = _rgb("#13141d"), _rgb("#271b24"), _rgb("#77414b"), None
+        else:
+            fill_c, border_c, fg_c, glint_c = _rgb(THEME["disabled_bg"]), _rgb(THEME["disabled_border"]), _rgb(THEME["disabled_text"]), None
+    elif kind == "primary":
+        fill_c, border_c, fg_c, glint_c = _rgb(THEME["accent_primary"]), _rgb(THEME["accent_primary"]), _rgb(THEME["accent_fg"]), _rgb("#a7e8fb")
+    elif kind == "danger":
+        fill_c, border_c, fg_c, glint_c = _rgb(THEME["danger_surface"]), _rgb(THEME["danger_border"]), _rgb(THEME["danger_text"]), _rgb(THEME["danger_rim"])
+    elif kind == "secondary_card":
+        fill_c, border_c, fg_c, glint_c = _rgb(THEME["secondary_bg"]), _rgb(THEME["glass_border"]), _rgb(THEME["text_primary"]), _rgb(THEME["border_light"])
+    else:
+        fill_c, border_c, fg_c, glint_c = _rgb(THEME["surface"]), _rgb(THEME["glass_border"]), _rgb(THEME["text_primary"]), _rgb(THEME["border_light"])
+
+    d.rounded_rectangle([1, 1, w - 2, h - 2], radius=r, fill=fill_c, outline=border_c, width=1)
+    if glint_c is not None and w > 2 * r + 4 and h > 10:
+        d.line([r + 2, 2, w - r - 2, 2], fill=glint_c, width=1)
+
+    icon_sz = 14 if kind == "secondary_card" else 15
+    ic_im = get_hd_icon_image(icon_name, size=icon_sz, dimmed=(state == "disabled")) if icon_name else None
+    pt_sz = 10 if kind == "primary" else (8 if kind == "secondary_card" else 9)
+    px_sz = max(10, int(round(pt_sz * dpi / 72.0)))
+    font_name = "segoeuib.ttf" if kind in ("primary", "secondary_card") else "segoeui.ttf"
+    try:
+        pil_font = ImageFont.truetype(os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts", font_name), px_sz)
+    except Exception:
+        pil_font = ImageFont.load_default()
+
+    tw = 0
+    if text:
+        bb = d.textbbox((0, 0), text, font=pil_font)
+        tw = max(0, bb[2] - bb[0])
+
+    if ic_im is not None and text:
+        content_w = icon_sz + 6 + tw
+        sx = max(8, (w - content_w) // 2)
+        im.alpha_composite(ic_im, (sx, (h - icon_sz) // 2))
+        d.text((sx + icon_sz + 6, h // 2), text, fill=fg_c, font=pil_font, anchor="lm")
+    elif ic_im is not None:
+        im.alpha_composite(ic_im, ((w - icon_sz) // 2, (h - icon_sz) // 2))
+    elif text:
+        d.text((w // 2, h // 2), text, fill=fg_c, font=pil_font, anchor="mm")
+    return im
 
 
 def format_bytes(num_bytes: int) -> str:
@@ -3321,12 +3523,12 @@ class _SidebarTransitionOverlay:
 
 
 class _WindowResizeOverlay:
-    """High-FPS single-Canvas live resize compositor used exclusively during active window drag.
+    """High-FPS single-Canvas live resize compositor (Option B) used during active window drag.
 
-    Suppresses multi-HWND Depth-6 Win32 WM_PAINT cascades (~2,400 Exposes -> ~30 Exposes) while
-    keeping frosted glass panels, SSAA rounded corners, live-adapting sidebar/strip/header, and
-    live-reflowing table column widths via persistent canvas item reuse (60-150+ FPS).
-    Guaranteed to restore full-quality widgets on settle (< 150 ms) and unmap/minimize/tray.
+    Captures settled controls once via Win32 PrintWindow with 4x SSAA rounded alpha masks
+    (and 3-slice stretch for Search), invokes GlassTableView.paint_overlay_table and
+    TransferStripPanel helpers as single sources of truth, uses actual panel heights so mesh
+    crops match settled backdrops, and stays live during long drags via sync_live().
     """
 
     def __init__(self, app: "IDMGUIApp"):
@@ -3335,17 +3537,24 @@ class _WindowResizeOverlay:
         self.active: bool = False
         self._snap: dict[str, Any] = {}
         self._items: dict[str, Any] = {}
-        self._row_pool: list[dict[str, Any]] = []
+        self._tbl_ov_state: dict[str, Any] = {}
         self._nav_pool: list[dict[str, Any]] = []
         self._photos: dict[str, Any] = {}
-        self._perm_icons: dict[str, Any] = {}
+        self._backdrop_photos: dict[tuple[Any, ...], Any] = {}
+        self._crop_pils: dict[str, Any] = {}
+        self._crop_sigs: dict[str, Any] = {}
+        self._dyn_btn_photos: dict[tuple[Any, ...], Any] = {}
+        self._spark_cache: dict[tuple[Any, ...], Any] = {}
+        self._rim_masters: dict[str, Any] = {}
+        self._rim_cache: dict[tuple[str, int], Any] = {}
         self._perm_cut: Any = None
         self._perm_cut_opaque: Any = None
-        self._bg_caps: dict[str, tuple[int, int]] = {}
+        self._bg_caps: dict[str, Any] = {}
         self._fonts: dict[Any, tkfont.Font] = {}
         self._raw_measure: dict[tuple[str, Any], int] = {}
         self._fit_cache: dict[tuple[Any, ...], str] = {}
         self._last_dims: tuple[int, int] = (0, 0)
+        self._dpi: int = 96
 
     def _font(self, spec: Any) -> tkfont.Font:
         f = self._fonts.get(spec)
@@ -3353,6 +3562,14 @@ class _WindowResizeOverlay:
             f = tkfont.Font(root=self.canvas, font=spec)
             self._fonts[spec] = f
         return f
+
+    def _measure_raw(self, text: str, spec: Any) -> int:
+        rk = (text, spec)
+        v = self._raw_measure.get(rk)
+        if v is None:
+            v = self._font(spec).measure(text)
+            self._raw_measure[rk] = v
+        return v
 
     def _fit_text(self, text: str, max_w: int, spec: Any) -> str:
         if max_w <= 8 or not text:
@@ -3388,29 +3605,12 @@ class _WindowResizeOverlay:
         self._fit_cache[ck] = res
         return res
 
-    def _measure_raw(self, text: str, spec: Any) -> int:
-        rk = (text, spec)
-        v = self._raw_measure.get(rk)
-        if v is None:
-            v = self._font(spec).measure(text)
-            self._raw_measure[rk] = v
-        return v
-
-    def _capture_snapshot(self, win_w: int, win_h: int):
+    def _collect_nav_entries(self) -> list[dict[str, Any]]:
         app = self.app
-        sb_vis = bool(getattr(app, "sidebar_visible", True))
-        sb_cmp = bool(getattr(app, "sidebar_compact", False))
-        sb_w = (SIDEBAR_WIDTH_COMPACT if sb_cmp else SIDEBAR_WIDTH_EXPANDED) if sb_vis else 0
-
         nav_entries: list[dict[str, Any]] = []
-        ordered = [
-            *[("item", app.sidebar_items[k]) for k in ("all", "in_progress", "failed") if k in app.sidebar_items],
-            *[("item", app.sidebar_items[k]) for k in ("finished",) if k in app.sidebar_items],
-        ]
-        # Preserve exact packed order from sidebar_items
         lib_keys = ("all", "in_progress", "finished", "failed")
         cat_keys = ("video", "music", "pictures", "programs", "documents", "compressed")
-        ordered = []
+        ordered: list[tuple[str, Any]] = []
         for k in lib_keys:
             if k in app.sidebar_items:
                 ordered.append(("item", app.sidebar_items[k]))
@@ -3433,69 +3633,176 @@ class _WindowResizeOverlay:
                     "icon": widget.icon_glyph,
                     "text": widget.raw_text,
                     "count": str(widget.count),
+                    "count_num": int(widget.count),
                     "is_active": bool(widget.is_active),
+                    "is_hovered": bool(widget.is_hovered),
                 })
+        return nav_entries
 
-        search_txt = ""
+    def _crop_widget_rgba(
+        self,
+        im_win: Any,
+        widget: Optional[tk.Widget],
+        radius: int,
+        inset: int = 1,
+    ) -> tuple[Optional[Any], int, int]:
+        if im_win is None or widget is None:
+            return None, 0, 0
+        try:
+            if not widget.winfo_exists() or not widget.winfo_ismapped():
+                return None, 0, 0
+            tx1, ty1, _, _ = get_widget_root_coords(widget)
+            tw = int(widget.winfo_width() or 0)
+            th = int(widget.winfo_height() or 0)
+            tx2, ty2 = tx1 + tw, ty1 + th
+            if 0 <= tx1 and 0 <= ty1 and tw >= 8 and th >= 8 and tx2 <= im_win.width and ty2 <= im_win.height:
+                cropped = im_win.crop((tx1, ty1, tx2, ty2)).convert("RGBA")
+                cropped.putalpha(_get_rounded_alpha_mask(tw, th, radius, inset=inset))
+                return cropped, tw, th
+        except Exception:
+            pass
+        return None, 0, 0
+
+    def _photo_from_pil(self, key: str, pil_im: Any) -> Any:
+        from PIL import ImageTk
+
+        ph = ImageTk.PhotoImage(pil_im, master=self.canvas)
+        self._photos[key] = ph
+        return ph
+
+    def _get_live_btn_photo(
+        self,
+        key: str,
+        w: int,
+        h: int,
+        radius: int,
+        kind: str,
+        text: str,
+        icon_name: Optional[str],
+        state: str,
+    ) -> Any:
+        sig = (w, h, kind, text, icon_name, state)
+        if sig == self._crop_sigs.get(key) and f"btn_{key}" in self._photos:
+            return self._photos[f"btn_{key}"]
+        dyn_k = (key, *sig, self._dpi)
+        cached = self._dyn_btn_photos.get(dyn_k)
+        if cached is None:
+            from PIL import ImageTk
+
+            pil_im = _render_button_rgba_fallback(w, h, radius, kind, text, icon_name, state=state, dpi=self._dpi)
+            pil_im.putalpha(_get_rounded_alpha_mask(w, h, radius, inset=1))
+            cached = ImageTk.PhotoImage(pil_im, master=self.canvas)
+            if len(self._dyn_btn_photos) > 48:
+                self._dyn_btn_photos.pop(next(iter(self._dyn_btn_photos)))
+            self._dyn_btn_photos[dyn_k] = cached
+        self._photos[f"btn_{key}_dyn"] = cached
+        return cached
+
+    def _get_search_mid_photo(self, mid_w: int) -> Optional[Any]:
+        mid_col = self._crop_pils.get("search_mid")
+        if mid_col is None:
+            return None
+        mid_w = max(1, int(mid_w))
+        k = f"search_mid_{mid_w}"
+        ph = self._photos.get(k)
+        if ph is not None:
+            return ph
+        from PIL import Image, ImageTk
+
+        tw = max(1, mid_col.width)
+        if tw == 1:
+            stretched = mid_col.resize((mid_w, mid_col.height), Image.Resampling.NEAREST)
+        else:
+            stretched = Image.new("RGBA", (mid_w, mid_col.height))
+            for px in range(0, mid_w, tw):
+                stretched.paste(mid_col, (px, 0))
+            if mid_w > 0 and (mid_w % tw) != 0:
+                pass  # Image.paste safely clips past right boundary
+        ph = ImageTk.PhotoImage(stretched, master=self.canvas)
+        # Keep search mid cache compact
+        if len(self._photos) > 96:
+            for mk in list(self._photos.keys()):
+                if mk.startswith("search_mid_"):
+                    self._photos.pop(mk, None)
+        self._photos[k] = ph
+        return ph
+
+    def _capture_snapshot(self, win_w: int, win_h: int):
+        app = self.app
+        self._dpi = get_window_dpi(app.root)
+        sb_vis = bool(getattr(app, "sidebar_visible", True))
+        sb_cmp = bool(getattr(app, "sidebar_compact", False))
+        sb_w = (SIDEBAR_WIDTH_COMPACT if sb_cmp else SIDEBAR_WIDTH_EXPANDED) if sb_vis else 0
+        sb_pad_x, sb_pad_y = app.sidebar_frame._calc_pads(sb_w if sb_vis else SIDEBAR_WIDTH_EXPANDED) if hasattr(app, "sidebar_frame") else (8, 10)
+        tpad = app.table_container._calc_pad() if hasattr(app, "table_container") else 10
+
+        search_query = ""
         search_ph = tr("tb_search_placeholder")
-        has_query = False
+        search_focused = False
         if hasattr(app, "search_entry_capsule"):
-            q = app.search_entry_capsule.get().strip()
-            search_ph = getattr(app.search_entry_capsule, "_full_placeholder", search_ph)
-            if q:
-                search_txt = q
-                has_query = True
-            else:
-                search_txt = search_ph
+            cap = app.search_entry_capsule
+            search_query = cap.get().strip()
+            search_ph = getattr(cap, "_full_placeholder", search_ph)
+            search_focused = bool(getattr(cap, "is_focused", False))
 
         sb = app.stat_bar
-        tree = app.tree
-        col_keys = list(tree.columns_keys)
-        base_cols = {k: dict(tree._col_config[k]) for k in col_keys}
-        rows: list[dict[str, Any]] = []
-        items = list(tree._items)
-        scroll_off = int(tree._scroll_offset_y)
-        rh = tree.row_height
-        start_idx = max(0, scroll_off // rh)
-        max_rows = min(len(items), start_idx + 36)
-        for idx in range(start_idx, max_rows):
-            iid = items[idx]
-            data = tree._data.get(iid, {})
-            vals = data.get("values", [])
-            tags = data.get("tags", ())
-            fn = str(vals[0]) if len(vals) > 0 else ""
-            fn_clean = re.sub(r"^[\U0001F300-\U0001FAFF\u2600-\u27BF]\s+", "", fn).strip()
-            icon = tree._get_file_icon(fn_clean)
-            status_str = str(vals[2]) if len(vals) > 2 else ""
-            _, st_color = tree._get_status_style(status_str, tags)
-            clean_st = status_str.replace("⚡ ", "").replace("✓ ", "").replace("⏸ ", "").replace("❌ ", "").strip()
-            pct_f, pct_txt = tree._parse_progress(str(vals[3]) if len(vals) > 3 else "")
-            rows.append({
-                "y_off": (idx * rh) - scroll_off,
-                "selected": iid in tree._selected_ids,
-                "icon": icon,
-                "name": fn_clean,
-                "size": str(vals[1]) if len(vals) > 1 else "",
-                "status": clean_st,
-                "st_color": st_color,
-                "pct_f": pct_f,
-                "pct_txt": pct_txt,
-                "speed": str(vals[4]) if len(vals) > 4 else "",
-                "url": str(vals[5]) if len(vals) > 5 else "",
-            })
+        add_btn = app.btn_add
+        opts_btn = app.btn_opts
+        p_btn = app.btn_toggle_pause_resume
+        d_btn = app.btn_delete
+        c_btn = app.btn_clean
+
+        def _btn_dims(btn: Optional[tk.Widget], fw: int, fh: int) -> tuple[int, int]:
+            if btn is None:
+                return fw, fh
+            try:
+                bw = int(btn.winfo_width() or btn.winfo_reqwidth() or fw)
+                bh = int(btn.winfo_height() or btn.winfo_reqheight() or fh)
+                return max(16, bw), max(16, bh)
+            except Exception:
+                return fw, fh
+
+        add_w, add_h = _btn_dims(add_btn, 100, 38)
+        opts_w, opts_h = _btn_dims(opts_btn, 38, 38)
+        p_w, p_h = _btn_dims(p_btn, 72, 30)
+        d_w, d_h = _btn_dims(d_btn, 78, 30)
+        c_w, c_h = _btn_dims(c_btn, 106, 30)
+        open_btn = app.storage_card.btn_open if hasattr(app, "storage_card") and hasattr(app.storage_card, "btn_open") else None
+        open_w, open_h = _btn_dims(open_btn, 196, 28)
+        ham_btn = getattr(app, "btn_hamburger", None)
+        ham_w, ham_h = _btn_dims(ham_btn, 30 if sb_cmp else 24, 22)
+        cfolder_btn = getattr(app, "btn_compact_folder", None)
+        cf_w, cf_h = _btn_dims(cfolder_btn, 34, 34)
+
+        sel_txt = app.lbl_selection_count.cget("text") if app.lbl_selection_count else ""
+        sel_req_w = int(app.lbl_selection_count.winfo_reqwidth()) if app.lbl_selection_count else self._measure_raw(sel_txt, (FONT_FAMILY, 9))
+        sel_pad_delta = max(0, sel_req_w - self._measure_raw(sel_txt, (FONT_FAMILY, 9)))
+
+        search_cap_w = int(app.search_entry_capsule.winfo_width() or 260) if hasattr(app, "search_entry_capsule") else 260
+        search_cap_h = int(app.search_entry_capsule.winfo_height() or 38) if hasattr(app, "search_entry_capsule") else 38
 
         self._snap = {
             "sb_vis": sb_vis,
             "sb_cmp": sb_cmp,
             "sb_w": sb_w,
-            "nav_entries": nav_entries,
+            "sb_pad_x": sb_pad_x,
+            "sb_pad_y": sb_pad_y,
+            "tpad": tpad,
+            "nav_entries": self._collect_nav_entries(),
             "storage_title": app.storage_card.lbl_title.cget("text") if hasattr(app, "storage_card") else "",
             "storage_path": getattr(app.storage_card, "_display_path", "") if hasattr(app, "storage_card") else "",
-            "open_folder_txt": app.storage_card.btn_open.cget("text") if hasattr(app, "storage_card") and hasattr(app.storage_card, "btn_open") else "",
+            "open_folder_txt": open_btn.cget("text") if open_btn else "",
             "page_title": app.lbl_page_title.cget("text") if app.lbl_page_title else "",
-            "search_txt": search_txt,
-            "has_query": has_query,
-            "add_txt": app.btn_add.cget("text") if app.btn_add else tr("tb_add_url"),
+            "search_query": search_query,
+            "search_ph": search_ph,
+            "search_focused": search_focused,
+            "search_h": search_cap_h,
+            "has_query": bool(search_query),
+            "add_txt": add_btn.cget("text") if add_btn else tr("tb_add_url"),
+            "add_w": add_w,
+            "add_h": add_h,
+            "opts_w": opts_w,
+            "opts_h": opts_h,
             "speed_title": sb._speed_title,
             "speed_num": sb._speed_num,
             "speed_unit": sb._speed_unit,
@@ -3506,18 +3813,29 @@ class _WindowResizeOverlay:
             "q_val": str(sb._queued_count),
             "files_val": str(sb._files_count),
             "history": list(sb._history[-60:]),
-            "sel_txt": app.lbl_selection_count.cget("text") if app.lbl_selection_count else "",
+            "sel_txt": sel_txt,
             "sel_fg": app.lbl_selection_count.cget("fg") if app.lbl_selection_count else THEME["text_muted"],
-            "pause_txt": app.btn_toggle_pause_resume.cget("text") if app.btn_toggle_pause_resume else tr("tb_pause"),
-            "has_sel": bool(tree._selected_ids),
-            "del_txt": app.btn_delete.cget("text") if app.btn_delete else tr("tb_delete"),
-            "clean_txt": app.btn_clean.cget("text") if app.btn_clean else tr("tb_clean"),
-            "col_keys": col_keys,
-            "base_cols": base_cols,
-            "rows": rows,
-            "rh": rh,
-            "is_empty": len(items) == 0,
-            "sb_col_w": 8 if len(items) * rh > 200 else 0,
+            "sel_w": sel_req_w,
+            "sel_pad_delta": sel_pad_delta,
+            "pause_txt": p_btn.cget("text") if p_btn else tr("tb_pause"),
+            "pause_icon": p_btn.cget("icon") if p_btn else "pause",
+            "pause_state": p_btn.cget("state") if p_btn else "disabled",
+            "p_w": p_w,
+            "p_h": p_h,
+            "del_txt": d_btn.cget("text") if d_btn else tr("tb_remove"),
+            "del_state": d_btn.cget("state") if d_btn else "disabled",
+            "d_w": d_w,
+            "d_h": d_h,
+            "clean_txt": c_btn.cget("text") if c_btn else tr("tb_clear_finished"),
+            "clean_state": c_btn.cget("state") if c_btn else "normal",
+            "c_w": c_w,
+            "c_h": c_h,
+            "open_w": open_w,
+            "open_h": open_h,
+            "ham_w": ham_w,
+            "ham_h": ham_h,
+            "cf_w": cf_w,
+            "cf_h": cf_h,
             "status_left": app.statusbar.cget("text") if hasattr(app, "statusbar") else "",
             "status_right": app.lbl_status_ipc.cget("text") if hasattr(app, "lbl_status_ipc") else "",
         }
@@ -3529,58 +3847,224 @@ class _WindowResizeOverlay:
                 RADIUS_PANEL, THEME["bg_dark"], GLASS_BORDER_RGBA, True, False, self.canvas
             )
             self._perm_cut_opaque = op_mode
+
         self._photos = {"cut": self._perm_cut}
-        if not self._perm_icons:
-            for ic_name, bg_hex in (("settings", "#151b26"), ("add", THEME["accent_primary"]), ("search", "#0e121b")):
-                try:
-                    from PIL import Image, ImageTk
-                    im = get_hd_icon_image(ic_name, size=14)
-                    if im is not None:
-                        hclean = bg_hex.lstrip("#")
-                        bgrgb = (int(hclean[0:2], 16), int(hclean[2:4], 16), int(hclean[4:6], 16))
-                        comp = Image.new("RGB", im.size, bgrgb)
-                        comp.paste(im, mask=im.getchannel("A"))
-                        self._perm_icons[f"ic_{ic_name}"] = ImageTk.PhotoImage(comp, master=self.canvas)
-                except Exception:
-                    pass
-        self._photos.update(self._perm_icons)
+        self._backdrop_photos.clear()
+        self._crop_pils.clear()
+        self._crop_sigs.clear()
+        self._dyn_btn_photos.clear()
+        self._spark_cache.clear()
+        self._bg_caps.clear()
+
+        im_win = _capture_root_client_pil(app.root)
+
+        def _is_btn_glow(wgt: Optional[tk.Widget]) -> bool:
+            if wgt is None:
+                return False
+            return bool(
+                getattr(wgt, "_glow_alpha", 0.0) > 0.05
+                or getattr(wgt, "is_focused", False)
+                or getattr(wgt, "_hovered", False)
+            )
+
+        btn_specs = (
+            ("add", add_btn, RADIUS_BTN, "primary", self._snap["add_txt"], "add", "normal", add_w, add_h),
+            ("opts", opts_btn, RADIUS_BTN, "toolbar", "", "settings", "normal", opts_w, opts_h),
+            ("p", p_btn, RADIUS_BTN, "toolbar", self._snap["pause_txt"], self._snap["pause_icon"], self._snap["pause_state"], p_w, p_h),
+            ("d", d_btn, RADIUS_BTN, "danger", self._snap["del_txt"], "delete", self._snap["del_state"], d_w, d_h),
+            ("c", c_btn, RADIUS_BTN, "toolbar", self._snap["clean_txt"], "clear", self._snap["clean_state"], c_w, c_h),
+            ("open", open_btn, RADIUS_BTN, "secondary_card", self._snap["open_folder_txt"], "folder", "normal", open_w, open_h),
+            ("cfolder", cfolder_btn, 9, "secondary_card", "", "folder", "normal", cf_w, cf_h),
+        )
+        for bk, bwgt, br, bkind, btxt, bicon, bstate, fw, fh in btn_specs:
+            inset_val = 0 if _is_btn_glow(bwgt) else 1
+            pil_b, cw, ch = self._crop_widget_rgba(im_win, bwgt, br, inset=inset_val)
+            if pil_b is None:
+                pil_b = _render_button_rgba_fallback(fw, fh, br, bkind, btxt, bicon, state=bstate, dpi=self._dpi)
+                pil_b.putalpha(_get_rounded_alpha_mask(fw, fh, br, inset=1))
+                cw, ch = fw, fh
+            self._crop_pils[bk] = pil_b
+            self._photo_from_pil(f"btn_{bk}", pil_b)
+            self._crop_sigs[bk] = (cw, ch, bkind, btxt, bicon, bstate)
+
+        # Hamburger GlassButtonCanvas (radius=6)
+        pil_ham, hw_c, hh_c = self._crop_widget_rgba(im_win, ham_btn, 6, inset=1)
+        if pil_ham is not None:
+            self._crop_pils["ham"] = pil_ham
+            self._photo_from_pil("btn_ham", pil_ham)
+            self._snap["ham_w"] = hw_c
+            self._snap["ham_h"] = hh_c
+        else:
+            pil_ham = _render_button_rgba_fallback(ham_w, ham_h, 6, "secondary_card", "☰", None, state="normal", dpi=self._dpi)
+            pil_ham.putalpha(_get_rounded_alpha_mask(ham_w, ham_h, 6, inset=1))
+            self._crop_pils["ham"] = pil_ham
+            self._photo_from_pil("btn_ham", pil_ham)
+
+        # 3-slice RGBA Search capsule (left icon cap + 1px interior stretch + right rounded cap)
+        pil_s, sw_c, sh_c = self._crop_widget_rgba(im_win, getattr(app, "search_entry_capsule", None), RADIUS_BTN, inset=1)
+        if pil_s is not None and sw_c >= 44:
+            left_w = min(30, sw_c - 12)
+            right_w = 11
+            left_cap = pil_s.crop((0, 0, left_w, sh_c))
+            # [26..30) is strictly between icon (10..24) and entry (32..) and mod-4 aligned with x=30
+            mid_col = pil_s.crop((26, 0, 30, sh_c)) if sw_c >= 42 else pil_s.crop((29, 0, 30, sh_c))
+            right_cap = pil_s.crop((sw_c - right_w, 0, sw_c, sh_c))
+            self._crop_pils["search_left"] = left_cap
+            self._crop_pils["search_mid"] = mid_col
+            self._crop_pils["search_right"] = right_cap
+            self._photo_from_pil("search_left", left_cap)
+            self._photo_from_pil("search_right", right_cap)
+            self._snap["search_lw"] = left_w
+            self._snap["search_rw"] = right_w
+            self._snap["search_h"] = sh_c
+        else:
+            from PIL import Image, ImageDraw
+
+            sh_f = max(28, search_cap_h)
+            tw_f = max(80, search_cap_w)
+            im_sf = Image.new("RGBA", (tw_f, sh_f), (0, 0, 0, 0))
+            d_sf = ImageDraw.Draw(im_sf)
+            bd_hex = THEME["focus_ring"] if search_focused else THEME["glass_border"]
+            bg_hx = THEME["input_bg"].lstrip("#")
+            bd_hx = bd_hex.lstrip("#")
+            bg_rgba = (int(bg_hx[0:2], 16), int(bg_hx[2:4], 16), int(bg_hx[4:6], 16), 255)
+            bd_rgba = (int(bd_hx[0:2], 16), int(bd_hx[2:4], 16), int(bd_hx[4:6], 16), 255)
+            d_sf.rounded_rectangle([1, 1, tw_f - 2, sh_f - 2], radius=RADIUS_BTN, fill=bg_rgba, outline=bd_rgba, width=1)
+            ic_s = get_hd_icon_image("search", size=14)
+            if ic_s is not None:
+                im_sf.alpha_composite(ic_s, (10, (sh_f - 14) // 2))
+            im_sf.putalpha(_get_rounded_alpha_mask(tw_f, sh_f, RADIUS_BTN, inset=1))
+            left_cap = im_sf.crop((0, 0, 30, sh_f))
+            mid_col = im_sf.crop((29, 0, 30, sh_f))
+            right_cap = im_sf.crop((tw_f - 11, 0, tw_f, sh_f))
+            self._crop_pils["search_left"] = left_cap
+            self._crop_pils["search_mid"] = mid_col
+            self._crop_pils["search_right"] = right_cap
+            self._photo_from_pil("search_left", left_cap)
+            self._photo_from_pil("search_right", right_cap)
+            self._snap["search_lw"] = 30
+            self._snap["search_rw"] = 11
+            self._snap["search_h"] = sh_f
+
         self._ensure_backdrops(win_w, win_h)
 
-    def _ensure_backdrops(self, win_w: int, win_h: int):
+    def _get_backdrop_photo(self, kind: str, w_q: int, h_q: int, rx: int, ry: int, tint_rgba: tuple[int, int, int, int]) -> Any:
+        opaque = is_opaque_mode()
+        qrx = (max(0, int(rx)) // 16) * 16
+        qry = (max(0, int(ry)) // 16) * 16
+        bkey = (kind, w_q, h_q, qrx, qry, opaque)
+        ph = self._backdrop_photos.get(bkey)
+        if ph is not None:
+            return ph
         eng = AmbientMeshEngine.get_shared()
+        ph = eng.create_glass_backdrop(w_q, h_q, qrx, qry, tint_rgba, master=self.canvas)
+        if len(self._backdrop_photos) >= 48:
+            self._backdrop_photos.pop(next(iter(self._backdrop_photos)))
+        self._backdrop_photos[bkey] = ph
+        return ph
+
+    def _ensure_backdrops(self, win_w: int, win_h: int):
         snap = self._snap
-        cap_w = max(1280, ((win_w + 255) // 256) * 256)
-        cap_h = max(800, ((win_h + 255) // 256) * 256)
-        prev = self._bg_caps.get("cap")
-        if prev is not None and prev[0] >= win_w and prev[1] >= win_h:
-            return
-        self._bg_caps["cap"] = (cap_w, cap_h)
+        sb_vis = snap["sb_vis"]
         sb_w = snap["sb_w"]
-        rx = 16 + sb_w + 16 if snap["sb_vis"] else 16
-        max_rw = max(256, cap_w - rx - 16)
-        if snap["sb_vis"]:
-            self._photos["sb_bg"] = eng.create_glass_backdrop(sb_w, cap_h, 16, 16, GLASS_FILL_RGBA, master=self.canvas)
-            if "sb_bg" in self._items:
-                self.canvas.itemconfigure(self._items["sb_bg"], image=self._photos["sb_bg"])
-        self._photos["strip_bg"] = eng.create_glass_backdrop(max_rw, 92, rx, 70, GLASS_FILL_RGBA, master=self.canvas)
-        self._photos["tbl_bg"] = eng.create_glass_backdrop(max_rw, cap_h, rx, 220, TABLE_SURFACE_RGBA, master=self.canvas)
-        if "strip_bg" in self._items:
-            self.canvas.itemconfigure(self._items["strip_bg"], image=self._photos["strip_bg"])
-        if "tbl_bg" in self._items:
-            self.canvas.itemconfigure(self._items["tbl_bg"], image=self._photos["tbl_bg"])
+        body_top = 16
+        body_bot = max(body_top + 120, win_h - 29 - 12)
+        body_h = body_bot - body_top
+        rx = 16 + sb_w + 16 if sb_vis else 16
+        rw = max(160, win_w - 16 - rx)
+        tc_y = 220
+        tbl_h = max(40, body_bot - tc_y)
+
+        eng = AmbientMeshEngine.get_shared()
+        mw, mh = eng.width, eng.height
+        opaque = is_opaque_mode()
+        active_drag = bool(self._items)
+
+        def _update_panel_bg(panel_k: str, item_k: str, actual_w: int, actual_h: int, px: int, py: int, tint: Any):
+            qrx = (max(0, int(px)) // 16) * 16
+            qry = (max(0, int(py)) // 16) * 16
+            req_w = max(48, ((actual_w + 15) // 16) * 16)
+            req_h = max(48, ((actual_h + 15) // 16) * 16)
+            cur_cx1 = max(0, min(mw - min(req_w, mw), qrx))
+            cur_cy1 = max(0, min(mh - min(req_h, mh), qry))
+
+            prev = self._bg_caps.get(panel_k)
+            if prev is not None and prev[5] == opaque:
+                pbw, pbh, pcx1, pcy1, _, _ = prev
+                if pbw >= actual_w and pbh >= actual_h:
+                    if not active_drag:
+                        if pcx1 == cur_cx1 and pcy1 == cur_cy1:
+                            return
+                    else:
+                        if abs(pcx1 - cur_cx1) < 64 and abs(pcy1 - cur_cy1) < 64:
+                            return
+
+            # Grow inside non-clamped mesh region [mw-qrx, mh-qry] without shifting (cx1, cy1)
+            safe_w = max(req_w, min(mw - qrx, 1024)) if qrx + req_w <= mw else max(req_w, ((actual_w + 127) // 128) * 128)
+            safe_h = max(req_h, min(mh - qry, 784)) if qry + req_h <= mh else max(req_h, ((actual_h + 127) // 128) * 128)
+            if not active_drag:
+                alloc_w, alloc_h = req_w, req_h
+            else:
+                alloc_w, alloc_h = safe_w, safe_h
+            ph = self._get_backdrop_photo(panel_k, alloc_w, alloc_h, px, py, tint)
+            self._photos[item_k] = ph
+            act_cx1 = max(0, min(mw - min(alloc_w, mw), qrx))
+            act_cy1 = max(0, min(mh - min(alloc_h, mh), qry))
+            self._bg_caps[panel_k] = (alloc_w, alloc_h, act_cx1, act_cy1, qrx, opaque)
+            if item_k in self._items:
+                self.canvas.itemconfigure(self._items[item_k], image=ph)
+
+        if sb_vis:
+            _update_panel_bg("sb", "sb_bg", sb_w, body_h, 16, body_top, GLASS_FILL_RGBA)
+        _update_panel_bg("strip", "strip_bg", rw, 92, rx, 70, GLASS_FILL_RGBA)
+        _update_panel_bg("tbl", "tbl_bg", rw, tbl_h, rx, tc_y, TABLE_SURFACE_RGBA)
+
+    def _ensure_rim_masters(self):
+        if self._rim_masters:
+            return
+        from PIL import Image
+
+        eng = AmbientMeshEngine.get_shared()
+        tmpl = eng._get_ssaa_panel_template(RADIUS_PANEL, GLASS_BORDER_RGBA, True, False)
+        top_px = tmpl[8]
+        bot_px = tmpl[9]
+        self._rim_masters = {
+            "top": Image.new("RGBA", (2200, 1), top_px),
+            "bot": Image.new("RGBA", (2200, 1), bot_px),
+            "vert": Image.new("RGBA", (1, 1400), GLASS_BORDER_RGBA),
+        }
+
+    def _get_rim_photo(self, kind: str, length: int) -> Any:
+        from PIL import ImageTk
+
+        length = max(1, min(length, 1400 if kind == "vert" else 2200))
+        ck = (kind, length)
+        ph = self._rim_cache.get(ck)
+        if ph is not None:
+            return ph
+        self._ensure_rim_masters()
+        master = self._rim_masters[kind]
+        crop = master.crop((0, 0, 1, length)) if kind == "vert" else master.crop((0, 0, length, 1))
+        ph = ImageTk.PhotoImage(crop, master=self.canvas)
+        if len(self._rim_cache) > 120:
+            self._rim_cache.pop(next(iter(self._rim_cache)))
+        self._rim_cache[ck] = ph
+        return ph
 
     def _make_cutout_panel(self, key: str, x1: int, y1: int, x2: int, y2: int):
-        p_tl, p_tr, p_bl, p_br, top_h, bot_h, bdr_h, pad = self._photos["cut"]
+        p_tl, p_tr, p_bl, p_br, _top_h, _bot_h, _bdr_h, pad = self._photos["cut"]
         c = self.canvas
+        sw = max(1, (x2 - x1) - 2 * pad)
+        sh = max(1, (y2 - y1) - 2 * pad)
         it = {
             "tl": c.create_image(x1, y1, image=p_tl, anchor=tk.NW, tags="ov_border"),
             "tr": c.create_image(x2 - pad, y1, image=p_tr, anchor=tk.NW, tags="ov_border"),
             "bl": c.create_image(x1, y2 - pad, image=p_bl, anchor=tk.NW, tags="ov_border"),
             "br": c.create_image(x2 - pad, y2 - pad, image=p_br, anchor=tk.NW, tags="ov_border"),
-            "top": c.create_line(x1 + pad, y1, x2 - pad, y1, fill=top_h, width=1, tags="ov_border"),
-            "bot": c.create_line(x1 + pad, y2 - 1, x2 - pad, y2 - 1, fill=bot_h, width=1, tags="ov_border"),
-            "left": c.create_line(x1, y1 + pad, x1, y2 - pad, fill=bdr_h, width=1, tags="ov_border"),
-            "right": c.create_line(x2 - 1, y1 + pad, x2 - 1, y2 - pad, fill=bdr_h, width=1, tags="ov_border"),
+            "top": c.create_image(x1 + pad, y1, image=self._get_rim_photo("top", sw), anchor=tk.NW, tags="ov_border"),
+            "bot": c.create_image(x1 + pad, y2 - 1, image=self._get_rim_photo("bot", sw), anchor=tk.NW, tags="ov_border"),
+            "left": c.create_image(x1, y1 + pad, image=self._get_rim_photo("vert", sh), anchor=tk.NW, tags="ov_border"),
+            "right": c.create_image(x2 - 1, y1 + pad, image=self._get_rim_photo("vert", sh), anchor=tk.NW, tags="ov_border"),
             "pad": pad,
         }
         self._items[key] = it
@@ -3589,33 +4073,45 @@ class _WindowResizeOverlay:
         c = self.canvas
         it = self._items[key]
         pad = it["pad"]
+        sw = max(1, (x2 - x1) - 2 * pad)
+        sh = max(1, (y2 - y1) - 2 * pad)
         c.coords(it["tl"], x1, y1)
         c.coords(it["tr"], max(x1, x2 - pad), y1)
         c.coords(it["bl"], x1, max(y1, y2 - pad))
         c.coords(it["br"], max(x1, x2 - pad), max(y1, y2 - pad))
-        c.coords(it["top"], x1 + pad, y1, max(x1 + pad, x2 - pad), y1)
-        c.coords(it["bot"], x1 + pad, y2 - 1, max(x1 + pad, x2 - pad), y2 - 1)
-        c.coords(it["left"], x1, y1 + pad, x1, max(y1 + pad, y2 - pad))
-        c.coords(it["right"], x2 - 1, y1 + pad, x2 - 1, max(y1 + pad, y2 - pad))
+        c.coords(it["top"], x1 + pad, y1)
+        c.coords(it["bot"], x1 + pad, y2 - 1)
+        c.coords(it["left"], x1, y1 + pad)
+        c.coords(it["right"], x2 - 1, y1 + pad)
+        if it.get("last_sw") != sw:
+            it["last_sw"] = sw
+            c.itemconfigure(it["top"], image=self._get_rim_photo("top", sw))
+            c.itemconfigure(it["bot"], image=self._get_rim_photo("bot", sw))
+        if it.get("last_sh") != sh:
+            it["last_sh"] = sh
+            c.itemconfigure(it["left"], image=self._get_rim_photo("vert", sh))
+            c.itemconfigure(it["right"], image=self._get_rim_photo("vert", sh))
 
     def _build_items(self):
         c = self.canvas
         snap = self._snap
         c.delete("all")
         self._items.clear()
-        self._row_pool.clear()
+        self._tbl_ov_state = {}
         self._nav_pool.clear()
         bg = THEME["bg_dark"]
 
-        # Layer 1: High-water RGB frosted panel backdrops
+        # Layer 1: Panel glass backdrops sized to actual panels
         if snap["sb_vis"]:
             self._items["sb_bg"] = c.create_image(16, 16, image=self._photos["sb_bg"], anchor=tk.NW, tags="ov_bg")
         self._items["strip_bg"] = c.create_image(264, 70, image=self._photos["strip_bg"], anchor=tk.NW, tags="ov_bg")
         self._items["tbl_bg"] = c.create_image(264, 220, image=self._photos["tbl_bg"], anchor=tk.NW, tags="ov_bg")
 
-        # Layer 2: Opaque margin masks clipping panel edges crisply
-        for mk in ("m_top", "m_left", "m_right", "m_gutter", "m_hdr", "m_ctx", "m_bot"):
+        # Layer 2: Opaque inner panel-gap masks + outer window margin masks (clips narrow overflow cleanly)
+        for mk in ("m_gutter", "m_hdr", "m_ctx"):
             self._items[mk] = c.create_rectangle(0, 0, 1, 1, fill=bg, outline="", tags="ov_mask")
+        for mk in ("m_top", "m_left", "m_right", "m_bot"):
+            self._items[mk] = c.create_rectangle(0, 0, 1, 1, fill=bg, outline="", tags="ov_outer_mask")
 
         # Layer 3: SSAA corner cutouts + 1px borders
         if snap["sb_vis"]:
@@ -3629,8 +4125,8 @@ class _WindowResizeOverlay:
                 36, 39, text=tr("sec_library"), fill=THEME["text_tertiary"],
                 font=(FONT_DISPLAY, 7, "bold"), anchor=tk.W, tags="ov_fg",
             )
-            self._items["sb_ham"] = c.create_text(
-                224, 39, text="☰", fill=THEME["text_secondary"], font=(FONT_DISPLAY, 10), anchor=tk.CENTER, tags="ov_fg"
+            self._items["sb_ham_img"] = c.create_image(
+                224, 28, image=self._photos["btn_ham"], anchor=tk.NW, tags="ov_fg"
             )
             for ent in snap["nav_entries"]:
                 if ent["kind"] == "sec":
@@ -3641,112 +4137,201 @@ class _WindowResizeOverlay:
                     }
                 else:
                     act = ent["is_active"]
-                    pill = (
-                        c.create_rectangle(28, 0, 236, 30, fill=THEME["nav_active_fill"], outline=THEME["nav_active_border"], width=1, tags="ov_fg")
-                        if act else None
+                    hov = ent.get("is_hovered", False)
+                    pill_fill = THEME["nav_active_fill"] if act else ("#171e2b" if hov else THEME["nav_active_fill"])
+                    pill_bd = THEME["nav_active_border"] if act else (THEME["border"] if hov else THEME["nav_active_border"])
+                    pill = draw_round_rectangle(
+                        c, 28, 0, 236, 30, r=RADIUS_BTN,
+                        fill=pill_fill, outline=pill_bd, width=1,
+                        tags="ov_fg",
                     )
+                    if not (act or hov):
+                        c.itemconfigure(pill, state="hidden")
                     it = {
                         "kind": "item",
+                        "key": ent["key"],
+                        "is_active": act,
+                        "is_hovered": hov,
+                        "count_num": int(ent.get("count_num", 0)),
                         "pill": pill,
                         "icon": c.create_text(0, 0, text=ent["icon"], fill=THEME["accent_glow"] if act else THEME["text_secondary"], font=(FONT_DISPLAY, 10), anchor=tk.CENTER, tags="ov_fg"),
+                        "pip": c.create_oval(0, 0, 7, 7, fill=THEME["danger"], outline=THEME["tree_bg"], width=1, state="hidden", tags="ov_fg"),
                         "lbl": c.create_text(38, 0, text=ent["text"], fill=THEME["text_primary"] if act else THEME["text_secondary"], font=(FONT_DISPLAY if act else FONT_FAMILY, 9, "bold" if act else "normal"), anchor=tk.W, tags="ov_fg"),
                         "cnt": c.create_text(226, 0, text=ent["count"], fill=THEME["accent_glow"] if act else THEME["text_muted"], font=(FONT_DISPLAY, 9, "bold" if act else "normal"), anchor=tk.E, tags="ov_fg"),
                     }
                 self._nav_pool.append(it)
             self._items["st_div"] = c.create_line(34, 0, 230, 0, fill=THEME["glass_border"], width=1, tags="ov_fg")
             self._items["st_title"] = c.create_text(34, 0, text=snap["storage_title"], fill=THEME["text_muted"], font=(FONT_FAMILY, 8), anchor=tk.W, tags="ov_fg")
-            self._items["st_path"] = c.create_text(34, 0, text=snap["storage_path"], fill=THEME["text_secondary"], font=(FONT_FAMILY, 8), anchor=tk.W, tags="ov_fg")
-            self._items["st_btn_bg"] = c.create_rectangle(32, 0, 232, 28, fill="#151b26", outline=THEME["border"], width=1, tags="ov_fg")
-            self._items["st_btn_txt"] = c.create_text(132, 0, text=snap["open_folder_txt"], fill=THEME["text_primary"], font=(FONT_DISPLAY, 8), anchor=tk.CENTER, tags="ov_fg")
+            self._items["st_path"] = c.create_text(34, 0, text=snap["storage_path"], fill=THEME["text_primary"], font=(FONT_DISPLAY, 9, "bold"), anchor=tk.W, tags="ov_fg")
+            self._items["st_btn_img"] = c.create_image(34, 0, image=self._photos["btn_open"], anchor=tk.NW, tags="ov_fg")
+            self._items["sb_cfolder_img"] = c.create_image(30, 0, image=self._photos["btn_cfolder"], anchor=tk.NW, state="hidden", tags="ov_fg")
 
-        # Layer 4b: Header & Contextual Toolbar
+        # Layer 4b: Header (captured alpha-masked buttons + 3-slice Search) & Contextual Toolbar
         self._items["hdr_title"] = c.create_text(264, 36, text=snap["page_title"], fill=THEME["text_primary"], font=(FONT_DISPLAY, 16, "bold"), anchor=tk.W, tags="ov_fg")
-        self._items["search_bg"] = c.create_rectangle(0, 17, 260, 55, fill=THEME["input_bg"], outline=THEME["glass_border"], width=1, tags="ov_fg")
-        if "ic_search" in self._photos:
-            self._items["search_ic"] = c.create_image(0, 36, image=self._photos["ic_search"], anchor=tk.CENTER, tags="ov_fg")
-        self._items["search_txt"] = c.create_text(0, 36, text=snap["search_txt"], fill=THEME["text_primary"] if snap["has_query"] else THEME["text_secondary"], font=FONT_BODY, anchor=tk.W, tags="ov_fg")
-        self._items["opts_bg"] = c.create_rectangle(0, 17, 38, 55, fill="#151b26", outline=THEME["border"], width=1, tags="ov_fg")
-        if "ic_settings" in self._photos:
-            self._items["opts_ic"] = c.create_image(0, 36, image=self._photos["ic_settings"], anchor=tk.CENTER, tags="ov_fg")
-        else:
-            self._items["opts_ic"] = c.create_text(0, 36, text="⚙", fill=THEME["text_primary"], font=(FONT_DISPLAY, 12), anchor=tk.CENTER, tags="ov_fg")
-        self._items["add_bg"] = c.create_rectangle(0, 17, 110, 55, fill=THEME["accent_primary"], outline=THEME["accent_glow"], width=1, tags="ov_fg")
-        if "ic_add" in self._photos:
-            self._items["add_ic"] = c.create_image(0, 36, image=self._photos["ic_add"], anchor=tk.CENTER, tags="ov_fg")
-        self._items["add_txt"] = c.create_text(0, 36, text=snap["add_txt"], fill=THEME["accent_fg"], font=(FONT_DISPLAY, 9, "bold"), anchor=tk.W, tags="ov_fg")
+        self._items["search_left_img"] = c.create_image(0, 17, image=self._photos["search_left"], anchor=tk.NW, tags="ov_fg")
+        mid_init = self._get_search_mid_photo(180)
+        self._items["search_mid_img"] = c.create_image(0, 17, image=mid_init, anchor=tk.NW, tags="ov_fg")
+        self._items["search_right_img"] = c.create_image(0, 17, image=self._photos["search_right"], anchor=tk.NW, tags="ov_fg")
+        self._items["search_txt"] = c.create_text(0, 36, text="", fill=THEME["text_primary"] if snap["has_query"] else THEME["text_secondary"], font=FONT_BODY, anchor=tk.W, tags="ov_fg")
+        self._items["search_clear"] = c.create_text(0, 36, text="✕", fill=THEME["text_tertiary"], font=(FONT_DISPLAY, 8), anchor=tk.CENTER, state="normal" if snap["has_query"] else "hidden", tags="ov_fg")
+        self._items["opts_img"] = c.create_image(0, 17, image=self._photos["btn_opts"], anchor=tk.NW, tags="ov_fg")
+        self._items["add_img"] = c.create_image(0, 17, image=self._photos["btn_add"], anchor=tk.NW, tags="ov_fg")
 
         self._items["ctx_sel"] = c.create_text(264, 192, text=snap["sel_txt"], fill=snap["sel_fg"], font=(FONT_FAMILY, 9), anchor=tk.W, tags="ov_fg")
-        btn_fg_act = THEME["text_primary"] if snap["has_sel"] else THEME["disabled_text"]
-        btn_bg_act = THEME["surface_alt"] if snap["has_sel"] else THEME["disabled_bg"]
-        btn_bd_act = THEME["border"] if snap["has_sel"] else THEME["disabled_border"]
-        for bk, bl, bfill, bbd, btxtfg in (
-            ("p", snap["pause_txt"], btn_bg_act, btn_bd_act, btn_fg_act),
-            ("d", snap["del_txt"], "#1c1319" if snap["has_sel"] else "#13141d", "#552832" if snap["has_sel"] else "#271b24", THEME["danger"] if snap["has_sel"] else "#77414b"),
-            ("c", snap["clean_txt"], THEME["surface_alt"], THEME["border"], THEME["text_primary"]),
-        ):
-            self._items[f"ctx_{bk}_bg"] = c.create_rectangle(0, 177, 80, 207, fill=bfill, outline=bbd, width=1, tags="ov_fg")
-            self._items[f"ctx_{bk}_txt"] = c.create_text(0, 192, text=bl, fill=btxtfg, font=(FONT_DISPLAY, 8, "bold"), anchor=tk.CENTER, tags="ov_fg")
+        self._items["ctx_p_img"] = c.create_image(0, 177, image=self._photos["btn_p"], anchor=tk.NW, tags="ov_fg")
+        self._items["ctx_d_img"] = c.create_image(0, 177, image=self._photos["btn_d"], anchor=tk.NW, tags="ov_fg")
         self._items["ctx_sep"] = c.create_line(0, 183, 0, 201, fill=THEME["glass_border"], width=1, tags="ov_fg")
+        self._items["ctx_c_img"] = c.create_image(0, 177, image=self._photos["btn_c"], anchor=tk.NW, tags="ov_fg")
 
-        # Layer 4c: Transfer strip metrics & vector sparkline
+        # Layer 4c: Transfer Strip foreground metrics & shared gradient sparkline
         self._items["sp_t"] = c.create_text(0, 0, text=snap["speed_title"], fill=THEME["text_muted"], font=(FONT_DISPLAY, 8, "bold"), anchor=tk.W, tags="ov_fg")
         self._items["sp_n"] = c.create_text(0, 0, text=snap["speed_num"], fill=THEME["text_primary"], font=(FONT_DISPLAY, 20, "bold"), anchor=tk.W, tags="ov_fg")
         self._items["sp_u"] = c.create_text(0, 0, text=snap["speed_unit"], fill=THEME["text_muted"], font=(FONT_DISPLAY, 10, "bold"), anchor=tk.W, tags="ov_fg")
-        self._items["sp_line"] = c.create_line(0, 0, 1, 1, fill=THEME["accent_glow"], width=2, smooth=True, state="hidden", tags="ov_fg")
+        self._items["sp_img"] = c.create_image(0, 0, anchor=tk.NW, state="hidden", tags="ov_fg")
         for idx, (ct_k, cv_k) in enumerate((("run_title", "run_val"), ("q_title", "q_val"), ("files_title", "files_val"))):
             self._items[f"st_c{idx}_t"] = c.create_text(0, 0, text=snap[ct_k], fill=THEME["text_muted"], font=(FONT_DISPLAY, 8, "bold"), anchor=tk.W, tags="ov_fg")
             self._items[f"st_c{idx}_v"] = c.create_text(0, 0, text=snap[cv_k], fill=THEME["text_primary"], font=(FONT_DISPLAY, 13, "bold"), anchor=tk.W, tags="ov_fg")
 
-        # Layer 4d: Table header + reusable rows (clipped cleanly below ov_mask / ov_border)
-        self._items["tbl_hdr_line"] = c.create_line(0, 0, 1, 0, fill=THEME["glass_border"], width=1, tags="ov_tbl_fg")
-        self._items["tbl_hdr_txts"] = [
-            c.create_text(0, 0, text=snap["base_cols"][k].get("title", k.title()).upper(), fill=THEME["text_tertiary"], font=(FONT_DISPLAY, 8, "bold"), anchor=snap["base_cols"][k].get("anchor", tk.W), tags="ov_tbl_fg")
-            for k in snap["col_keys"]
-        ]
-        self._items["tbl_hdr_divs"] = [
-            c.create_line(0, 0, 0, 1, fill=THEME["border"], width=1, tags="ov_tbl_fg")
-            for _ in snap["col_keys"]
-        ]
-
-        if snap["is_empty"]:
-            self._items["empty_box"] = c.create_rectangle(0, 0, 1, 1, fill=THEME["surface"], outline=THEME["glass_border"], width=1, tags="ov_tbl_fg")
-            self._items["empty_ic"] = c.create_text(0, 0, text="📥", font=(FONT_DISPLAY, 24), fill=THEME["accent_glow"], anchor=tk.CENTER, tags="ov_tbl_fg")
-            self._items["empty_t"] = c.create_text(0, 0, text=tr("empty_title"), font=(FONT_DISPLAY, 11, "bold"), fill=THEME["text_primary"], anchor=tk.CENTER, tags="ov_tbl_fg")
-            self._items["empty_d"] = c.create_text(0, 0, text=tr("empty_desc"), font=(FONT_DISPLAY, 8), fill=THEME["text_tertiary"], anchor=tk.CENTER, tags="ov_tbl_fg")
-        else:
-            for rdata in snap["rows"]:
-                sel = rdata["selected"]
-                st_c = rdata["st_color"]
-                rw = {
-                    "data": rdata,
-                    "last_name": rdata["name"],
-                    "last_url": rdata["url"],
-                    "bg": c.create_rectangle(0, 0, 1, 1, fill=THEME["selected_fill"] if sel else "", outline=THEME["selected_border"] if sel else "", width=1 if sel else 0, state="normal" if sel else "hidden", tags="ov_tbl_fg"),
-                    "pip": c.create_rectangle(0, 0, 1, 1, fill=THEME["accent_glow"], outline="", state="normal" if sel else "hidden", tags="ov_tbl_fg"),
-                    "sep": c.create_line(0, 0, 1, 0, fill=THEME["border"], state="hidden" if sel else "normal", tags="ov_tbl_fg"),
-                    "icon": c.create_text(0, 0, text=rdata["icon"], font=(FONT_DISPLAY, 11), fill=THEME["accent_glow"], anchor=tk.W, tags="ov_tbl_fg"),
-                    "name": c.create_text(0, 0, text=rdata["name"], font=(FONT_DISPLAY, 9, "bold"), fill=THEME["text_primary"], anchor=tk.W, tags="ov_tbl_fg"),
-                    "size": c.create_text(0, 0, text=rdata["size"], font=("Consolas", 9), fill=THEME["text_secondary"], anchor=tk.E, tags="ov_tbl_fg"),
-                    "dot": c.create_text(0, 0, text="●", font=(FONT_DISPLAY, 7, "bold"), fill=st_c, anchor=tk.W, tags="ov_tbl_fg"),
-                    "status": c.create_text(0, 0, text=rdata["status"], font=(FONT_DISPLAY, 8, "bold"), fill=st_c, anchor=tk.W, tags="ov_tbl_fg"),
-                    "p_bg": c.create_rectangle(0, 0, 64, 7, fill=THEME["progress_bg"], outline=THEME["border"], width=1, tags="ov_tbl_fg"),
-                    "p_fill": c.create_rectangle(0, 0, 4, 5, fill=st_c, outline="", state="normal" if rdata["pct_f"] > 0 else "hidden", tags="ov_tbl_fg"),
-                    "p_txt": c.create_text(0, 0, text=rdata["pct_txt"], font=("Consolas", 8), fill=THEME["text_secondary"], anchor=tk.W, tags="ov_tbl_fg"),
-                    "speed": c.create_text(0, 0, text=rdata["speed"], font=("Consolas", 9), fill=THEME["text_secondary"], anchor=tk.E, tags="ov_tbl_fg"),
-                    "url": c.create_text(0, 0, text=rdata["url"], font=(FONT_DISPLAY, 8), fill=THEME["text_subtle"], anchor=tk.W, tags="ov_tbl_fg"),
-                }
-                self._row_pool.append(rw)
+        # Layer 4d: Single-source Table items will be populated in render() via GlassTableView.paint_overlay_table
 
         # Layer 4e: Status bar
-        self._items["sb_div"] = c.create_line(0, 0, 1, 0, fill=THEME["glass_border"], width=1, tags="ov_fg")
-        self._items["sb_l"] = c.create_text(16, 0, text=snap["status_left"], fill=THEME["text_muted"], font=FONT_SMALL, anchor=tk.W, tags="ov_fg")
-        self._items["sb_r"] = c.create_text(0, 0, text=snap["status_right"], fill=THEME["accent_glow"], font=FONT_SMALL, anchor=tk.E, tags="ov_fg")
+        self._items["sb_div"] = c.create_line(0, 0, 1, 0, fill=THEME["glass_border"], width=1, tags="ov_sb_fg")
+        self._items["sb_l"] = c.create_text(16, 0, text=snap["status_left"], fill=THEME["text_muted"], font=FONT_SMALL, anchor=tk.W, tags="ov_sb_fg")
+        self._items["sb_r"] = c.create_text(0, 0, text=snap["status_right"], fill=THEME["accent_glow"], font=FONT_SMALL, anchor=tk.E, tags="ov_sb_fg")
 
+        self._enforce_layer_order()
+
+    def _enforce_layer_order(self):
+        c = self.canvas
         c.tag_lower("ov_bg")
         c.tag_raise("ov_tbl_fg", "ov_bg")
         c.tag_raise("ov_mask", "ov_tbl_fg")
         c.tag_raise("ov_border", "ov_mask")
         c.tag_raise("ov_fg", "ov_border")
+        c.tag_raise("ov_outer_mask", "ov_fg")
+        c.tag_raise("ov_sb_fg", "ov_outer_mask")
+
+    def _paint_table(self, win_w: int, win_h: int):
+        app = self.app
+        snap = self._snap
+        sb_vis = snap["sb_vis"]
+        sb_w = snap["sb_w"]
+        body_bot = max(136, win_h - 29 - 12)
+        rx = 16 + sb_w + 16 if sb_vis else 16
+        rw = max(160, win_w - 16 - rx)
+        tc_y = 220
+        tpad = snap["tpad"]
+        ix = rx + tpad
+        iy = tc_y + tpad
+        iw = max(40, rw - 2 * tpad)
+        ih = max(40, (body_bot - tc_y) - 2 * tpad)
+        app.tree.paint_overlay_table(
+            self.canvas,
+            self._tbl_ov_state,
+            ox=ix,
+            oy=iy,
+            iw=iw,
+            ih=ih,
+            tags="ov_tbl_fg",
+        )
+        self._enforce_layer_order()
+
+    def sync_live(self):
+        """Synchronize dynamic elements from app widgets during an active drag so snapshots never go stale."""
+        if not self.active or getattr(self, "_finishing", False) or not self._items:
+            return
+        app = self.app
+        snap = self._snap
+        c = self.canvas
+        it = self._items
+
+        # 1. Transfer Strip telemetry + sparkline
+        sb = app.stat_bar
+        snap["speed_title"] = sb._speed_title
+        snap["speed_num"] = sb._speed_num
+        snap["speed_unit"] = sb._speed_unit
+        snap["run_title"] = sb._lbl_run_title
+        snap["q_title"] = sb._lbl_q_title
+        snap["files_title"] = sb._lbl_files_title
+        snap["run_val"] = str(sb._running_count)
+        snap["q_val"] = str(sb._queued_count)
+        snap["files_val"] = str(sb._files_count)
+        snap["history"] = list(sb._history[-60:])
+
+        # 2. Contextual bar (selection label & button text/state)
+        p_btn = app.btn_toggle_pause_resume
+        d_btn = app.btn_delete
+        c_btn = app.btn_clean
+        if app.lbl_selection_count:
+            new_sel = app.lbl_selection_count.cget("text")
+            snap["sel_txt"] = new_sel
+            snap["sel_fg"] = app.lbl_selection_count.cget("fg")
+            snap["sel_w"] = self._measure_raw(new_sel, (FONT_FAMILY, 9)) + snap.get("sel_pad_delta", 0)
+            c.itemconfigure(it["ctx_sel"], text=new_sel, fill=snap["sel_fg"])
+        if p_btn:
+            snap["pause_txt"] = p_btn.cget("text")
+            snap["pause_icon"] = p_btn.cget("icon")
+            snap["pause_state"] = p_btn.cget("state")
+            snap["p_w"] = max(16, int(p_btn.winfo_reqwidth() or snap["p_w"]))
+        if d_btn:
+            snap["del_txt"] = d_btn.cget("text")
+            snap["del_state"] = d_btn.cget("state")
+            snap["d_w"] = max(16, int(d_btn.winfo_reqwidth() or snap["d_w"]))
+        if c_btn:
+            snap["clean_txt"] = c_btn.cget("text")
+            snap["clean_state"] = c_btn.cget("state")
+            snap["c_w"] = max(16, int(c_btn.winfo_reqwidth() or snap["c_w"]))
+
+        # 3. Header title, Search, + Add URL
+        if app.lbl_page_title:
+            snap["page_title"] = app.lbl_page_title.cget("text")
+            c.itemconfigure(it["hdr_title"], text=snap["page_title"])
+        if app.btn_add:
+            snap["add_txt"] = app.btn_add.cget("text")
+            snap["add_w"] = max(16, int(app.btn_add.winfo_reqwidth() or snap["add_w"]))
+        if hasattr(app, "search_entry_capsule"):
+            cap = app.search_entry_capsule
+            snap["search_query"] = cap.get().strip()
+            snap["search_ph"] = getattr(cap, "_full_placeholder", snap["search_ph"])
+            snap["search_focused"] = bool(getattr(cap, "is_focused", False))
+            snap["has_query"] = bool(snap["search_query"])
+
+        # 4. Sidebar counts, active item, storage card
+        if snap["sb_vis"]:
+            snap["sb_cmp"] = bool(getattr(app, "sidebar_compact", False))
+            snap["sb_w"] = SIDEBAR_WIDTH_COMPACT if snap["sb_cmp"] else SIDEBAR_WIDTH_EXPANDED
+            if "sb_lib_lbl" in it:
+                c.itemconfigure(it["sb_lib_lbl"], text=tr("sec_library"))
+            fresh_entries = self._collect_nav_entries()
+            snap["nav_entries"] = fresh_entries
+            for nav, ent in zip(self._nav_pool, fresh_entries):
+                if ent["kind"] == "sec":
+                    c.itemconfigure(nav["lbl"], text=ent["text"])
+                else:
+                    act = ent["is_active"]
+                    c.itemconfigure(nav["lbl"], text=ent["text"], fill=THEME["text_primary"] if act else THEME["text_secondary"], font=(FONT_DISPLAY if act else FONT_FAMILY, 9, "bold" if act else "normal"))
+                    c.itemconfigure(nav["cnt"], text=ent["count"], fill=THEME["accent_glow"] if act else THEME["text_muted"], font=(FONT_DISPLAY, 9, "bold" if act else "normal"))
+                    c.itemconfigure(nav["icon"], fill=THEME["accent_glow"] if act else THEME["text_secondary"])
+                    nav["is_active"] = act
+                    nav["is_hovered"] = ent.get("is_hovered", False)
+                    nav["count_num"] = ent["count_num"]
+            if hasattr(app, "storage_card"):
+                snap["storage_title"] = app.storage_card.lbl_title.cget("text")
+                snap["storage_path"] = getattr(app.storage_card, "_display_path", "")
+                if hasattr(app.storage_card, "btn_open"):
+                    snap["open_folder_txt"] = app.storage_card.btn_open.cget("text")
+
+        # 5. Status bar
+        if hasattr(app, "statusbar"):
+            snap["status_left"] = app.statusbar.cget("text")
+            c.itemconfigure(it["sb_l"], text=snap["status_left"])
+        if hasattr(app, "lbl_status_ipc"):
+            snap["status_right"] = app.lbl_status_ipc.cget("text")
+            c.itemconfigure(it["sb_r"], text=snap["status_right"])
+
+        win_w, win_h = self._last_dims
+        if win_w >= 100 and win_h >= 100:
+            self.render(win_w, win_h)
 
     def begin_or_update(self, win_w: int, win_h: int):
         if win_w < 100 or win_h < 100:
@@ -3814,7 +4399,7 @@ class _WindowResizeOverlay:
         self._move_cutout_panel("strip_frame", rx, 70, rx + rw, 162)
         self._move_cutout_panel("tbl_frame", rx, tc_y, rx + rw, body_bot)
 
-        # Sidebar nav & bottom storage card
+        # Sidebar nav & bottom storage card (matches expanded 232px & compact 56px identically)
         if sb_vis:
             compact_rows = body_h < 490
             bot_h = 56 if compact_rows else 82
@@ -3823,32 +4408,58 @@ class _WindowResizeOverlay:
             in_w = max(40, sb_w - (pad_x * 2))
             bot_top = (body_bot - pad_y) - bot_h
             nav_top = body_top + pad_y + 26
-            c.coords(it["sb_lib_lbl"], in_x + 12, body_top + pad_y + 13)
-            c.coords(it["sb_ham"], in_x + in_w - 16, body_top + pad_y + 13)
+
+            c.itemconfigure(it["sb_lib_lbl"], state="hidden" if sb_cmp else "normal")
+            if not sb_cmp:
+                c.coords(it["sb_lib_lbl"], in_x + 12, body_top + pad_y + 13)
+            ham_x = in_x + (8 if sb_cmp else max(4, in_w - 28))
+            c.coords(it["sb_ham_img"], ham_x, body_top + pad_y + 2)
 
             item_h = 26 if compact_rows else 32
             sec_h = 22 if compact_rows else 26
             cur_y = nav_top
             for nav in self._nav_pool:
                 h_step = sec_h if nav["kind"] == "sec" else item_h
-                visible = not sb_cmp and (cur_y + h_step <= bot_top)
-                if sb_cmp and nav["kind"] == "item":
-                    visible = cur_y + h_step <= bot_top
+                visible = (cur_y + h_step <= bot_top)
                 if nav["kind"] == "sec":
-                    st = "normal" if (visible and not sb_cmp) else "hidden"
-                    c.itemconfigure(nav["div"], state=st)
-                    c.itemconfigure(nav["lbl"], state=st)
-                    if st == "normal":
+                    c.itemconfigure(nav["div"], state="normal" if visible else "hidden")
+                    c.itemconfigure(nav["lbl"], state="normal" if (visible and not sb_cmp) else "hidden")
+                    if visible:
                         c.coords(nav["div"], in_x + 10, cur_y + 5, in_x + in_w - 10, cur_y + 5)
-                        c.coords(nav["lbl"], in_x + 10, cur_y + 12)
+                        if not sb_cmp:
+                            c.coords(nav["lbl"], in_x + 10, cur_y + 12)
                 else:
-                    if nav["pill"] is not None:
-                        c.itemconfigure(nav["pill"], state="normal" if visible else "hidden")
-                        if visible:
-                            c.coords(nav["pill"], in_x + 4, cur_y + 2, in_x + in_w - 4, cur_y + h_step - 2)
+                    act = nav.get("is_active", False)
+                    hov = nav.get("is_hovered", False)
+                    if sb_cmp:
+                        cx_i = (in_w // 2) if in_w <= 54 else 23
+                        px1, py1, px2, py2 = in_x + max(4, cx_i - 17), cur_y + 2, in_x + min(in_w - 4, cx_i + 17), cur_y + h_step - 2
+                    else:
+                        cx_i = in_w // 2
+                        px1, py1, px2, py2 = in_x + 4, cur_y + 2, in_x + in_w - 4, cur_y + h_step - 2
+                    if visible and (act or hov):
+                        pill_pts = round_rectangle_points(px1, py1, px2, py2, RADIUS_BTN)
+                        c.coords(nav["pill"], *pill_pts)
+                        c.itemconfigure(
+                            nav["pill"],
+                            state="normal",
+                            fill=THEME["nav_active_fill"] if act else "#171e2b",
+                            outline=THEME["nav_active_border"] if act else THEME["border"],
+                        )
+                    else:
+                        c.itemconfigure(nav["pill"], state="hidden")
                     c.itemconfigure(nav["icon"], state="normal" if (visible and sb_cmp) else "hidden")
                     if visible and sb_cmp:
-                        c.coords(nav["icon"], in_x + in_w // 2, cur_y + h_step // 2)
+                        c.coords(nav["icon"], in_x + cx_i, cur_y + h_step // 2)
+                        cnt_v = int(nav.get("count_num", 0))
+                        if cnt_v > 0:
+                            dx = in_x + cx_i + 7
+                            c.coords(nav["pip"], dx, cur_y + 5, dx + 7, cur_y + 12)
+                            c.itemconfigure(nav["pip"], state="normal")
+                        else:
+                            c.itemconfigure(nav["pip"], state="hidden")
+                    else:
+                        c.itemconfigure(nav["pip"], state="hidden")
                     lbl_st = "normal" if (visible and not sb_cmp) else "hidden"
                     c.itemconfigure(nav["lbl"], state=lbl_st)
                     c.itemconfigure(nav["cnt"], state=lbl_st)
@@ -3858,283 +4469,161 @@ class _WindowResizeOverlay:
                 cur_y += h_step
 
             st_vis = "normal" if not sb_cmp else "hidden"
-            for sk in ("st_div", "st_title", "st_path", "st_btn_bg", "st_btn_txt"):
+            for sk in ("st_div", "st_title", "st_path", "st_btn_img"):
                 c.itemconfigure(it[sk], state=st_vis)
-            if not sb_cmp:
+            c.itemconfigure(it["sb_cfolder_img"], state="normal" if sb_cmp else "hidden")
+            if sb_cmp:
+                c.coords(it["sb_cfolder_img"], in_x + 6, bot_top + 20)
+            else:
                 c.coords(it["st_div"], in_x + 12, bot_top + 1, in_x + in_w - 12, bot_top + 1)
                 btn_h = 26 if compact_rows else 28
+                btn_w = max(40, in_w - 20)
                 btn_y = bot_top + (max(22, bot_h - btn_h - 4) if compact_rows else 48)
-                c.coords(it["st_btn_bg"], in_x + 10, btn_y, in_x + in_w - 10, btn_y + btn_h)
-                c.coords(it["st_btn_txt"], in_x + in_w // 2, btn_y + btn_h // 2)
+                open_ph = self._get_live_btn_photo("open", btn_w, btn_h, RADIUS_BTN, "secondary_card", snap["open_folder_txt"], "folder", "normal")
+                c.coords(it["st_btn_img"], in_x + 10, btn_y)
+                c.itemconfigure(it["st_btn_img"], image=open_ph)
                 if compact_rows:
+                    t_str = f"{snap['storage_title']}:"
                     c.coords(it["st_title"], in_x + 12, bot_top + 12)
-                    tw_st = self._measure_raw(snap["storage_title"] + ": ", (FONT_FAMILY, 8))
+                    c.itemconfigure(it["st_title"], text=t_str)
+                    tw_st = self._measure_raw(t_str + " ", (FONT_FAMILY, 8))
                     c.coords(it["st_path"], in_x + 12 + tw_st, bot_top + 12)
                 else:
                     c.coords(it["st_title"], in_x + 12, bot_top + 15)
+                    c.itemconfigure(it["st_title"], text=snap["storage_title"])
                     c.coords(it["st_path"], in_x + 12, bot_top + 32)
+                c.itemconfigure(it["st_path"], text=snap["storage_path"])
 
-        # Header Row
-        title_sz = 14 if rw < 620 else 16
-        c.coords(it["hdr_title"], rx, 35)
-        c.itemconfigure(it["hdr_title"], font=(FONT_DISPLAY, title_sz, "bold"))
-        title_w = self._measure_raw(snap["page_title"], (FONT_DISPLAY, title_sz, "bold"))
-        add_tw = self._measure_raw(snap["add_txt"], (FONT_DISPLAY, 9, "bold"))
-        add_w = max(86, add_tw + 44)
-        add_x2 = rx + rw
-        add_x1 = add_x2 - add_w
-        c.coords(it["add_bg"], add_x1, 17, add_x2, 55)
-        if "add_ic" in it:
-            c.coords(it["add_ic"], add_x1 + 18, 36)
-            c.coords(it["add_txt"], add_x1 + 31, 36)
-        else:
-            c.coords(it["add_txt"], add_x1 + 14, 36)
-        opts_x2 = add_x1 - 8
-        opts_x1 = opts_x2 - 38
-        c.coords(it["opts_bg"], opts_x1, 17, opts_x2, 55)
-        c.coords(it["opts_ic"], (opts_x1 + opts_x2) // 2, 36)
+        # Header Row (using shared compute_header_layout + 3-slice Search + alpha-masked buttons)
+        title_sz_init = 14 if rw < 620 else 16
+        title_w = self._measure_raw(snap["page_title"], (FONT_DISPLAY, title_sz_init, "bold"))
+        add_w, add_h = snap["add_w"], snap["add_h"]
+        opts_w, opts_h = snap["opts_w"], snap["opts_h"]
+        title_sz, sw_cap = compute_header_layout(rw, title_w, add_w, opts_w)
 
-        avail_s = rw - title_w - add_w - 38 - 28
-        sw_cap = max(135, min(260, avail_s))
+        c.coords(it["hdr_title"], rx + 3, 36)
+        c.itemconfigure(it["hdr_title"], font=(FONT_DISPLAY, title_sz, "bold"), text=snap["page_title"])
+
+        add_x1 = (rx + rw) - add_w
+        add_y1 = 16 + max(0, (40 - add_h) // 2)
+        add_ph = self._get_live_btn_photo("add", add_w, add_h, RADIUS_BTN, "primary", snap["add_txt"], "add", "normal")
+        c.coords(it["add_img"], add_x1, add_y1)
+        c.itemconfigure(it["add_img"], image=add_ph)
+
+        opts_x1 = add_x1 - 8 - opts_w
+        opts_y1 = 16 + max(0, (40 - opts_h) // 2)
+        c.coords(it["opts_img"], opts_x1, opts_y1)
+
+        s_h = snap["search_h"]
+        s_lw = snap["search_lw"]
+        s_rw = snap["search_rw"]
         sx2 = opts_x1 - 8
-        sx1 = max(rx + title_w + 8, sx2 - sw_cap)
-        c.coords(it["search_bg"], sx1, 17, sx2, 55)
-        if "search_ic" in it:
-            c.coords(it["search_ic"], sx1 + 17, 36)
-        c.coords(it["search_txt"], sx1 + 32, 36)
-        c.itemconfigure(it["search_txt"], text=self._fit_text(snap["search_txt"], max(24, sx2 - sx1 - 44), FONT_BODY))
+        sx1 = sx2 - max(s_lw + s_rw + 1, sw_cap)
+        s_y1 = 16 + max(0, (40 - s_h) // 2)
+        mid_w = max(1, (sx2 - sx1) - s_lw - s_rw)
+        c.coords(it["search_left_img"], sx1, s_y1)
+        c.coords(it["search_mid_img"], sx1 + s_lw, s_y1)
+        mid_ph = self._get_search_mid_photo(mid_w)
+        if mid_ph is not None:
+            c.itemconfigure(it["search_mid_img"], image=mid_ph)
+        c.coords(it["search_right_img"], sx2 - s_rw, s_y1)
 
-        # Contextual Toolbar
-        c.coords(it["ctx_sel"], rx, 192)
-        clean_w = max(86, self._measure_raw(snap["clean_txt"], (FONT_DISPLAY, 8, "bold")) + 24)
-        del_w = max(72, self._measure_raw(snap["del_txt"], (FONT_DISPLAY, 8, "bold")) + 24)
-        p_w = max(72, self._measure_raw(snap["pause_txt"], (FONT_DISPLAY, 8, "bold")) + 24)
-        cx = rx + rw
-        c.coords(it["ctx_c_bg"], cx - clean_w, 177, cx, 207)
-        c.coords(it["ctx_c_txt"], cx - clean_w // 2, 192)
-        cx -= clean_w + 8
-        c.coords(it["ctx_sep"], cx, 183, cx, 201)
-        cx -= 8
-        c.coords(it["ctx_d_bg"], cx - del_w, 177, cx, 207)
-        c.coords(it["ctx_d_txt"], cx - del_w // 2, 192)
-        cx -= del_w + 8
-        c.coords(it["ctx_p_bg"], cx - p_w, 177, cx, 207)
-        c.coords(it["ctx_p_txt"], cx - p_w // 2, 192)
+        c.coords(it["search_txt"], sx1 + 33, 36)
+        if snap["has_query"]:
+            disp_s = self._fit_text(snap["search_query"], max(20, (sx2 - sx1) - 64), FONT_BODY)
+            c.itemconfigure(it["search_txt"], text=disp_s, fill=THEME["text_primary"])
+            c.coords(it["search_clear"], sx2 - 16, 36)
+            c.itemconfigure(it["search_clear"], state="normal")
+        elif snap["search_focused"]:
+            c.itemconfigure(it["search_txt"], text="", fill=THEME["text_primary"])
+            c.itemconfigure(it["search_clear"], state="hidden")
+        else:
+            ph_full = snap["search_ph"]
+            short_ph = ("Cari..." if "Cari" in ph_full else "Search...") if sw_cap <= 140 else ph_full
+            disp_s = self._fit_text(short_ph, max(20, (sx2 - sx1) - 64), FONT_BODY)
+            c.itemconfigure(it["search_txt"], text=disp_s, fill=THEME["text_secondary"])
+            c.itemconfigure(it["search_clear"], state="hidden")
 
-        # Transfer Strip
-        pad_sx = 22
-        col_gap = 24
-        num_w = self._measure_raw(snap["speed_num"], (FONT_DISPLAY, 20, "bold"))
-        unit_w = self._measure_raw(snap["speed_unit"], (FONT_DISPLAY, 10, "bold"))
-        left_w = max(self._measure_raw(snap["speed_title"], (FONT_DISPLAY, 8, "bold")), num_w + 6 + unit_w)
-        c1_w = max(self._measure_raw(snap["run_title"], (FONT_DISPLAY, 8, "bold")), self._measure_raw(snap["run_val"], (FONT_DISPLAY, 13, "bold")))
-        c2_w = max(self._measure_raw(snap["q_title"], (FONT_DISPLAY, 8, "bold")), self._measure_raw(snap["q_val"], (FONT_DISPLAY, 13, "bold")))
-        c3_w = max(self._measure_raw(snap["files_title"], (FONT_DISPLAY, 8, "bold")), self._measure_raw(snap["files_val"], (FONT_DISPLAY, 13, "bold")))
-        right_w = c1_w + col_gap + c2_w + col_gap + c3_w
-        show_spark = (rw - (2 * pad_sx) - left_w - right_w - 48) >= 210 and rw >= 640
-        if not show_spark and ((rw - (2 * pad_sx)) - left_w - right_w) < 36:
-            pad_sx, col_gap = 14, 14
-            right_w = c1_w + col_gap + c2_w + col_gap + c3_w
-        rx1_m = max(pad_sx + left_w + 14, rw - pad_sx - right_w)
-        spark_x1 = rx + pad_sx + left_w + 26
-        spark_w = (rx + rx1_m - 28) - spark_x1
-        show_spark = show_spark and spark_w >= 180
-        self.app.stat_bar._spark_visible = show_spark
+        # Contextual Toolbar (LEFT-aligned after selection label at exact packed spacing!)
+        ctx_mid_y = 176 + 16
+        cur_cx = rx
+        c.coords(it["ctx_sel"], cur_cx + 3, ctx_mid_y)
+        cur_cx += snap["sel_w"] + 10
 
+        p_w, p_h = snap["p_w"], snap["p_h"]
+        d_w, d_h = snap["d_w"], snap["d_h"]
+        c_w, c_h = snap["c_w"], snap["c_h"]
+
+        p_ph = self._get_live_btn_photo("p", p_w, p_h, RADIUS_BTN, "toolbar", snap["pause_txt"], snap["pause_icon"], snap["pause_state"])
+        c.coords(it["ctx_p_img"], cur_cx, ctx_mid_y - p_h // 2)
+        c.itemconfigure(it["ctx_p_img"], image=p_ph)
+        cur_cx += p_w + 6
+
+        d_ph = self._get_live_btn_photo("d", d_w, d_h, RADIUS_BTN, "danger", snap["del_txt"], "delete", snap["del_state"])
+        c.coords(it["ctx_d_img"], cur_cx, ctx_mid_y - d_h // 2)
+        c.itemconfigure(it["ctx_d_img"], image=d_ph)
+        cur_cx += d_w + 8
+
+        c.coords(it["ctx_sep"], cur_cx, ctx_mid_y - 9, cur_cx, ctx_mid_y + 9)
+        cur_cx += 1 + 8
+
+        c_ph = self._get_live_btn_photo("c", c_w, c_h, RADIUS_BTN, "toolbar", snap["clean_txt"], "clear", snap["clean_state"])
+        c.coords(it["ctx_c_img"], cur_cx, ctx_mid_y - c_h // 2)
+        c.itemconfigure(it["ctx_c_img"], image=c_ph)
+
+        # Transfer Strip (shared TransferStripPanel._compute_layout + _build_sparkline_photo!)
+        lay = self.app.stat_bar._compute_layout(rw, 92)
+        pad_sx = lay["pad_x"]
+        self.app.stat_bar._spark_visible = lay["show_spark"]
         smid_y = 70 + 46
         c.coords(it["sp_t"], rx + pad_sx, smid_y - 17)
+        c.itemconfigure(it["sp_t"], text=snap["speed_title"])
         c.coords(it["sp_n"], rx + pad_sx, smid_y + 10)
-        c.coords(it["sp_u"], rx + pad_sx + num_w + 5, smid_y + 15)
+        c.itemconfigure(it["sp_n"], text=snap["speed_num"])
+        c.coords(it["sp_u"], rx + pad_sx + lay["num_w"] + 5, smid_y + 15)
+        c.itemconfigure(it["sp_u"], text=snap["speed_unit"])
 
-        if show_spark:
-            vals = snap["history"] or [0.0] * 60
-            max_v = max(vals)
-            base_max = max(max_v * 1.15, 1024.0)
-            usable_h = 51
-            n = max(2, len(vals))
-            pts: list[float] = []
-            for idx_s, v in enumerate(vals):
-                pts.append(spark_x1 + 2 + (idx_s / max(1, n - 1)) * max(4, spark_w - 4))
-                ratio = 0.0 if max_v <= 0.0 else min(1.0, max(0.0, float(v) / base_max))
-                pts.append(88 + usable_h * (1.0 - ratio))
-            c.coords(it["sp_line"], *pts)
-            c.itemconfigure(it["sp_line"], state="normal", fill=THEME["accent_glow"] if max_v > 0 else "#2a5d73")
-        else:
-            c.itemconfigure(it["sp_line"], state="hidden")
+        if lay["show_spark"] and lay["spark_w"] >= 180:
+            spark_h = max(36, 92 - 32)
+            sx = rx + lay["spark_x1"]
+            sw_cur = lay["spark_w"]
+            sy = 70 + ((92 - spark_h) // 2) + 2
+            hist = snap["history"] or [0.0] * 60
+            hist_sig = tuple(round(float(v), 1) for v in hist[-60:])
+            s_key = (sw_cur, spark_h, hist_sig)
+            sp_ph = self._spark_cache.get(s_key)
+            if sp_ph is None:
+                base_pil_entry = self._spark_cache.get(("__base_pil__", spark_h, hist_sig))
+                if base_pil_entry is not None and self._last_dims != (0, 0) and getattr(self.app.root, "_window_resizing", False):
+                    from PIL import Image, ImageTk
 
-        cx_m = rx + rx1_m
-        for idx_m, col_w_m in enumerate((c1_w, c2_w, c3_w)):
-            c.coords(it[f"st_c{idx_m}_t"], cx_m, smid_y - 13)
-            c.coords(it[f"st_c{idx_m}_v"], cx_m, smid_y + 10)
-            cx_m += col_w_m + col_gap
-
-        # Table interior + live column reflow (strictly clipped within [ix, vp_right])
-        tpad = 10
-        ix = rx + tpad
-        iy = tc_y + tpad
-        iw = max(40, rw - 2 * tpad)
-        ih = max(40, (body_bot - tc_y) - 2 * tpad)
-        vw = max(40, iw - snap["sb_col_w"])
-        vp_right = ix + vw
-        hdr_h = 32
-        vp_y = iy + hdr_h
-        vp_h = max(20, ih - hdr_h)
-
-        col_keys = snap["col_keys"]
-        cols = _SidebarTransitionOverlay._fit_cols_for_vw(snap["base_cols"], col_keys, vw)
-        c.coords(it["tbl_hdr_line"], ix + 4, iy + hdr_h - 1, max(ix + 4, ix + iw - 4), iy + hdr_h - 1)
-        col_x: dict[str, int] = {}
-        cur_cx = ix
-        hdr_font = (FONT_DISPLAY, 8, "bold")
-        for idx_c, k in enumerate(col_keys):
-            cw_k = cols[k]
-            col_x[k] = cur_cx
-            raw_title = snap["base_cols"][k].get("title", k.title()).upper()
-            anchor = snap["base_cols"][k].get("anchor", tk.W)
-            col_right = cur_cx + cw_k
-            vis_left = cur_cx + 10
-            vis_right = min(col_right, vp_right) - 6
-            avail_hdr = vis_right - vis_left
-            if cur_cx >= vp_right - 18 or avail_hdr < 18:
-                c.itemconfigure(it["tbl_hdr_txts"][idx_c], state="hidden")
+                    sp_ph = ImageTk.PhotoImage(base_pil_entry.resize((sw_cur, spark_h), Image.Resampling.BILINEAR), master=self.canvas)
+                else:
+                    sp_ph = self.app.stat_bar._build_sparkline_photo(sw_cur, spark_h, hist)
+                    if sp_ph is not None and getattr(self.app.stat_bar, "_spark_pil", None) is not None:
+                        self._spark_cache[("__base_pil__", spark_h, hist_sig)] = self.app.stat_bar._spark_pil
+                if sp_ph is not None:
+                    if len(self._spark_cache) >= 48:
+                        self._spark_cache.clear()
+                        if getattr(self.app.stat_bar, "_spark_pil", None) is not None:
+                            self._spark_cache[("__base_pil__", spark_h, hist_sig)] = self.app.stat_bar._spark_pil
+                    self._spark_cache[s_key] = sp_ph
+            if sp_ph is not None:
+                c.coords(it["sp_img"], sx, sy)
+                c.itemconfigure(it["sp_img"], image=sp_ph, state="normal")
             else:
-                if anchor == tk.E and col_right <= vp_right:
-                    tx = col_right - 14
-                    use_anchor = tk.E
-                elif anchor == tk.CENTER and col_right <= vp_right:
-                    tx = cur_cx + cw_k // 2
-                    use_anchor = tk.CENTER
-                else:
-                    tx = cur_cx + 14
-                    use_anchor = tk.W
-                    avail_hdr = max(0, vis_right - tx)
-                disp_title = self._fit_text(raw_title, max(12, avail_hdr), hdr_font)
-                c.itemconfigure(it["tbl_hdr_txts"][idx_c], state="normal", text=disp_title, anchor=use_anchor)
-                c.coords(it["tbl_hdr_txts"][idx_c], tx, iy + hdr_h // 2)
-            show_d = (cur_cx + cw_k) < (vp_right - 2)
-            c.itemconfigure(it["tbl_hdr_divs"][idx_c], state="normal" if show_d else "hidden")
-            if show_d:
-                c.coords(it["tbl_hdr_divs"][idx_c], cur_cx + cw_k, iy + 6, cur_cx + cw_k, iy + hdr_h - 6)
-            cur_cx += cw_k
-
-        if snap["is_empty"]:
-            ecx = ix + vw // 2
-            ecy = vp_y + vp_h // 2
-            ecw = min(420, max(180, vw - 24))
-            ech = 176
-            c.coords(it["empty_box"], ecx - ecw // 2, ecy - ech // 2, ecx + ecw // 2, ecy + ech // 2)
-            c.coords(it["empty_ic"], ecx, ecy - 44)
-            c.coords(it["empty_t"], ecx, ecy - 10)
-            c.coords(it["empty_d"], ecx, ecy + 15)
+                c.itemconfigure(it["sp_img"], state="hidden")
         else:
-            rh = snap["rh"]
-            name_spec = (FONT_DISPLAY, 9, "bold")
-            status_spec = (FONT_DISPLAY, 8, "bold")
-            url_spec = (FONT_DISPLAY, 8)
-            for row_obj in self._row_pool:
-                rd = row_obj["data"]
-                ry_top = vp_y + rd["y_off"]
-                mid_r = ry_top + rh // 2
-                vis = (ry_top >= vp_y) and (ry_top + rh - 4 <= vp_y + vp_h)
-                sel = rd["selected"]
-                if not vis:
-                    if row_obj.get("last_vis") is not False:
-                        row_obj["last_vis"] = False
-                        for hk in ("bg", "pip", "sep", "icon", "name", "size", "dot", "status", "p_bg", "p_fill", "p_txt", "speed", "url"):
-                            c.itemconfigure(row_obj[hk], state="hidden")
-                    continue
-                row_obj["last_vis"] = True
-                c.itemconfigure(row_obj["bg"], state="normal" if sel else "hidden")
-                c.itemconfigure(row_obj["pip"], state="normal" if sel else "hidden")
-                c.itemconfigure(row_obj["sep"], state="hidden" if sel else "normal")
-                if sel:
-                    c.coords(row_obj["bg"], ix + 4, ry_top + 2, max(ix + 8, vp_right - 4), ry_top + rh - 2)
-                    c.coords(row_obj["pip"], ix + 4, ry_top + 6, ix + 7, ry_top + rh - 6)
-                else:
-                    c.coords(row_obj["sep"], ix + 12, ry_top + rh - 1, max(ix + 12, vp_right - 12), ry_top + rh - 1)
+            c.itemconfigure(it["sp_img"], state="hidden")
 
-                nx = col_x["name"] + 14
-                avail_name_w = min(cols["name"] - 48, vp_right - (nx + 24) - 6)
-                if nx >= vp_right - 14:
-                    c.itemconfigure(row_obj["icon"], state="hidden")
-                    c.itemconfigure(row_obj["name"], state="hidden")
-                else:
-                    c.itemconfigure(row_obj["icon"], state="normal")
-                    c.coords(row_obj["icon"], nx, mid_r)
-                    if avail_name_w >= 14:
-                        c.itemconfigure(row_obj["name"], state="normal")
-                        c.coords(row_obj["name"], nx + 24, mid_r)
-                        dn = self._fit_text(rd["name"], avail_name_w, name_spec)
-                        if dn != row_obj["last_name"]:
-                            c.itemconfigure(row_obj["name"], text=dn)
-                            row_obj["last_name"] = dn
-                    else:
-                        c.itemconfigure(row_obj["name"], state="hidden")
+        for idx_m, (col_xm, ct_m, cv_m) in enumerate(lay["cols"]):
+            c.coords(it[f"st_c{idx_m}_t"], rx + col_xm, smid_y - 13)
+            c.itemconfigure(it[f"st_c{idx_m}_t"], text=ct_m)
+            c.coords(it[f"st_c{idx_m}_v"], rx + col_xm, smid_y + 10)
+            c.itemconfigure(it[f"st_c{idx_m}_v"], text=cv_m)
 
-                size_rx = col_x["size"] + cols["size"] - 14
-                if col_x["size"] >= vp_right - 20 or size_rx > vp_right - 4:
-                    c.itemconfigure(row_obj["size"], state="hidden")
-                else:
-                    c.itemconfigure(row_obj["size"], state="normal")
-                    c.coords(row_obj["size"], size_rx, mid_r)
-
-                st_lx = col_x["status"] + 14
-                if st_lx >= vp_right - 10:
-                    c.itemconfigure(row_obj["dot"], state="hidden")
-                    c.itemconfigure(row_obj["status"], state="hidden")
-                else:
-                    c.itemconfigure(row_obj["dot"], state="normal")
-                    c.coords(row_obj["dot"], st_lx, mid_r)
-                    avail_st_w = min(col_x["status"] + cols["status"], vp_right) - (st_lx + 12) - 4
-                    if avail_st_w >= 16:
-                        ds = self._fit_text(rd["status"], avail_st_w, status_spec)
-                        c.itemconfigure(row_obj["status"], state="normal", text=ds)
-                        c.coords(row_obj["status"], st_lx + 12, mid_r)
-                    else:
-                        c.itemconfigure(row_obj["status"], state="hidden")
-
-                bx = col_x["progress"] + 14
-                by = mid_r - 3
-                avail_prog = vp_right - bx - 4
-                if avail_prog < 12:
-                    c.itemconfigure(row_obj["p_bg"], state="hidden")
-                    c.itemconfigure(row_obj["p_fill"], state="hidden")
-                    c.itemconfigure(row_obj["p_txt"], state="hidden")
-                else:
-                    bar_w_vis = min(64, avail_prog)
-                    bar_r = bx + bar_w_vis
-                    c.itemconfigure(row_obj["p_bg"], state="normal")
-                    c.coords(row_obj["p_bg"], bx, by, bar_r, by + 7)
-                    if rd["pct_f"] > 0:
-                        fw = max(1, min(bar_w_vis, int(64 * rd["pct_f"])))
-                        c.itemconfigure(row_obj["p_fill"], state="normal")
-                        c.coords(row_obj["p_fill"], bx, by, min(bar_r, bx + fw), by + 7)
-                    else:
-                        c.itemconfigure(row_obj["p_fill"], state="hidden")
-                    if bx + 72 + 26 <= vp_right - 2:
-                        c.itemconfigure(row_obj["p_txt"], state="normal")
-                        c.coords(row_obj["p_txt"], bx + 72, mid_r)
-                    else:
-                        c.itemconfigure(row_obj["p_txt"], state="hidden")
-
-                spd_rx = col_x["speed"] + cols["speed"] - 14
-                if col_x["speed"] >= vp_right - 20 or spd_rx > vp_right - 4:
-                    c.itemconfigure(row_obj["speed"], state="hidden")
-                else:
-                    c.itemconfigure(row_obj["speed"], state="normal")
-                    c.coords(row_obj["speed"], spd_rx, mid_r)
-
-                url_lx = col_x["url"] + 14
-                avail_url_w = vp_right - url_lx - 14
-                if avail_url_w < 24:
-                    c.itemconfigure(row_obj["url"], state="hidden")
-                else:
-                    c.itemconfigure(row_obj["url"], state="normal")
-                    c.coords(row_obj["url"], url_lx, mid_r)
-                    du = self._fit_text(rd["url"], avail_url_w, url_spec)
-                    if du != row_obj["last_url"]:
-                        c.itemconfigure(row_obj["url"], text=du)
-                        row_obj["last_url"] = du
+        # Single-source Table via GlassTableView.paint_overlay_table (Requirement #3)
+        self._paint_table(win_w, win_h)
 
         # Statusbar
         sb_top = win_h - 29
@@ -4183,9 +4672,15 @@ class _WindowResizeOverlay:
                 except Exception:
                     pass
             self._items.clear()
-            self._row_pool.clear()
+            self._tbl_ov_state.clear()
             self._nav_pool.clear()
             self._photos.clear()
+            self._backdrop_photos.clear()
+            self._crop_pils.clear()
+            self._crop_sigs.clear()
+            self._dyn_btn_photos.clear()
+            self._spark_cache.clear()
+            self._rim_cache.clear()
             self._bg_caps.clear()
             self._snap.clear()
             self._fit_cache.clear()
@@ -5330,9 +5825,7 @@ class IDMGUIApp:
                 self._cached_add_reqw = self.btn_add.winfo_reqwidth() if self.btn_add else 100
             add_w = self._cached_add_reqw
             opts_w = 38
-            # Overhead gaps: title->search (12), opts padx(8), add padx(8)
-            avail = w - title_w - add_w - opts_w - 28
-            target_w = max(135, min(260, avail))
+            _font_sz, target_w = compute_header_layout(w, title_w, add_w, opts_w)
             self.search_entry_capsule.resize(target_w)
         except Exception:
             pass
@@ -5396,6 +5889,9 @@ class IDMGUIApp:
             all_tasks = self.queue.list_tasks() if hasattr(self, "queue") else []
             has_finished = any(t.status == TaskStatus.COMPLETED for t in all_tasks)
             self.btn_clean.config(state="normal" if has_finished else "disabled")
+        ov_res = getattr(self, "_resize_overlay", None)
+        if ov_res is not None and ov_res.active:
+            ov_res.sync_live()
 
     def _on_options_saved(self, new_lang: str):
         cur_l = getattr(self, "_active_lang", None) or self.settings.get_language()
@@ -6248,6 +6744,9 @@ class IDMGUIApp:
         )
         if hasattr(self, "lbl_status_ipc") and self.lbl_status_ipc:
             self.lbl_status_ipc.config(text=tr("statusbar_ipc"))
+        ov_res = getattr(self, "_resize_overlay", None)
+        if ov_res is not None and ov_res.active:
+            ov_res.sync_live()
         self.root.after(1000, self._tick_ui)
 
     def _get_selected_task_id(self) -> Optional[str]:

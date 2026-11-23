@@ -153,31 +153,53 @@ def test_host_app_native_messaging_handling(monkeypatch):
     assert resp_data.get("status") == "ok"
 
 
-def test_brave_browser_native_messaging_registration():
+def test_brave_browser_native_messaging_registration(tmp_path):
     import os
+    import shutil
     import winreg
     from scripts.register_extension import register_host, update_manifest_target_path
 
     base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    manifest = os.path.join(base_dir, "manifests", "com.justpressdownload.host.json")
+    src_manifest = os.path.join(base_dir, "manifests", "com.justpressdownload.host.json")
+    tmp_manifest = str(tmp_path / "com.justpressdownload.host.json")
+    shutil.copy2(src_manifest, tmp_manifest)
     host_exe = os.path.join(base_dir, "JustPressDownloadHost.exe")
     ext_dir = os.path.join(base_dir, "extension")
 
-    update_manifest_target_path(manifest, host_exe, ext_dir)
-    with open(manifest, "r", encoding="utf-8") as f:
-        data = json.load(f)
-    assert "allowed_origins" in data
-    # At least one candidate origin matches
-    assert any("pbhnaclienkiinppjnpfdhohagnpkjoj" in orig for orig in data["allowed_origins"])
+    key_paths = (
+        r"Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\com.justpressdownload.host",
+        r"Software\BraveSoftware\Brave\NativeMessagingHosts\com.justpressdownload.host",
+    )
+    prev_vals = {}
+    for kp in key_paths:
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, kp) as k:
+                prev_vals[kp] = winreg.QueryValueEx(k, "")[0]
+        except OSError:
+            prev_vals[kp] = None
 
-    # Test registering for Brave
-    ok_brave = register_host("brave", "com.justpressdownload.host", manifest)
-    assert ok_brave is True
-    ok_brave_alt = register_host("brave_alt", "com.justpressdownload.host", manifest)
-    assert ok_brave_alt is True
+    try:
+        update_manifest_target_path(tmp_manifest, host_exe, ext_dir)
+        with open(tmp_manifest, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        assert "allowed_origins" in data
+        assert any("pbhnaclienkiinppjnpfdhohagnpkjoj" in orig for orig in data["allowed_origins"])
 
-    # Verify HKCU registry key actually points to manifest
-    key_path = r"Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\com.justpressdownload.host"
-    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path) as k:
-        val, _ = winreg.QueryValueEx(k, "")
-        assert os.path.normpath(val) == os.path.normpath(manifest)
+        ok_brave = register_host("brave", "com.justpressdownload.host", tmp_manifest)
+        assert ok_brave is True
+        ok_brave_alt = register_host("brave_alt", "com.justpressdownload.host", tmp_manifest)
+        assert ok_brave_alt is True
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_paths[0]) as k:
+            val, _ = winreg.QueryValueEx(k, "")
+            assert os.path.normpath(val) == os.path.normpath(tmp_manifest)
+    finally:
+        for kp, old_v in prev_vals.items():
+            try:
+                if old_v is not None:
+                    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, kp) as k:
+                        winreg.SetValue(k, "", winreg.REG_SZ, old_v)
+                else:
+                    winreg.DeleteKey(winreg.HKEY_CURRENT_USER, kp)
+            except OSError:
+                pass

@@ -786,20 +786,28 @@ def get_hd_icon_image(name: str, size: int = 15, dimmed: bool = False) -> Option
                 outline=col,
                 fill=col,
             )
-        elif name == "settings":  # Crisp 8-tooth outline gear cogwheel
+        elif name == "settings":  # Crisp 8-tooth connected cogwheel gear silhouette
             col = THEME["text_secondary"]
             cx, cy = s * 0.5, s * 0.5
-            r_in, r_out = s * 0.26, s * 0.42
-            lw = max(2, int(s * 0.10))
+            r_ring = s * 0.27
+            r_base = s * 0.23
+            r_out = s * 0.44
+            half_base = s * 0.085
+            half_tip = s * 0.062
             for i in range(8):
                 ang = i * math.pi / 4.0
-                x1 = cx + (r_out - s * 0.06) * math.cos(ang)
-                y1 = cy + (r_out - s * 0.06) * math.sin(ang)
-                x2 = cx + r_out * math.cos(ang)
-                y2 = cy + r_out * math.sin(ang)
-                d.line([(x1, y1), (x2, y2)], fill=col, width=max(2, int(s * 0.13)))
-            d.ellipse([cx - r_in, cy - r_in, cx + r_in, cy + r_in], outline=col, width=lw)
-            d.ellipse([cx - s * 0.11, cy - s * 0.11, cx + s * 0.11, cy + s * 0.11], outline=col, width=max(1, int(s * 0.08)))
+                ca, sa = math.cos(ang), math.sin(ang)
+                px_perp, py_perp = -sa, ca
+                pts = [
+                    (cx + r_base * ca - half_base * px_perp, cy + r_base * sa - half_base * py_perp),
+                    (cx + r_base * ca + half_base * px_perp, cy + r_base * sa + half_base * py_perp),
+                    (cx + r_out * ca + half_tip * px_perp, cy + r_out * sa + half_tip * py_perp),
+                    (cx + r_out * ca - half_tip * px_perp, cy + r_out * sa - half_tip * py_perp),
+                ]
+                d.polygon(pts, fill=col)
+            d.ellipse([cx - r_ring, cy - r_ring, cx + r_ring, cy + r_ring], fill=col)
+            r_hole = s * 0.135
+            d.ellipse([cx - r_hole, cy - r_hole, cx + r_hole, cy + r_hole], fill=(0, 0, 0, 0))
         elif name == "more":  # Double chevron
             lw = max(2, int(s * 0.12))
             d.line([(s * 0.28, s * 0.25), (s * 0.52, s * 0.50), (s * 0.28, s * 0.75)], fill=THEME["text_secondary"], width=lw)
