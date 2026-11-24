@@ -692,6 +692,12 @@ def _measure_overlay_vs_settled_areas(root: tk.Tk, app: IDMGUIApp) -> tuple[dict
         "table": _widget_bbox_rel(app.table_container, root),
         "statusbar": _widget_bbox_rel(app.statusbar_outer, root),
     }
+    if getattr(app, "details_panel", None) is not None and app.details_panel.cur_width > 0 and app.details_panel.winfo_ismapped():
+        det_box = _widget_bbox_rel(app.details_panel, root)
+        areas["details"] = det_box
+        if app.details_panel.overlay_mode:
+            tx1, ty1, _tx2, ty2 = areas["table"]
+            areas["table_left"] = (tx1, ty1, max(tx1 + 10, det_box[0] - 2), ty2)
 
     app._force_win32_repaint()
     root.update()
@@ -878,7 +884,10 @@ def test_overlay_parity_scenarios():
                 time.sleep(0.015)
 
             diffs, _im_s, _im_o = _measure_overlay_vs_settled_areas(root, app)
-            for area_name in ("sidebar", "header", "transfer_strip", "contextual_toolbar", "statusbar"):
+            req_areas = ["sidebar", "header", "transfer_strip", "contextual_toolbar", "statusbar"]
+            if sc in ("selected_rows", "mixed_long_selected"):
+                req_areas.append("details")
+            for area_name in req_areas:
                 assert diffs[area_name] <= 0.50, (
                     f"[scenario={sc}] {area_name} diff={diffs[area_name]:.3f}% > 0.50% (all={diffs})"
                 )
@@ -1067,3 +1076,67 @@ def test_overlay_inherits_glass_table_cell_renderer():
         if app._resize_overlay.active:
             app._resize_overlay.finish(restore_ui=False, resume_shimmer=False)
         _close_app(root, app)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Win32 PrintWindow Details parity test")
+def test_overlay_parity_details_sizes_and_dpis():
+    """Verifies resize-overlay pixel parity with Details panel (single/multi/hidden)
+    across 1280x800, 1040x650, and 840x500 at 100%, 125%, and 150% DPI."""
+    import idm_gui.theme as theme_mod
+    from collections import deque
+
+    orig_dpi = theme_mod.get_window_dpi
+    try:
+        cases = (
+            (1280, 800, 96),
+            (1040, 650, 96),
+            (840, 500, 96),
+            (1040, 650, 120),
+            (840, 500, 120),
+            (1040, 650, 144),
+            (840, 500, 144),
+        )
+        modes = ("details_single", "details_multi", "details_hidden")
+        for w, h, dpi_val in cases:
+            theme_mod.get_window_dpi = lambda window=None, _d=dpi_val: _d
+            root, app = _create_isolated_app(f"{w}x{h}+30+30", tk_scaling=dpi_val / 72.0)
+            try:
+                _populate_deterministic_tasks(app)
+                app.speed_history = deque([2e6, 5e6, 9e6, 12e6] * 15, maxlen=60)
+                app._tick_ui()
+                children = app.tree.get_children("")
+
+                for mode in modes:
+                    if mode == "details_single":
+                        app.tree.selection_set(children[0])
+                    elif mode == "details_multi":
+                        app.tree.selection_set(*children[:2])
+                    else:
+                        app.tree.selection_clear()
+                    app._sync_contextual_toolbar(allow_animate=False)
+                    for _ in range(6):
+                        root.update()
+                        time.sleep(0.015)
+
+                    diffs, _im_s, _im_o = _measure_overlay_vs_settled_areas(root, app)
+                    check_areas = ["sidebar", "header", "transfer_strip", "contextual_toolbar", "statusbar"]
+                    if mode in ("details_single", "details_multi"):
+                        check_areas.append("details")
+                        if w >= 1040:
+                            check_areas.append("table")
+                        else:
+                            check_areas.append("table_left")
+                    elif w >= 1040:
+                        check_areas.append("table")
+
+                    for area_name in check_areas:
+                        assert diffs[area_name] <= 0.50, (
+                            f"[{w}x{h} @ {dpi_val}dpi, {mode}] {area_name} diff={diffs[area_name]:.3f}% > 0.50% (all={diffs})"
+                        )
+
+                    if app._resize_overlay.active:
+                        app._resize_overlay.finish(restore_ui=True, resume_shimmer=False)
+            finally:
+                _close_app(root, app)
+    finally:
+        theme_mod.get_window_dpi = orig_dpi

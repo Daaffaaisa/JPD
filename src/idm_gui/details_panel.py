@@ -1,0 +1,1117 @@
+"""Liquid Glass Details Panel (Stage E) + single-source overlay renderer."""
+
+from __future__ import annotations
+
+import math
+import os
+import time
+import tkinter as tk
+import tkinter.font as tkfont
+from typing import Any, Callable, Optional
+
+from idm_gui.glass_table import _ICON_PREFIX_RE, _STATUS_PREFIX_RE, extract_ext_label
+from idm_gui.i18n import tr
+from idm_gui.theme import (
+    FONT_CODE,
+    FONT_DISPLAY,
+    FONT_FAMILY,
+    GLASS_BORDER_RGBA,
+    GLASS_FILL_RGBA,
+    RADIUS_BTN,
+    RADIUS_PANEL,
+    RADIUS_SM,
+    RADIUS_TILE,
+    THEME,
+    Tooltip,
+    get_hd_icon_image,
+    get_widget_root_coords,
+    get_window_dpi,
+    interpolate_color,
+    is_opaque_mode,
+    render_button_rgba,
+    round_rectangle_points,
+)
+from idm_scheduler.queue import TaskStatus
+
+DETAILS_PANEL_WIDTH = 296
+DETAILS_DOCK_MIN_WIN_W = 900
+DETAILS_CENTER_MIN_W = 420
+
+_TILE_PIL_CACHE: dict[tuple[str, int, Optional[int]], Any] = {}
+_BTN_PIL_CACHE: dict[tuple[Any, ...], Any] = {}
+
+
+def _format_bytes_compact(num_bytes: int) -> str:
+    n = max(0, int(num_bytes))
+    if n < 1024:
+        return f"{n} B"
+    if n < 1024 * 1024:
+        return f"{n / 1024:.1f} KB"
+    if n < 1024 * 1024 * 1024:
+        return f"{n / (1024 * 1024):.1f} MB"
+    return f"{n / (1024 * 1024 * 1024):.2f} GB"
+
+
+def _format_eta_compact(rem_bytes: int, speed_bps: float) -> str:
+    if speed_bps <= 0.0 or rem_bytes <= 0:
+        return "—"
+    secs = max(1, int(rem_bytes / speed_bps))
+    if secs < 60:
+        inner = tr("eta_sec", v=secs)
+    elif secs < 3600:
+        inner = tr("eta_min", v=max(1, secs // 60))
+    else:
+        hrs = secs // 3600
+        mins = (secs % 3600) // 60
+        inner = f"{tr('eta_hr', v=hrs)} {tr('eta_min', v=mins)}" if mins else tr("eta_hr", v=hrs)
+    return f"~{inner}"
+
+
+def _format_save_to_short(folder_path: str) -> str:
+    norm = os.path.normpath(folder_path).replace("\\", "/").strip("/")
+    parts = [p for p in norm.split("/") if p and not p.endswith(":")]
+    if len(parts) >= 2:
+        return f"{parts[-2]}/{parts[-1]}"
+    if parts:
+        return parts[-1]
+    return folder_path or "Downloads"
+
+
+def get_large_ext_tile_pil(ext_label: str, size: int = 52, badge_count: Optional[int] = None) -> Any:
+    """Generates and caches a crisp 2x-SSAA extension or multi-select tile PIL RGBA image."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    label = (ext_label or "FILE").upper()[:4]
+    key = (label, size, badge_count)
+    cached = _TILE_PIL_CACHE.get(key)
+    if cached is not None:
+        return cached
+
+    scale = 2
+    s = size * scale
+    rad = min(RADIUS_TILE + 2, max(6, size // 4)) * scale
+    im = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+
+    if badge_count is not None:
+        d.rounded_rectangle(
+            [0, 0, s - 1, s - 1],
+            radius=rad,
+            fill=(86, 204, 242, 34),
+            outline=(86, 204, 242, 92),
+            width=scale,
+        )
+        disp = str(badge_count) if badge_count <= 999 else "999+"
+        px_sz = (20 if len(disp) <= 2 else 16) * scale
+        txt_col = (86, 204, 242, 255)
+    else:
+        d.rounded_rectangle(
+            [0, 0, s - 1, s - 1],
+            radius=rad,
+            fill=(255, 255, 255, 18),
+            outline=(255, 255, 255, 26),
+            width=scale,
+        )
+        disp = label
+        px_sz = (15 if len(disp) <= 3 else 12) * scale
+        if size <= 42:
+            px_sz = int(px_sz * 0.85)
+        txt_col = (170, 181, 199, 255)
+
+    win_fonts = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
+    font_obj = None
+    for fname in ("segoeuib.ttf", "segoeui.ttf", "arialbd.ttf"):
+        fp = os.path.join(win_fonts, fname)
+        if os.path.exists(fp):
+            try:
+                font_obj = ImageFont.truetype(fp, px_sz)
+                break
+            except Exception:
+                pass
+    if font_obj is None:
+        font_obj = ImageFont.load_default()
+
+    try:
+        d.text((s // 2, s // 2), disp, font=font_obj, fill=txt_col, anchor="mm")
+    except Exception:
+        d.text((s // 4, s // 3), disp, font=font_obj, fill=txt_col)
+
+    out = im.resize((size, size), Image.Resampling.LANCZOS)
+    if len(_TILE_PIL_CACHE) > 96:
+        _TILE_PIL_CACHE.clear()
+    _TILE_PIL_CACHE[key] = out
+    return out
+
+
+def wrap_lines_to_width(text: str, max_px: int, font_obj: Any, max_lines: int = 3) -> list[str]:
+    """Wraps text cleanly on word boundaries, splitting long tokens char-by-char."""
+    raw = (text or "").strip()
+    if not raw or max_px <= 16 or max_lines <= 0:
+        return [raw] if raw else [""]
+
+    def _meas(s: str) -> int:
+        try:
+            return int(font_obj.measure(s))
+        except Exception:
+            return len(s) * 7
+
+    lines: list[str] = []
+    cur = ""
+    i = 0
+    n = len(raw)
+    while i < n:
+        ch = raw[i]
+        cand = cur + ch
+        if _meas(cand) <= max_px or not cur:
+            cur = cand
+            i += 1
+            continue
+        # Prefer breaking at last whitespace inside cur
+        sp = cur.rfind(" ")
+        if sp > 0:
+            lines.append(cur[:sp].rstrip())
+            cur = cur[sp + 1 :]
+        else:
+            lines.append(cur)
+            cur = ""
+        if len(lines) >= max_lines:
+            break
+
+    if len(lines) < max_lines and cur:
+        lines.append(cur)
+
+    # If remaining unconsumed chars exist, add ellipsis to final line
+    if i < n and lines:
+        last = lines[-1]
+        while last and _meas(last + "…") > max_px:
+            last = last[:-1]
+        lines[-1] = (last + "…") if last else "…"
+    return lines or [""]
+
+
+def build_details_snapshot(app: Any, tasks: list[Any], lang: str = "en") -> dict[str, Any]:
+    """Builds the pure data view-model for single, multi, or hidden Details panel state."""
+    if not tasks:
+        return {"mode": "hidden", "sel_sig": ()}
+
+    if len(tasks) == 1:
+        t = tasks[0]
+        raw_name = os.path.basename(t.output_path) if t.output_path else (t.url or "download")
+        fname = _ICON_PREFIX_RE.sub("", raw_name).strip() or "download"
+        ext_label = extract_ext_label(fname, t.url or "")
+
+        st = t.status
+        if st == TaskStatus.DOWNLOADING:
+            st_lbl = _STATUS_PREFIX_RE.sub("", tr("status_downloading", lang=lang)).strip()
+            st_col = THEME["status_downloading"]
+            kind = "downloading"
+        elif st == TaskStatus.COMPLETED:
+            st_lbl = _STATUS_PREFIX_RE.sub("", tr("status_completed", lang=lang)).strip()
+            st_col = THEME["status_completed"]
+            kind = "completed"
+        elif st == TaskStatus.PAUSED:
+            st_lbl = _STATUS_PREFIX_RE.sub("", tr("status_paused", lang=lang)).strip()
+            st_col = THEME["status_paused"]
+            kind = "paused"
+        elif st == TaskStatus.FAILED:
+            st_lbl = _STATUS_PREFIX_RE.sub("", tr("status_failed", lang=lang)).strip()
+            st_col = THEME["status_failed"]
+            kind = "failed"
+        elif st == TaskStatus.CANCELLED:
+            st_lbl = _STATUS_PREFIX_RE.sub("", tr("status_failed", lang=lang)).strip()
+            st_col = THEME["status_failed"]
+            kind = "cancelled"
+        else:
+            st_lbl = _STATUS_PREFIX_RE.sub("", tr("status_queued", lang=lang)).strip()
+            st_col = THEME["status_queued"]
+            kind = "queued"
+
+        tot = max(0, int(getattr(t, "total_bytes", 0) or 0))
+        done = max(0, int(getattr(t, "bytes_downloaded", 0) or 0))
+        if st == TaskStatus.COMPLETED and tot > 0:
+            done = tot
+            pct = 1.0
+        elif st == TaskStatus.COMPLETED:
+            pct = 1.0
+        elif tot > 0:
+            pct = max(0.0, min(1.0, done / tot))
+        else:
+            pct = 0.0
+
+        speed_bps = float(app.task_speeds.get(t.task_id, 0.0)) if st == TaskStatus.DOWNLOADING else 0.0
+        speed_txt = f"{_format_bytes_compact(int(speed_bps))}/s" if st == TaskStatus.DOWNLOADING else "—"
+        eta_txt = _format_eta_compact(tot - done, speed_bps) if (st == TaskStatus.DOWNLOADING and tot > done and speed_bps > 0.0) else "—"
+        size_txt = _format_bytes_compact(tot) if tot > 0 else "—"
+        if tot > 0:
+            prog_sub = tr("det_progress_of", lang=lang, done=_format_bytes_compact(done), total=_format_bytes_compact(tot))
+        elif done > 0:
+            prog_sub = _format_bytes_compact(done)
+        else:
+            prog_sub = "—"
+
+        raw_dir = os.path.dirname(t.output_path) if t.output_path else ""
+        if not raw_dir and hasattr(app, "settings") and hasattr(app, "_detect_category"):
+            cat = app._detect_category(t.url or "", fname)
+            raw_dir = app.settings.get_category_path(cat)
+        elif not raw_dir and hasattr(app, "settings"):
+            raw_dir = app.settings.get_category_path("General")
+        save_short = _format_save_to_short(raw_dir)
+
+        can_pause = st in (TaskStatus.DOWNLOADING, TaskStatus.QUEUED)
+        can_resume = st in (TaskStatus.PAUSED, TaskStatus.FAILED, TaskStatus.CANCELLED)
+        if can_pause:
+            primary_mode = "pause"
+        elif can_resume:
+            primary_mode = "resume"
+        else:
+            primary_mode = "disabled"
+
+        return {
+            "mode": "single",
+            "lang": lang,
+            "sel_sig": ("single", t.task_id),
+            "task_id": t.task_id,
+            "filename": fname,
+            "ext_label": ext_label,
+            "kind": kind,
+            "status_text": st_lbl,
+            "status_color": st_col,
+            "pct_frac": pct,
+            "progress_sub": prog_sub,
+            "speed_text": speed_txt,
+            "time_left_text": eta_txt,
+            "size_text": size_txt,
+            "save_to_full": raw_dir,
+            "save_to_short": save_short,
+            "source_url": t.url or "",
+            "primary_mode": primary_mode,
+            "hdr_title": tr("det_title", lang=lang),
+            "lbl_speed": tr("det_speed", lang=lang),
+            "lbl_eta": tr("det_time_left", lang=lang),
+            "lbl_size": tr("det_size", lang=lang),
+            "lbl_save": tr("det_save_to", lang=lang),
+            "lbl_source": tr("det_source", lang=lang),
+            "lbl_pause": tr("tb_pause", lang=lang),
+            "lbl_resume": tr("tb_resume", lang=lang),
+            "lbl_folder": tr("det_folder", lang=lang),
+            "lbl_copied": tr("det_copied", lang=lang),
+        }
+
+    # Multi-select summary
+    tot_all = sum(max(0, int(getattr(t, "total_bytes", 0) or 0)) for t in tasks)
+    done_all = sum(
+        max(0, int(getattr(t, "total_bytes", 0) or 0))
+        if t.status == TaskStatus.COMPLETED and (getattr(t, "total_bytes", 0) or 0) > 0
+        else max(0, int(getattr(t, "bytes_downloaded", 0) or 0))
+        for t in tasks
+    )
+    cnt_active = sum(1 for t in tasks if t.status in (TaskStatus.DOWNLOADING, TaskStatus.QUEUED))
+    cnt_paused = sum(1 for t in tasks if t.status == TaskStatus.PAUSED)
+    cnt_failed = sum(1 for t in tasks if t.status in (TaskStatus.FAILED, TaskStatus.CANCELLED))
+    cnt_done = sum(1 for t in tasks if t.status == TaskStatus.COMPLETED)
+
+    parts_summary = []
+    if cnt_active:
+        parts_summary.append(tr("det_multi_active", lang=lang, count=cnt_active))
+    if cnt_paused:
+        parts_summary.append(tr("det_multi_paused", lang=lang, count=cnt_paused))
+    if cnt_failed:
+        parts_summary.append(tr("det_multi_failed", lang=lang, count=cnt_failed))
+    if cnt_done:
+        parts_summary.append(tr("det_multi_completed", lang=lang, count=cnt_done))
+
+    if cnt_active > 0:
+        primary_mode = "pause"
+    elif (cnt_paused + cnt_failed) > 0:
+        primary_mode = "resume"
+    else:
+        primary_mode = "disabled"
+
+    return {
+        "mode": "multi",
+        "lang": lang,
+        "sel_sig": ("multi", tuple(t.task_id for t in tasks)),
+        "count": len(tasks),
+        "title_text": tr("sel_count", lang=lang, count=len(tasks)),
+        "subtitle_text": " · ".join(parts_summary) if parts_summary else "",
+        "total_size_text": _format_bytes_compact(tot_all) if tot_all > 0 else "—",
+        "downloaded_text": _format_bytes_compact(done_all),
+        "primary_mode": primary_mode,
+        "hdr_title": tr("det_title", lang=lang),
+        "lbl_total_size": tr("det_multi_total_size", lang=lang),
+        "lbl_downloaded": tr("det_multi_downloaded", lang=lang),
+        "lbl_hint": tr("det_multi_hint", lang=lang),
+        "lbl_pause": tr("tb_pause", lang=lang),
+        "lbl_resume": tr("tb_resume", lang=lang),
+        "lbl_remove": tr("tb_remove", lang=lang),
+    }
+
+
+def _fade_hex(col_hex: str, alpha: float, base_hex: str = THEME["surface"]) -> str:
+    if alpha >= 0.999:
+        return col_hex
+    return interpolate_color(base_hex, col_hex, max(0.0, min(1.0, alpha)))
+
+
+def _get_faded_tile_photo(canvas: tk.Canvas, cache: dict[Any, Any], ext_label: str, size: int, alpha: float, badge_count: Optional[int]) -> Any:
+    from PIL import ImageTk
+
+    ab = round(max(0.0, min(1.0, float(alpha))), 2)
+    key = ("tile", ext_label, size, ab, badge_count)
+    ph = cache.get(key)
+    if ph is not None:
+        return ph
+    pil = get_large_ext_tile_pil(ext_label, size=size, badge_count=badge_count)
+    if ab < 0.99:
+        pil = pil.copy()
+        r_ch, g_ch, b_ch, a_ch = pil.split()
+        a_ch = a_ch.point(lambda p: int(p * ab))
+        pil.putalpha(a_ch)
+    ph = ImageTk.PhotoImage(pil, master=canvas)
+    if len(cache) > 128:
+        cache.clear()
+    cache[key] = ph
+    return ph
+
+
+def _get_faded_btn_photo(
+    canvas: tk.Canvas,
+    cache: dict[Any, Any],
+    w: int,
+    h: int,
+    r: int,
+    kind: str,
+    text: str,
+    icon_name: Optional[str],
+    state: str,
+    dpi: int,
+    hovered: bool,
+    alpha: float,
+) -> Any:
+    from PIL import ImageTk
+
+    ab = round(max(0.0, min(1.0, float(alpha))), 2)
+    key = ("btn", w, h, r, kind, text, icon_name, state, dpi, hovered, ab)
+    ph = cache.get(key)
+    if ph is not None:
+        return ph
+    pil = render_button_rgba(w, h, r, kind, text, icon_name, state=state, dpi=dpi, hovered=hovered, fade_alpha=ab)
+    ph = ImageTk.PhotoImage(pil, master=canvas)
+    if len(cache) > 128:
+        cache.clear()
+    cache[key] = ph
+    return ph
+
+
+def _ensure_details_pool(canvas: tk.Canvas, state: dict[str, Any], tags: str):
+    if state.get("items"):
+        return
+    f_hdr = (FONT_DISPLAY, 7, "bold")
+    f_name = (FONT_DISPLAY, 11, "bold")
+    f_stat = (FONT_DISPLAY, 9)
+    f_sub = (FONT_FAMILY, 9)
+    f_kv_v = (FONT_DISPLAY, 9, "bold")
+    f_code = FONT_CODE
+
+    it: dict[str, Any] = {
+        "hdr_lbl": canvas.create_text(0, 0, text="", fill=THEME["text_tertiary"], font=f_hdr, anchor=tk.NW, state="hidden", tags=tags),
+        "btn_close": canvas.create_image(0, 0, anchor=tk.NW, state="hidden", tags=tags),
+        "hero_tile": canvas.create_image(0, 0, anchor=tk.NW, state="hidden", tags=tags),
+        "hero_title": canvas.create_text(0, 0, text="", fill=THEME["text_primary"], font=f_name, anchor=tk.NW, state="hidden", tags=tags),
+        "hero_dot": canvas.create_oval(0, 0, 6, 6, fill=THEME["status_downloading"], outline="", state="hidden", tags=tags),
+        "hero_status": canvas.create_text(0, 0, text="", fill=THEME["status_downloading"], font=f_stat, anchor=tk.W, state="hidden", tags=tags),
+        "prog_trough": canvas.create_polygon([0, 0, 10, 0, 10, 7, 0, 7], smooth=True, fill=THEME["progress_bg"], outline="", state="hidden", tags=tags),
+        "prog_fill": canvas.create_polygon([0, 0, 10, 0, 10, 7, 0, 7], smooth=True, fill=THEME["status_downloading"], outline="", state="hidden", tags=tags),
+        "prog_sub": canvas.create_text(0, 0, text="", fill=THEME["text_secondary"], font=f_sub, anchor=tk.NW, state="hidden", tags=tags),
+        "div_line": canvas.create_line(0, 0, 10, 0, fill=THEME["glass_border"], width=1, state="hidden", tags=tags),
+        "kv_lbls": [
+            canvas.create_text(0, 0, text="", fill=THEME["text_muted"], font=f_sub, anchor=tk.NW, state="hidden", tags=tags)
+            for _ in range(4)
+        ],
+        "kv_vals": [
+            canvas.create_text(0, 0, text="", fill=THEME["text_primary"], font=f_kv_v, anchor=tk.NE, state="hidden", tags=tags)
+            for _ in range(4)
+        ],
+        "src_hdr": canvas.create_text(0, 0, text="", fill=THEME["text_tertiary"], font=f_hdr, anchor=tk.NW, state="hidden", tags=tags),
+        "copied_badge": canvas.create_text(0, 0, text="", fill=THEME["accent_primary"], font=(FONT_DISPLAY, 8, "bold"), anchor=tk.NE, state="hidden", tags=tags),
+        "src_box": canvas.create_polygon([0, 0, 10, 0, 10, 10, 0, 10], smooth=True, fill=THEME["input_bg"], outline=THEME["glass_border"], width=1, state="hidden", tags=tags),
+        "src_txt": canvas.create_text(0, 0, text="", fill=THEME["text_secondary"], font=f_code, anchor=tk.NW, state="hidden", tags=tags),
+        "multi_hint": canvas.create_text(0, 0, text="", fill=THEME["text_muted"], font=f_sub, anchor=tk.NW, state="hidden", tags=tags),
+        "btn_primary": canvas.create_image(0, 0, anchor=tk.NW, state="hidden", tags=tags),
+        "btn_secondary": canvas.create_image(0, 0, anchor=tk.NW, state="hidden", tags=tags),
+        "btn_copy": canvas.create_image(0, 0, anchor=tk.NW, state="hidden", tags=tags),
+    }
+    state["items"] = it
+    state.setdefault("photos", {})
+    state.setdefault("fonts", {})
+
+
+def _get_font(canvas: tk.Canvas, state: dict[str, Any], spec: tuple[Any, ...]) -> tkfont.Font:
+    fonts = state.setdefault("fonts", {})
+    f = fonts.get(spec)
+    if f is None:
+        f = tkfont.Font(root=canvas, font=spec)
+        fonts[spec] = f
+    return f
+
+
+def paint_details_surface(
+    canvas: tk.Canvas,
+    state: dict[str, Any],
+    snap: dict[str, Any],
+    *,
+    ox: int,
+    oy: int,
+    pw: int,
+    ph: int,
+    dpi: int = 96,
+    content_alpha: float = 1.0,
+    overlay_mode: bool = False,
+    copied_active: bool = False,
+    hover_btn: Optional[str] = None,
+    tags: str = "det_fg",
+) -> dict[str, tuple[int, int, int, int]]:
+    """Single-source pure Canvas painter for Details Panel & Window Resize Overlay."""
+    _ensure_details_pool(canvas, state, tags)
+    it = state["items"]
+    photos = state["photos"]
+    bounds: dict[str, tuple[int, int, int, int]] = {}
+
+    mode = snap.get("mode", "hidden")
+    if mode == "hidden" or pw < 80 or ph < 120 or content_alpha <= 0.02:
+        for k, item in it.items():
+            if isinstance(item, list):
+                for sub in item:
+                    canvas.itemconfigure(sub, state="hidden")
+            else:
+                canvas.itemconfigure(item, state="hidden")
+        return bounds
+
+    a = max(0.0, min(1.0, float(content_alpha)))
+    ultra_v = ph < 315
+    compact_v = ph < 360
+    pad_x = 14 if ultra_v else (16 if compact_v else 18)
+    top_y = oy + (10 if ultra_v else (12 if compact_v else 18))
+    bot_pad = 10 if ultra_v else (12 if compact_v else 18)
+    in_x = ox + pad_x
+    in_w = max(40, pw - (pad_x * 2))
+
+    # 1. Header ("DETAILS" + optional close X when overlay_mode)
+    canvas.coords(it["hdr_lbl"], in_x, top_y)
+    canvas.itemconfigure(
+        it["hdr_lbl"],
+        text=snap.get("hdr_title", "DETAILS"),
+        fill=_fade_hex(THEME["text_tertiary"], a),
+        state="normal",
+    )
+    if overlay_mode:
+        cb_sz = 22 if ultra_v else 24
+        cx1 = ox + pw - pad_x - cb_sz
+        cy1 = top_y - 4
+        c_ph = _get_faded_btn_photo(
+            canvas, photos, cb_sz, cb_sz, 7, "secondary_card", "", "close", "normal", dpi, hover_btn == "close", a
+        )
+        canvas.coords(it["btn_close"], cx1, cy1)
+        canvas.itemconfigure(it["btn_close"], image=c_ph, state="normal")
+        bounds["close"] = (cx1, cy1, cx1 + cb_sz, cy1 + cb_sz)
+    else:
+        canvas.itemconfigure(it["btn_close"], state="hidden")
+
+    cur_y = top_y + (18 if ultra_v else (20 if compact_v else 28))
+
+    # Bottom button dimensions (pinned cleanly at footer bottom)
+    btn_h = 28 if ultra_v else (30 if compact_v else 34)
+    btn_y = (oy + ph) - bot_pad - btn_h
+
+    if mode == "single":
+        tile_sz = 36 if ultra_v else (40 if compact_v else 52)
+        t_ph = _get_faded_tile_photo(canvas, photos, snap["ext_label"], tile_sz, a, badge_count=None)
+        canvas.coords(it["hero_tile"], in_x, cur_y)
+        canvas.itemconfigure(it["hero_tile"], image=t_ph, state="normal")
+
+        tx = in_x + tile_sz + (10 if ultra_v else 12)
+        t_avail_w = max(40, (in_x + in_w) - tx)
+        f_name_spec = (FONT_DISPLAY, 10 if compact_v else 11, "bold")
+        f_name = _get_font(canvas, state, f_name_spec)
+        name_lines = wrap_lines_to_width(snap["filename"], t_avail_w, f_name, max_lines=2 if compact_v else 3)
+        name_txt = "\n".join(name_lines)
+        canvas.coords(it["hero_title"], tx, cur_y + 1)
+        canvas.itemconfigure(
+            it["hero_title"],
+            text=name_txt,
+            font=f_name_spec,
+            fill=_fade_hex(THEME["text_primary"], a),
+            state="normal",
+        )
+        line_h = 15 if ultra_v else (16 if compact_v else 19)
+        st_y = cur_y + 2 + len(name_lines) * line_h + (7 if ultra_v else 8)
+        st_col = _fade_hex(snap["status_color"], a)
+        canvas.coords(it["hero_dot"], tx, st_y - 3, tx + 6, st_y + 3)
+        canvas.itemconfigure(it["hero_dot"], fill=st_col, state="normal")
+        canvas.coords(it["hero_status"], tx + 11, st_y)
+        canvas.itemconfigure(it["hero_status"], text=snap["status_text"], fill=st_col, state="normal")
+
+        hero_bot = max(cur_y + tile_sz, st_y + (6 if ultra_v else 8))
+        cur_y = hero_bot + (6 if ultra_v else (9 if compact_v else 15))
+
+        # Progress bar 7px + "105.0 MB of 200.0 MB"
+        bar_h = 6 if ultra_v else 7
+        trough_pts = round_rectangle_points(in_x, cur_y, in_x + in_w, cur_y + bar_h, 3)
+        canvas.coords(it["prog_trough"], *trough_pts)
+        canvas.itemconfigure(it["prog_trough"], fill=_fade_hex(THEME["progress_bg"], a), state="normal")
+
+        pct = max(0.0, min(1.0, float(snap.get("pct_frac", 0.0))))
+        if pct > 0.005:
+            fw = max(6, int(round(in_w * pct)))
+            fill_pts = round_rectangle_points(in_x, cur_y, min(in_x + in_w, in_x + fw), cur_y + bar_h, 3)
+            canvas.coords(it["prog_fill"], *fill_pts)
+            canvas.itemconfigure(it["prog_fill"], fill=st_col, state="normal")
+        else:
+            canvas.itemconfigure(it["prog_fill"], state="hidden")
+
+        cur_y += bar_h + (4 if ultra_v else (5 if compact_v else 8))
+        canvas.coords(it["prog_sub"], in_x, cur_y)
+        canvas.itemconfigure(
+            it["prog_sub"],
+            text=snap["progress_sub"],
+            fill=_fade_hex(THEME["text_secondary"], a),
+            state="normal",
+        )
+        cur_y += (14 if ultra_v else (17 if compact_v else 24))
+
+        # Hairline divider
+        canvas.coords(it["div_line"], in_x, cur_y, in_x + in_w, cur_y)
+        canvas.itemconfigure(it["div_line"], fill=_fade_hex(THEME["glass_border"], a), state="normal")
+        cur_y += (6 if ultra_v else (8 if compact_v else 14))
+
+        # Key-value rows (Speed, Time left, Size, Save to)
+        f_lbl = _get_font(canvas, state, (FONT_FAMILY, 9))
+        f_val = _get_font(canvas, state, (FONT_DISPLAY, 9, "bold"))
+        kv_rows = [
+            (snap["lbl_speed"], snap["speed_text"]),
+            (snap["lbl_eta"], snap["time_left_text"]),
+            (snap["lbl_size"], snap["size_text"]),
+            (snap["lbl_save"], snap["save_to_short"]),
+        ]
+        kv_step = 15 if ultra_v else (18 if compact_v else 24)
+        for idx, (kl, kv) in enumerate(kv_rows):
+            canvas.coords(it["kv_lbls"][idx], in_x, cur_y)
+            canvas.itemconfigure(it["kv_lbls"][idx], text=kl, fill=_fade_hex(THEME["text_muted"], a), state="normal")
+            kl_w = int(f_lbl.measure(kl))
+            val_max_w = max(40, in_w - kl_w - 12)
+            disp_v = wrap_lines_to_width(kv, val_max_w, f_val, max_lines=1)[0]
+            canvas.coords(it["kv_vals"][idx], in_x + in_w, cur_y)
+            canvas.itemconfigure(it["kv_vals"][idx], text=disp_v, fill=_fade_hex(THEME["text_primary"], a), state="normal")
+            cur_y += kv_step
+
+        cur_y += (2 if ultra_v else (4 if compact_v else 8))
+        canvas.itemconfigure(it["multi_hint"], state="hidden")
+
+        # SOURCE label + Copied badge + Sunken box with wrapped monospace URL
+        canvas.coords(it["src_hdr"], in_x, cur_y)
+        canvas.itemconfigure(
+            it["src_hdr"],
+            text=snap["lbl_source"],
+            fill=_fade_hex(THEME["text_tertiary"], a),
+            state="normal",
+        )
+        if copied_active:
+            canvas.coords(it["copied_badge"], in_x + in_w, cur_y - 1)
+            canvas.itemconfigure(
+                it["copied_badge"],
+                text=f"✓ {snap['lbl_copied']}",
+                fill=_fade_hex(THEME["accent_primary"], a),
+                state="normal",
+            )
+        else:
+            canvas.itemconfigure(it["copied_badge"], state="hidden")
+
+        cur_y += (12 if ultra_v else (14 if compact_v else 18))
+        box_max_bot = btn_y - (8 if ultra_v else (10 if compact_v else 14))
+        avail_box_h = max(26 if ultra_v else 32, box_max_bot - cur_y)
+        f_code = _get_font(canvas, state, FONT_CODE)
+        code_line_h = 13 if compact_v else 15
+        pad_box_v = 10 if ultra_v else 14
+        max_url_lines = max(1, min(3 if ultra_v else 5, (avail_box_h - pad_box_v) // code_line_h))
+        url_lines = wrap_lines_to_width(snap["source_url"], max(40, in_w - 20), f_code, max_lines=max_url_lines)
+        box_h = max(26 if ultra_v else 34, min(avail_box_h, len(url_lines) * code_line_h + (10 if ultra_v else 16)))
+        box_pts = round_rectangle_points(in_x, cur_y, in_x + in_w, cur_y + box_h, RADIUS_SM)
+        canvas.coords(it["src_box"], *box_pts)
+        canvas.itemconfigure(
+            it["src_box"],
+            fill=_fade_hex(THEME["input_bg"], a),
+            outline=_fade_hex(THEME["glass_border"], a),
+            state="normal",
+        )
+        canvas.coords(it["src_txt"], in_x + 10, cur_y + (5 if ultra_v else 8))
+        canvas.itemconfigure(
+            it["src_txt"],
+            text="\n".join(url_lines),
+            fill=_fade_hex(THEME["text_secondary"], a),
+            state="normal",
+        )
+
+        # Footer action buttons: Pause/Resume | Folder | Copy icon (34x34)
+        copy_w = btn_h
+        gap = 8
+        rem_w = max(80, in_w - copy_w - (gap * 2))
+        prim_w = rem_w // 2
+        sec_w = rem_w - prim_w
+
+        pmode = snap["primary_mode"]
+        if pmode == "resume":
+            p_txt, p_icon, p_state = snap["lbl_resume"], "resume", "normal"
+        elif pmode == "pause":
+            p_txt, p_icon, p_state = snap["lbl_pause"], "pause", "normal"
+        else:
+            p_txt, p_icon, p_state = snap["lbl_pause"], "pause", "disabled"
+
+        p_ph = _get_faded_btn_photo(
+            canvas, photos, prim_w, btn_h, RADIUS_BTN, "secondary_card", p_txt, p_icon, p_state, dpi, hover_btn == "primary", a
+        )
+        canvas.coords(it["btn_primary"], in_x, btn_y)
+        canvas.itemconfigure(it["btn_primary"], image=p_ph, state="normal")
+        if p_state != "disabled":
+            bounds["primary"] = (in_x, btn_y, in_x + prim_w, btn_y + btn_h)
+
+        sec_x = in_x + prim_w + gap
+        s_ph = _get_faded_btn_photo(
+            canvas, photos, sec_w, btn_h, RADIUS_BTN, "secondary_card", snap["lbl_folder"], "folder", "normal", dpi, hover_btn == "secondary", a
+        )
+        canvas.coords(it["btn_secondary"], sec_x, btn_y)
+        canvas.itemconfigure(it["btn_secondary"], image=s_ph, state="normal")
+        bounds["secondary"] = (sec_x, btn_y, sec_x + sec_w, btn_y + btn_h)
+
+        copy_x = sec_x + sec_w + gap
+        copy_icon = "clear" if copied_active else "copy"
+        cp_ph = _get_faded_btn_photo(
+            canvas, photos, copy_w, btn_h, RADIUS_BTN, "secondary_card", "", copy_icon, "normal", dpi, hover_btn == "copy", a
+        )
+        canvas.coords(it["btn_copy"], copy_x, btn_y)
+        canvas.itemconfigure(it["btn_copy"], image=cp_ph, state="normal")
+        bounds["copy"] = (copy_x, btn_y, copy_x + copy_w, btn_y + btn_h)
+
+    else:
+        # Multi-select summary view
+        tile_sz = 40 if compact_v else 52
+        t_ph = _get_faded_tile_photo(canvas, photos, "", tile_sz, a, badge_count=snap["count"])
+        canvas.coords(it["hero_tile"], in_x, cur_y)
+        canvas.itemconfigure(it["hero_tile"], image=t_ph, state="normal")
+
+        tx = in_x + tile_sz + 12
+        canvas.coords(it["hero_title"], tx, cur_y + 4)
+        canvas.itemconfigure(
+            it["hero_title"],
+            text=snap["title_text"],
+            font=(FONT_DISPLAY, 11, "bold"),
+            fill=_fade_hex(THEME["text_primary"], a),
+            state="normal",
+        )
+        canvas.itemconfigure(it["hero_dot"], state="hidden")
+        sub_txt = snap.get("subtitle_text", "")
+        if sub_txt:
+            f_stat = _get_font(canvas, state, (FONT_DISPLAY, 9))
+            sub_fit = wrap_lines_to_width(sub_txt, max(40, (in_x + in_w) - tx), f_stat, max_lines=2)
+            canvas.coords(it["hero_status"], tx, cur_y + 30)
+            canvas.itemconfigure(
+                it["hero_status"],
+                text="\n".join(sub_fit),
+                fill=_fade_hex(THEME["text_secondary"], a),
+                state="normal",
+            )
+        else:
+            canvas.itemconfigure(it["hero_status"], state="hidden")
+
+        for k_hide in ("prog_trough", "prog_fill", "prog_sub", "src_hdr", "copied_badge", "src_box", "src_txt", "btn_copy"):
+            canvas.itemconfigure(it[k_hide], state="hidden")
+
+        cur_y += tile_sz + (8 if ultra_v else (12 if compact_v else 18))
+        canvas.coords(it["div_line"], in_x, cur_y, in_x + in_w, cur_y)
+        canvas.itemconfigure(it["div_line"], fill=_fade_hex(THEME["glass_border"], a), state="normal")
+        cur_y += (8 if ultra_v else (10 if compact_v else 14))
+
+        multi_kvs = [
+            (snap["lbl_total_size"], snap["total_size_text"]),
+            (snap["lbl_downloaded"], snap["downloaded_text"]),
+        ]
+        for idx in range(4):
+            if idx < len(multi_kvs):
+                kl, kv = multi_kvs[idx]
+                canvas.coords(it["kv_lbls"][idx], in_x, cur_y)
+                canvas.itemconfigure(it["kv_lbls"][idx], text=kl, fill=_fade_hex(THEME["text_muted"], a), state="normal")
+                canvas.coords(it["kv_vals"][idx], in_x + in_w, cur_y)
+                canvas.itemconfigure(it["kv_vals"][idx], text=kv, fill=_fade_hex(THEME["text_primary"], a), state="normal")
+                cur_y += (17 if ultra_v else (20 if compact_v else 26))
+            else:
+                canvas.itemconfigure(it["kv_lbls"][idx], state="hidden")
+                canvas.itemconfigure(it["kv_vals"][idx], state="hidden")
+
+        cur_y += (4 if ultra_v else 6)
+        f_hint = _get_font(canvas, state, (FONT_FAMILY, 9))
+        hint_lines = wrap_lines_to_width(snap["lbl_hint"], in_w, f_hint, max_lines=2 if ultra_v else 3)
+        canvas.coords(it["multi_hint"], in_x, cur_y)
+        canvas.itemconfigure(
+            it["multi_hint"],
+            text="\n".join(hint_lines),
+            fill=_fade_hex(THEME["text_muted"], a),
+            state="normal",
+        )
+
+        # Footer: Pause/Resume | Remove (danger)
+        gap = 8
+        rem_w = max(80, in_w - gap)
+        prim_w = rem_w // 2
+        sec_w = rem_w - prim_w
+        pmode = snap["primary_mode"]
+        if pmode == "resume":
+            p_txt, p_icon, p_state = snap["lbl_resume"], "resume", "normal"
+        elif pmode == "pause":
+            p_txt, p_icon, p_state = snap["lbl_pause"], "pause", "normal"
+        else:
+            p_txt, p_icon, p_state = snap["lbl_pause"], "pause", "disabled"
+
+        p_ph = _get_faded_btn_photo(
+            canvas, photos, prim_w, btn_h, RADIUS_BTN, "secondary_card", p_txt, p_icon, p_state, dpi, hover_btn == "primary", a
+        )
+        canvas.coords(it["btn_primary"], in_x, btn_y)
+        canvas.itemconfigure(it["btn_primary"], image=p_ph, state="normal")
+        if p_state != "disabled":
+            bounds["primary"] = (in_x, btn_y, in_x + prim_w, btn_y + btn_h)
+
+        sec_x = in_x + prim_w + gap
+        r_ph = _get_faded_btn_photo(
+            canvas, photos, sec_w, btn_h, RADIUS_BTN, "danger", snap["lbl_remove"], "delete", "normal", dpi, hover_btn == "secondary", a
+        )
+        canvas.coords(it["btn_secondary"], sec_x, btn_y)
+        canvas.itemconfigure(it["btn_secondary"], image=r_ph, state="normal")
+        bounds["secondary"] = (sec_x, btn_y, sec_x + sec_w, btn_y + btn_h)
+
+    return bounds
+
+
+class LiquidGlassDetailsPanel(tk.Canvas):
+    """Floating right-hand Liquid Glass Details panel with smooth slide, fade-in, and cross-fade."""
+
+    def __init__(
+        self,
+        parent: tk.Widget,
+        *,
+        on_primary_action: Callable[[], Any],
+        on_folder_action: Callable[[], Any],
+        on_remove_action: Callable[[], Any],
+        on_copy_action: Callable[[], Any],
+        on_close_action: Callable[[], Any],
+        render_bg_fn: Callable[..., bool],
+        r: int = RADIUS_PANEL,
+    ):
+        bg_col = parent.cget("bg") if hasattr(parent, "cget") else THEME["bg_dark"]
+        super().__init__(parent, bg=bg_col, highlightthickness=0, bd=0, width=DETAILS_PANEL_WIDTH)
+        self.r = r
+        self._render_bg_fn = render_bg_fn
+        self._on_primary = on_primary_action
+        self._on_folder = on_folder_action
+        self._on_remove = on_remove_action
+        self._on_copy = on_copy_action
+        self._on_close = on_close_action
+
+        self._snap: dict[str, Any] = {"mode": "hidden", "sel_sig": ()}
+        self._paint_state: dict[str, Any] = {}
+        self._panel_cache_key: Optional[tuple[Any, ...]] = None
+        self._bg_alpha_key: Optional[float] = None
+        self._hover_btn: Optional[str] = None
+        self._pressed_btn: Optional[str] = None
+        self._button_bounds: dict[str, tuple[int, int, int, int]] = {}
+
+        # Animation state
+        self.cur_width: int = 0
+        self.target_width: int = 0
+        self.panel_alpha: float = 0.0
+        self.content_alpha: float = 0.0
+        self.overlay_mode: bool = False
+        self._copied_until: float = 0.0
+        self._copied_after_id: Optional[str] = None
+        self._slide_after_id: Optional[str] = None
+        self._xfade_after_id: Optional[str] = None
+        self._anim_gen: int = 0
+        self._xfade_gen: int = 0
+        self._animating: bool = False
+        self._redraw_after_id: Optional[str] = None
+        self._last_canvas_size: tuple[int, int] = (0, 0)
+
+        self.tooltip_obj = Tooltip(self, "")
+
+        self.bind("<Configure>", self._on_configure, add="+")
+        self.bind("<Motion>", self._on_motion, add="+")
+        self.bind("<Leave>", self._on_leave, add="+")
+        self.bind("<ButtonPress-1>", self._on_press, add="+")
+        self.bind("<ButtonRelease-1>", self._on_release, add="+")
+
+    @property
+    def copied_feedback_active(self) -> bool:
+        return time.perf_counter() < self._copied_until
+
+    @property
+    def is_visible_target(self) -> bool:
+        return self.target_width > 0 and self._snap.get("mode", "hidden") != "hidden"
+
+    @property
+    def button_bounds(self) -> dict[str, tuple[int, int, int, int]]:
+        return dict(self._button_bounds)
+
+    def get_snapshot(self) -> dict[str, Any]:
+        return dict(self._snap)
+
+    def _hit_button(self, x: int, y: int) -> Optional[str]:
+        for name, (x1, y1, x2, y2) in self._button_bounds.items():
+            if x1 <= x <= x2 and y1 <= y <= y2:
+                return name
+        return None
+
+    def _on_motion(self, event):
+        hit = self._hit_button(event.x, event.y)
+        if hit != self._hover_btn:
+            self._hover_btn = hit
+            self.configure(cursor="hand2" if hit else "")
+            self._update_hover_tooltip(hit)
+            self._redraw_fg()
+
+    def _update_hover_tooltip(self, hit: Optional[str]):
+        mode = self._snap.get("mode", "hidden")
+        if hit == "copy":
+            txt = tr("det_copied") if self.copied_feedback_active else tr("det_copy_tip")
+        elif hit == "close":
+            txt = tr("det_close_tip")
+        elif hit == "primary":
+            pmode = self._snap.get("primary_mode", "disabled")
+            txt = tr("tip_resume") if pmode == "resume" else tr("tip_pause")
+        elif hit == "secondary":
+            txt = tr("tip_delete") if mode == "multi" else tr("tip_folder")
+        else:
+            txt = ""
+        self.tooltip_obj.set_text(txt)
+        if not txt:
+            self.tooltip_obj._hide()
+
+    def _on_leave(self, _event=None):
+        self._pressed_btn = None
+        if self._hover_btn is not None:
+            self._hover_btn = None
+            self.configure(cursor="")
+            self._redraw_fg()
+
+    def _on_press(self, event):
+        hit = self._hit_button(event.x, event.y)
+        self._pressed_btn = hit
+
+    def _on_release(self, event):
+        hit = self._hit_button(event.x, event.y)
+        was = self._pressed_btn
+        self._pressed_btn = None
+        if hit and hit == was:
+            self._dispatch_button(hit)
+
+    def _dispatch_button(self, name: str):
+        mode = self._snap.get("mode", "hidden")
+        if name == "primary":
+            if self._snap.get("primary_mode", "disabled") != "disabled":
+                self._on_primary()
+        elif name == "secondary":
+            if mode == "multi":
+                self._on_remove()
+            elif mode == "single":
+                self._on_folder()
+        elif name == "copy" and mode == "single":
+            self._on_copy()
+            self.trigger_copied_feedback()
+        elif name == "close":
+            self._on_close()
+
+    def trigger_copied_feedback(self, duration_ms: int = 1500):
+        self._copied_until = time.perf_counter() + (duration_ms / 1000.0)
+        if self._copied_after_id is not None:
+            try:
+                self.after_cancel(self._copied_after_id)
+            except Exception:
+                pass
+            self._copied_after_id = None
+        self._redraw_fg()
+        try:
+            self._copied_after_id = self.after(duration_ms + 30, self._clear_copied_feedback)
+        except Exception:
+            pass
+
+    def _clear_copied_feedback(self):
+        self._copied_after_id = None
+        self._copied_until = 0.0
+        if self.winfo_exists():
+            self._redraw_fg()
+
+    def set_overlay_mode(self, overlay_mode: bool):
+        if overlay_mode != self.overlay_mode:
+            self.overlay_mode = overlay_mode
+            self._redraw_bg(force=False)
+            self._redraw_fg()
+
+    def update_live(self, snap: dict[str, Any]):
+        """Updates Details contents in-place with zero item destruction or flicker."""
+        self._snap = snap
+        self._redraw_fg()
+
+    def set_visual_state(
+        self,
+        *,
+        snap: dict[str, Any],
+        width: int,
+        panel_alpha: float,
+        content_alpha: float,
+        overlay_mode: bool,
+        redraw_bg: bool = True,
+    ):
+        self._snap = snap
+        self.cur_width = max(0, int(width))
+        self.panel_alpha = max(0.0, min(1.0, float(panel_alpha)))
+        self.content_alpha = max(0.0, min(1.0, float(content_alpha)))
+        self.overlay_mode = overlay_mode
+        if redraw_bg:
+            self._redraw_bg(force=False)
+        self._redraw_fg()
+
+    def cancel_animations(self):
+        self._anim_gen += 1
+        self._xfade_gen += 1
+        self._animating = False
+        for attr in ("_slide_after_id", "_xfade_after_id"):
+            aid = getattr(self, attr, None)
+            if aid is not None:
+                try:
+                    self.after_cancel(aid)
+                except Exception:
+                    pass
+                setattr(self, attr, None)
+
+    def _on_configure(self, _event=None):
+        w = self.winfo_width()
+        h = self.winfo_height()
+        if w < 12 or h < 12:
+            return
+        if (w, h) != self._last_canvas_size:
+            self._last_canvas_size = (w, h)
+            self._redraw_bg(force=False)
+            self._redraw_fg()
+
+    def _redraw_bg(self, force: bool = False):
+        w = self.winfo_width()
+        h = self.winfo_height()
+        if w < 12 or h < 12:
+            return
+        pa = max(0.0, min(1.0, self.panel_alpha))
+        if pa <= 0.02:
+            self.itemconfigure("card_bg", state="hidden")
+            return
+        self.itemconfigure("card_bg", state="normal")
+        # Keep tint constant so AmbientMeshEngine._tinted_mesh_cache is never evicted across animation frames.
+        base_tint = (12, 16, 25, 228) if self.overlay_mode else GLASS_FILL_RGBA
+        base_border = (
+            GLASS_BORDER_RGBA[0],
+            GLASS_BORDER_RGBA[1],
+            GLASS_BORDER_RGBA[2],
+            34 if self.overlay_mode else GLASS_BORDER_RGBA[3],
+        )
+        r_use = min(self.r, max(2, (min(w, h) - 2) // 2))
+        alpha_bucket = round(pa, 2)
+        if self._bg_alpha_key != (alpha_bucket, self.overlay_mode):
+            self._bg_alpha_key = (alpha_bucket, self.overlay_mode)
+            force = True
+
+        if pa >= 0.99:
+            self._render_bg_fn(
+                self,
+                w=w,
+                h=h,
+                r=r_use,
+                tint_rgba=base_tint,
+                border_rgba=base_border,
+                fast=self._animating,
+                force=force,
+                cache_attr="_panel_cache_key",
+            )
+            self.tag_lower("card_bg")
+            self.tag_raise("det_fg")
+            return
+
+        try:
+            from PIL import Image, ImageTk
+            from idm_gui.theme import AmbientMeshEngine
+
+            rx, ry, _, _ = get_widget_root_coords(self)
+            qrx = (max(0, rx) // 16) * 16
+            qry = (max(0, ry) // 16) * 16
+            f_key = ("fade", w, h, r_use, qrx, qry, alpha_bucket, self.overlay_mode, is_opaque_mode())
+            if not force and getattr(self, "_panel_cache_key", None) == f_key and getattr(self, "_panel_photo", None) is not None:
+                return
+
+            engine = AmbientMeshEngine.get_shared()
+            base_pil = engine.create_glass_panel_pil(
+                w=w,
+                h=h,
+                r=r_use,
+                root_x=qrx,
+                root_y=qry,
+                tint_rgba=base_tint,
+                border_rgba=base_border,
+                specular=True,
+                caustic=False,
+                fast=True,
+                opaque_bg=(10, 13, 20),
+            )
+            dark_base = Image.new("RGBA", (w, h), (10, 13, 20, 255))
+            comp = Image.alpha_composite(dark_base, base_pil) if base_pil.mode == "RGBA" else base_pil.convert("RGBA")
+            blended = Image.blend(dark_base, comp, pa)
+            self._panel_pil = blended  # type: ignore[attr-defined]
+            self._panel_photo = ImageTk.PhotoImage(blended, master=self)  # type: ignore[attr-defined]
+            self._panel_cache_key = f_key  # type: ignore[attr-defined]
+            if getattr(self, "_drag_frame_items", None) is not None:
+                self.itemconfigure("drag_frame", state="hidden")
+            old_bg = self.find_withtag("card_bg")
+            if len(old_bg) == 1 and self.type(old_bg[0]) == "image":
+                self.coords(old_bg[0], 0, 0)
+                self.itemconfigure(old_bg[0], image=self._panel_photo, state="normal")  # type: ignore[attr-defined]
+            else:
+                self.create_image(0, 0, image=self._panel_photo, anchor=tk.NW, tags="card_bg")  # type: ignore[attr-defined]
+                if old_bg:
+                    self.delete(*old_bg)
+            self.tag_lower("card_bg")
+            self.tag_raise("det_fg")
+        except Exception:
+            self._panel_cache_key = None
+
+    def _redraw_fg(self):
+        w = self.winfo_width()
+        h = self.winfo_height()
+        if w < 12 or h < 12:
+            return
+        dpi = get_window_dpi(self)
+        self._button_bounds = paint_details_surface(
+            self,
+            self._paint_state,
+            self._snap,
+            ox=0,
+            oy=0,
+            pw=w,
+            ph=h,
+            dpi=dpi,
+            content_alpha=self.content_alpha,
+            overlay_mode=self.overlay_mode,
+            copied_active=self.copied_feedback_active,
+            hover_btn=self._hover_btn,
+            tags="det_fg",
+        )
+        self.tag_raise("det_fg")
+
+    def refresh_surfaces(self, force: bool = False):
+        self._panel_cache_key = None
+        self._bg_alpha_key = None
+        if force:
+            self._paint_state.get("photos", {}).clear()
+        self._redraw_bg(force=True)
+        self._redraw_fg()

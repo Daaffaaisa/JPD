@@ -821,6 +821,16 @@ def get_hd_icon_image(name: str, size: int = 15, dimmed: bool = False) -> Option
             lw = max(2, int(s * 0.11))
             d.ellipse([s * 0.16, s * 0.16, s * 0.66, s * 0.66], outline=col, width=lw)
             d.line([(s * 0.60, s * 0.60), (s * 0.85, s * 0.85)], fill=col, width=max(2, int(s * 0.12)))
+        elif name == "copy":  # Crisp two overlapping rounded sheets
+            col = THEME["text_secondary"]
+            lw = max(2, int(s * 0.10))
+            d.rounded_rectangle([s * 0.34, s * 0.14, s * 0.84, s * 0.68], radius=s * 0.09, outline=col, width=lw)
+            d.rounded_rectangle([s * 0.16, s * 0.32, s * 0.66, s * 0.86], radius=s * 0.09, fill=(18, 23, 34, 255), outline=col, width=lw)
+        elif name == "close":  # Crisp close X
+            col = THEME["text_secondary"]
+            lw = max(2, int(s * 0.11))
+            d.line([(s * 0.24, s * 0.24), (s * 0.76, s * 0.76)], fill=col, width=lw)
+            d.line([(s * 0.76, s * 0.24), (s * 0.24, s * 0.76)], fill=col, width=lw)
 
         res = im.resize((size, size), Image.Resampling.LANCZOS)
         if dimmed:
@@ -856,6 +866,90 @@ def interpolate_color(c1_hex: str, c2_hex: str, t: float) -> str:
     g = int(g1 + (g2 - g1) * factor)
     b = int(b1 + (b2 - b1) * factor)
     return rgb_to_hex((r, g, b))
+
+
+def render_button_rgba(
+    w: int,
+    h: int,
+    r: int,
+    kind: str,
+    text: str,
+    icon_name: Optional[str],
+    state: str = "normal",
+    dpi: int = 96,
+    hovered: bool = False,
+    fade_alpha: float = 1.0,
+) -> Any:
+    """Crisp RGBA button pill renderer matching RoundedButton tokens (shared across overlays and canvas panels)."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    def _rgb(hx: str, a: int = 255) -> tuple[int, int, int, int]:
+        c = hx.lstrip("#")
+        return (int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16), a)
+
+    w = max(8, int(w))
+    h = max(8, int(h))
+    r = max(1, min(int(r), (min(w, h) - 2) // 2))
+    im = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+
+    if state == "disabled":
+        if kind == "danger":
+            fill_c, border_c, fg_c, glint_c = _rgb("#13141d"), _rgb("#271b24"), _rgb("#77414b"), None
+        else:
+            fill_c, border_c, fg_c, glint_c = _rgb(THEME["disabled_bg"]), _rgb(THEME["disabled_border"]), _rgb(THEME["disabled_text"]), None
+    elif kind == "primary":
+        bg_hex = THEME["accent_hover"] if hovered else THEME["accent_primary"]
+        bd_hex = THEME["accent_glow"] if hovered else THEME["accent_primary"]
+        fill_c, border_c, fg_c, glint_c = _rgb(bg_hex), _rgb(bd_hex), _rgb(THEME["accent_fg"]), _rgb("#a7e8fb")
+    elif kind == "danger":
+        bg_hex = THEME["danger_hover"] if hovered else THEME["danger_surface"]
+        bd_hex = THEME["danger_glow"] if hovered else THEME["danger_border"]
+        fill_c, border_c, fg_c, glint_c = _rgb(bg_hex), _rgb(bd_hex), _rgb(THEME["danger_text"]), _rgb(THEME["danger_rim"])
+    elif kind == "secondary_card":
+        bg_hex = THEME["secondary_hover"] if hovered else THEME["secondary_bg"]
+        bd_hex = THEME["accent_glow"] if hovered else THEME["glass_border"]
+        fill_c, border_c, fg_c, glint_c = _rgb(bg_hex), _rgb(bd_hex), _rgb(THEME["text_primary"]), _rgb(THEME["border_light"])
+    else:
+        bg_hex = THEME["secondary_hover"] if hovered else THEME["surface"]
+        bd_hex = THEME["accent_glow"] if hovered else THEME["glass_border"]
+        fill_c, border_c, fg_c, glint_c = _rgb(bg_hex), _rgb(bd_hex), _rgb(THEME["text_primary"]), _rgb(THEME["border_light"])
+
+    d.rounded_rectangle([1, 1, w - 2, h - 2], radius=r, fill=fill_c, outline=border_c, width=1)
+    if glint_c is not None and w > 2 * r + 4 and h > 10:
+        d.line([r + 2, 2, w - r - 2, 2], fill=glint_c, width=1)
+
+    icon_sz = 14 if kind == "secondary_card" else 15
+    ic_im = get_hd_icon_image(icon_name, size=icon_sz, dimmed=(state == "disabled")) if icon_name else None
+    pt_sz = 10 if kind == "primary" else (8 if kind == "secondary_card" else 9)
+    px_sz = max(10, int(round(pt_sz * dpi / 72.0)))
+    font_name = "segoeuib.ttf" if kind in ("primary", "secondary_card") else "segoeui.ttf"
+    try:
+        pil_font = ImageFont.truetype(os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts", font_name), px_sz)
+    except Exception:
+        pil_font = ImageFont.load_default()
+
+    tw = 0
+    if text:
+        bb = d.textbbox((0, 0), text, font=pil_font)
+        tw = max(0, bb[2] - bb[0])
+
+    if ic_im is not None and text:
+        content_w = icon_sz + 6 + tw
+        sx = max(8, (w - content_w) // 2)
+        im.alpha_composite(ic_im, (sx, (h - icon_sz) // 2))
+        d.text((sx + icon_sz + 6, h // 2), text, fill=fg_c, font=pil_font, anchor="lm")
+    elif ic_im is not None:
+        im.alpha_composite(ic_im, ((w - icon_sz) // 2, (h - icon_sz) // 2))
+    elif text:
+        d.text((w // 2, h // 2), text, fill=fg_c, font=pil_font, anchor="mm")
+
+    if fade_alpha < 0.999:
+        alpha_f = max(0.0, min(1.0, float(fade_alpha)))
+        r_ch, g_ch, b_ch, a_ch = im.split()
+        a_ch = a_ch.point(lambda p: int(p * alpha_f))
+        im.putalpha(a_ch)
+    return im
 
 
 class RoundedButton(tk.Canvas):
@@ -1153,11 +1247,18 @@ class RoundedButton(tk.Canvas):
                 super().config(cursor="hand2" if self.state != "disabled" else "arrow")
                 redraw_needed = True
 
+        padx_changed = False
+        if "padx" in kwargs:
+            new_padx = int(kwargs.pop("padx"))
+            if new_padx != self.padx:
+                self.padx = new_padx
+                padx_changed = True
+
         text_in = "text" in kwargs
         icon_in = "icon" in kwargs
         new_text = kwargs.pop("text") if text_in else self.text
         new_icon = kwargs.pop("icon") if icon_in else self.icon
-        if (text_in and new_text != self.text) or (icon_in and new_icon != self.icon):
+        if (text_in and new_text != self.text) or (icon_in and new_icon != self.icon) or padx_changed:
             self.text = new_text
             self.icon = new_icon
             try:

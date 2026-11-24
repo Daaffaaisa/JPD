@@ -1,0 +1,369 @@
+"""Stage E tests for Liquid Glass Details panel, narrow overlay, i18n, and animations."""
+
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import time
+import tkinter as tk
+from collections import deque
+import pytest
+
+ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+SRC_DIR = os.path.join(ROOT_DIR, "src")
+if SRC_DIR not in sys.path:
+    sys.path.insert(0, SRC_DIR)
+
+from idm_gui.app import IDMGUIApp
+from idm_gui.details_panel import DETAILS_PANEL_WIDTH
+from idm_gui.settings import settings
+from idm_scheduler.queue import TaskStatus
+
+
+def _create_app(geom: str = "1280x800+30+30", lang: str = "en", reduced_motion: bool = False):
+    tmp_dir = tempfile.mkdtemp(prefix="jpd_stage_e_")
+    settings.config_path = os.path.join(tmp_dir, "settings.json")
+    settings.data = {
+        "category_paths": {"General": os.path.join(tmp_dir, "Downloads", "General")},
+        "max_connections": 8,
+        "language": lang,
+        "reduced_motion": reduced_motion,
+        "opaque_mode": False,
+    }
+    os.makedirs(settings.data["category_paths"]["General"], exist_ok=True)
+    root = tk.Tk()
+    root.geometry(geom)
+    app = IDMGUIApp(root)
+    app.set_language(lang)
+    root.deiconify()
+    root.state("normal")
+    root.geometry(geom)
+    for _ in range(6):
+        root.update()
+        time.sleep(0.01)
+    return root, app, tmp_dir
+
+
+def _close_app(root, app):
+    try:
+        app.quit_app()
+    except Exception:
+        pass
+    try:
+        if root.winfo_exists():
+            root.destroy()
+    except Exception:
+        pass
+
+
+def _seed_tasks(app: IDMGUIApp, tmp_dir: str) -> dict[str, str]:
+    dl_dir = os.path.join(tmp_dir, "Downloads", "General")
+    os.makedirs(dl_dir, exist_ok=True)
+
+    t1 = app.queue.add_task(
+        url="https://cdn.example.com/releases/video-editing-suite-2026-win64-installer.exe?token=alpha998877",
+        output_path=os.path.join(dl_dir, "video-editing-suite-2026-win64-installer.exe"),
+    )
+    o1 = app.queue.get_task(t1)
+    o1.status = TaskStatus.DOWNLOADING
+    o1.total_bytes = 200 * 1024 * 1024
+    o1.bytes_downloaded = 105 * 1024 * 1024
+    app.task_speeds[t1] = 12.4 * 1024 * 1024
+    app.last_time[t1] = time.time()
+
+    t2 = app.queue.add_task(
+        url="https://releases.example.org/ubuntu-24.04-desktop-amd64.iso",
+        output_path=os.path.join(dl_dir, "ubuntu-24.04-desktop-amd64.iso"),
+    )
+    o2 = app.queue.get_task(t2)
+    o2.status = TaskStatus.PAUSED
+    o2.total_bytes = 100 * 1024 * 1024
+    o2.bytes_downloaded = 25 * 1024 * 1024
+
+    t3 = app.queue.add_task(
+        url="https://archive.example.org/docs/annual-report-2026.pdf",
+        output_path=os.path.join(dl_dir, "annual-report-2026.pdf"),
+    )
+    o3 = app.queue.get_task(t3)
+    o3.status = TaskStatus.COMPLETED
+    o3.total_bytes = 18 * 1024 * 1024
+    o3.bytes_downloaded = 18 * 1024 * 1024
+
+    app.speed_history = deque([4e6, 7e6, 12e6] * 20, maxlen=60)
+    app._tick_ui()
+    return {"active": t1, "paused": t2, "completed": t3, "dir": dl_dir}
+
+
+def test_details_hidden_when_no_selection_and_expands_table():
+    root, app, tmp_dir = _create_app("1280x800+30+30")
+    try:
+        _seed_tasks(app, tmp_dir)
+        app.tree.selection_clear()
+        app._sync_contextual_toolbar(allow_animate=False)
+        root.update()
+
+        assert app.details_panel.target_width == 0
+        assert app.details_panel.cur_width == 0
+        assert app.details_panel.winfo_ismapped() == 0
+        paned_w = app.paned.container.winfo_width()
+        sb_w = app.sidebar_frame.winfo_width()
+        assert app.table_container.winfo_width() == paned_w - sb_w - 16
+    finally:
+        _close_app(root, app)
+
+
+def test_details_single_select_fields_copy_folder_and_live_tick(monkeypatch):
+    root, app, tmp_dir = _create_app("1280x800+30+30")
+    opened_paths: list[str] = []
+    if sys.platform == "win32":
+        monkeypatch.setattr(os, "startfile", lambda p: opened_paths.append(p))
+    try:
+        ids = _seed_tasks(app, tmp_dir)
+        app.tree.selection_set(ids["active"])
+        app._sync_contextual_toolbar(allow_animate=False)
+        root.update()
+
+        p = app.details_panel
+        it = p._paint_state["items"]
+        assert p.cur_width == DETAILS_PANEL_WIDTH
+        assert p.overlay_mode is False
+        assert "video-editing-suite" in p.itemcget(it["hero_title"], "text")
+        assert p.itemcget(it["prog_sub"], "text") == "105.0 MB of 200.0 MB"
+        assert "/s" in p.itemcget(it["kv_vals"][0], "text")
+        assert "cdn.example.com" in p.itemcget(it["src_txt"], "text")
+        assert set(p.button_bounds.keys()) >= {"primary", "secondary", "copy"}
+
+        # Live _tick_ui updates metrics cleanly in-place with zero item churn
+        ids_before = p.find_all()
+        task_act = app.queue.get_task(ids["active"])
+        task_act.bytes_downloaded = 150 * 1024 * 1024
+        app.task_speeds[ids["active"]] = 20.0 * 1024 * 1024
+        app.last_time[ids["active"]] = time.time() + 10.0
+        app._tick_ui()
+        root.update()
+        ids_after = p.find_all()
+        assert ids_before == ids_after
+        assert p.itemcget(it["prog_sub"], "text") == "150.0 MB of 200.0 MB"
+        assert "20.0 MB/s" in p.itemcget(it["kv_vals"][0], "text")
+
+        # Copy button copies URL & shows brief Copied badge
+        p._dispatch_button("copy")
+        root.update()
+        assert root.clipboard_get() == task_act.url
+        assert p.copied_feedback_active is True
+        assert p.itemcget(it["copied_badge"], "state") == "normal"
+
+        # Folder button opens save directory even when task is active/incomplete
+        p._dispatch_button("secondary")
+        if sys.platform == "win32":
+            assert opened_paths == [ids["dir"]]
+    finally:
+        _close_app(root, app)
+
+
+def test_details_multi_select_summary_and_dlite_rules():
+    root, app, tmp_dir = _create_app("1280x800+30+30")
+    try:
+        ids = _seed_tasks(app, tmp_dir)
+        p = app.details_panel
+        it = None
+
+        # Mixed DOWNLOADING + COMPLETED -> primary is Pause, pauses active only
+        app.tree.selection_set(ids["active"], ids["completed"])
+        app._sync_contextual_toolbar(allow_animate=False)
+        root.update()
+        it = p._paint_state["items"]
+        snap = p.get_snapshot()
+        assert snap["mode"] == "multi"
+        assert snap["primary_mode"] == "pause"
+        assert p.itemcget(it["hero_title"], "text") == "2 selected"
+        assert p.itemcget(it["src_box"], "state") == "hidden"
+        assert p.itemcget(it["btn_copy"], "state") == "hidden"
+        assert "primary" in p.button_bounds
+        assert "secondary" in p.button_bounds
+
+        p._dispatch_button("primary")
+        root.update()
+        assert app.queue.get_task(ids["active"]).status == TaskStatus.PAUSED
+        assert app.queue.get_task(ids["completed"]).status == TaskStatus.COMPLETED
+        assert p.get_snapshot()["primary_mode"] == "resume"
+
+        # Single COMPLETED -> Pause/Resume disabled in details
+        app.tree.selection_set(ids["completed"])
+        app._sync_contextual_toolbar(allow_animate=False)
+        root.update()
+        assert p.get_snapshot()["mode"] == "single"
+        assert p.get_snapshot()["primary_mode"] == "disabled"
+        assert "primary" not in p.button_bounds
+    finally:
+        _close_app(root, app)
+
+
+def test_details_narrow_overlay_mode_close_x_and_reopen():
+    root, app, tmp_dir = _create_app("840x500+30+30")
+    try:
+        ids = _seed_tasks(app, tmp_dir)
+        paned_w = app.paned.container.winfo_width()
+        sb_w = app.sidebar_frame.winfo_width()
+        full_tbl_w = paned_w - sb_w - 16
+
+        app.tree.selection_set(ids["active"])
+        app._sync_contextual_toolbar(allow_animate=False)
+        root.update()
+
+        p = app.details_panel
+        it = p._paint_state["items"]
+        assert p.overlay_mode is True
+        assert p.cur_width == DETAILS_PANEL_WIDTH
+        assert "close" in p.button_bounds
+        # Table is NOT squeezed horizontally when overlay opens on narrow window
+        assert app.table_container.winfo_width() == full_tbl_w
+        # Ensure SOURCE sunken box stays cleanly above footer buttons
+        src_coords = p.coords(it["src_box"])
+        assert max(src_coords[1::2]) < p.button_bounds["primary"][1]
+
+        # Clicking X dismisses overlay without error
+        p._dispatch_button("close")
+        app._sync_contextual_toolbar(allow_animate=False)
+        root.update()
+        assert p.cur_width == 0
+        assert p.winfo_ismapped() == 0
+
+        # Selecting a row again (even the same row click) re-opens overlay
+        app.tree.event_generate("<<TreeviewSelect>>")
+        app._sync_contextual_toolbar(allow_animate=False)
+        root.update()
+        assert p.cur_width == DETAILS_PANEL_WIDTH
+
+        # Escape clears selection and closes Details
+        app._on_shortcut_escape()
+        app._sync_contextual_toolbar(allow_animate=False)
+        root.update()
+        assert p.cur_width == 0
+    finally:
+        _close_app(root, app)
+
+
+def test_details_animations_slide_delay_crossfade_stress_and_reduced_motion(monkeypatch):
+    # Enable real timed animations inside this test
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    root, app, tmp_dir = _create_app("1280x800+30+30", reduced_motion=False)
+    try:
+        ids = _seed_tasks(app, tmp_dir)
+        p = app.details_panel
+        samples: list[tuple[float, int, float, float]] = []
+
+        t_start = time.perf_counter()
+        app.tree.selection_set(ids["active"])
+        deadline = time.perf_counter() + 1.2
+        while time.perf_counter() < deadline:
+            root.update()
+            samples.append((
+                (time.perf_counter() - t_start) * 1000.0,
+                p.cur_width,
+                p.panel_alpha,
+                p.content_alpha,
+            ))
+            if app._details_slide_after_id is None and p.cur_width == DETAILS_PANEL_WIDTH:
+                break
+            time.sleep(0.012)
+
+        assert p.cur_width == DETAILS_PANEL_WIDTH
+        assert p.panel_alpha == pytest.approx(1.0)
+        assert p.content_alpha == pytest.approx(1.0)
+        early = [s for s in samples if s[0] < 75.0]
+        assert early and all(s[3] == 0.0 for s in early), f"Expected 80ms delayed content fade-in, got {early}"
+        assert any(0 < s[1] < DETAILS_PANEL_WIDTH for s in samples), "Expected intermediate slide widths"
+
+        # Crossfade row -> row keeps panel open with zero orphan canvas items
+        count_before = len(p.find_all())
+        app.tree.selection_set(ids["paused"])
+        t_xf = time.perf_counter()
+        saw_mid_fade = False
+        while time.perf_counter() - t_xf < 0.8:
+            root.update()
+            if p.content_alpha < 0.95:
+                saw_mid_fade = True
+            if app._details_xfade_after_id is None and p.content_alpha >= 0.999:
+                break
+            time.sleep(0.01)
+        assert saw_mid_fade is True
+        assert len(p.find_all()) == count_before
+        assert "ubuntu-24.04" in p.itemcget(p._paint_state["items"]["hero_title"], "text")
+
+        # Rapid open-close-open-close-open stress test leaves consistent final state
+        for seq in ((), (ids["active"],), (), (ids["paused"], ids["completed"]), (), (ids["active"],)):
+            if seq:
+                app.tree.selection_set(*seq)
+            else:
+                app.tree.selection_clear()
+            root.update()
+            time.sleep(0.02)
+        end_wait = time.perf_counter() + 1.2
+        while time.perf_counter() < end_wait:
+            root.update()
+            if app._details_slide_after_id is None and app._details_xfade_after_id is None and p.cur_width == DETAILS_PANEL_WIDTH:
+                break
+            time.sleep(0.012)
+        assert p.cur_width == DETAILS_PANEL_WIDTH
+        assert p.panel_alpha == pytest.approx(1.0)
+        assert p.content_alpha == pytest.approx(1.0)
+        assert p.get_snapshot()["task_id"] == ids["active"]
+
+        # Reduced motion = instant transitions (zero pending slide timer)
+        settings.data["reduced_motion"] = True
+        app.tree.selection_clear()
+        root.update()
+        assert app._details_slide_after_id is None
+        assert p.cur_width == 0
+        assert p.panel_alpha == 0.0
+    finally:
+        settings.data["reduced_motion"] = False
+        _close_app(root, app)
+
+
+def test_details_i18n_en_and_id_at_narrow_and_medium_widths():
+    root, app, tmp_dir = _create_app("840x500+30+30", lang="id")
+    try:
+        ids = _seed_tasks(app, tmp_dir)
+        app.tree.selection_set(ids["active"])
+        app._sync_contextual_toolbar(allow_animate=False)
+        root.update()
+
+        p = app.details_panel
+        it = p._paint_state["items"]
+        assert p.itemcget(it["hdr_lbl"], "text") == "DETAIL"
+        assert p.itemcget(it["kv_lbls"][0], "text") == "Kecepatan"
+        assert p.itemcget(it["kv_lbls"][1], "text") == "Sisa waktu"
+        assert p.itemcget(it["kv_lbls"][2], "text") == "Ukuran"
+        assert p.itemcget(it["kv_lbls"][3], "text") == "Simpan ke"
+        assert p.itemcget(it["src_hdr"], "text") == "SUMBER"
+        assert app.btn_clean.winfo_x() + app.btn_clean.winfo_width() <= app.contextual_bar.winfo_width() + 1
+
+        # Multi-select Indonesian label
+        app.tree.selection_set(ids["active"], ids["completed"])
+        app._sync_contextual_toolbar(allow_animate=False)
+        root.update()
+        assert p.itemcget(it["hero_title"], "text") == "2 dipilih"
+
+        # Docked tight width (1040x650) Indonesian contextual bar still fits cleanly
+        root.geometry("1040x650+30+30")
+        deadline = time.perf_counter() + 1.5
+        while time.perf_counter() < deadline:
+            root.update()
+            if root.winfo_width() == 1040 and not app._resize_overlay.active and not getattr(root, "_window_resizing", False):
+                break
+            time.sleep(0.015)
+        app._sync_contextual_toolbar(allow_animate=False)
+        root.update()
+        assert p.overlay_mode is False
+        assert app.btn_clean.winfo_x() + app.btn_clean.winfo_width() <= app.contextual_bar.winfo_width() + 1
+
+        # Switch ID -> EN updates panel labels live
+        app.set_language("en")
+        root.update()
+        assert p.itemcget(it["hdr_lbl"], "text") == "DETAILS"
+        assert p.itemcget(it["hero_title"], "text") == "2 selected"
+    finally:
+        _close_app(root, app)

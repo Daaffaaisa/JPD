@@ -1479,9 +1479,9 @@ class GlassTableView(tk.Frame):
         eff_name_w = (avail_text_w // 16) * 16 if (resizing and avail_text_w > 64) else avail_text_w
         line1_y = y + 20
         line2_y = y + 40
-        hide_line1 = (clip_bottom is not None) and (line1_y + 6 > clip_bottom)
-        hide_line2 = (clip_bottom is not None) and (line2_y + 6 > clip_bottom)
-        hide_mid = (clip_bottom is not None) and (mid_y + 7 > clip_bottom)
+        hide_line1 = (clip_bottom is not None) and (line1_y - 8 >= clip_bottom)
+        hide_line2 = (clip_bottom is not None) and (line2_y - 8 >= clip_bottom)
+        hide_mid = (clip_bottom is not None) and (mid_y - 13 >= clip_bottom)
         fn_clean = info["fn_clean"]
         disp_name = (
             self._fit_text_with_ellipsis(fn_clean, max(20, avail_text_w), (FONT_DISPLAY, 9, "bold"))
