@@ -85,20 +85,22 @@ def test_stage_b_transfer_strip_sparkline_primary_speed_color_and_small_window(g
     assert num_ids
     assert app.stat_bar.itemcget(num_ids[0], "fill").lower() == THEME["text_primary"].lower()
 
-    # Large 1280x800 shows sparkline + untruncated RUNNING/QUEUED/FILES labels
+    # Large 1280x800 shows 92px strip + sparkline + untruncated RUNNING/QUEUED/FILES labels
+    assert int(app.stat_bar.cget("height")) == 92
     assert app.stat_bar._spark_visible is True
     texts_1280 = [app.stat_bar.itemcget(i, "text") for i in strip_text_items if app.stat_bar.type(i) == "text"]
     assert "RUNNING" in texts_1280
     assert "QUEUED" in texts_1280
     assert "FILES" in texts_1280
 
-    # Shrink to 840x500: sparkline hides first, ZERO truncation of RUNNING/QUEUED/FILES in EN and ID
+    # Shrink to 840x500 (< 560px height -> item 9c condenses strip to 52px single row): sparkline hides, ZERO truncation in EN and ID
     root.geometry("840x500+10+10")
     root.update()
     app._flush_paned_geometry()
     app.stat_bar._redraw(force=True)
     root.update()
 
+    assert int(app.stat_bar.cget("height")) == 52
     assert app.stat_bar._spark_visible is False
     small_texts_en = [
         app.stat_bar.itemcget(i, "text")

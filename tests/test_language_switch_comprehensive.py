@@ -106,12 +106,11 @@ def test_main_window_full_language_switching(tk_root):
 
     # 4. Table headings & Transfer strip
     assert app.card_speed.lbl_title.cget("text") == "DOWNLOAD SPEED"
-    assert app.tree.heading("name", "text") == "File Name"
-    assert app.tree.heading("size", "text") == "Size"
+    assert list(app.tree.columns_keys) == ["name", "status", "size", "speed"]
+    assert app.tree.heading("name", "text") == "Name"
     assert app.tree.heading("status", "text") == "Status"
-    assert app.tree.heading("progress", "text") == "Progress"
+    assert app.tree.heading("size", "text") == "Size"
     assert app.tree.heading("speed", "text") == "Speed"
-    assert app.tree.heading("url", "text") == "Download URL"
 
     # 5. Context menu & menubar commands
     assert "Resume Download" in app.context_menu.entrycget(0, "label")

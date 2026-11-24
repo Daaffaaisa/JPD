@@ -125,6 +125,31 @@ def compute_header_layout(header_w: int, title_w: int, add_w: int, opts_w: int =
     return title_font_sz, search_w
 
 
+def compute_transfer_strip_height(win_h: int) -> int:
+    """Single source of truth for Transfer Strip height (compact 1-row at small window height < 560px)."""
+    if win_h <= 0:
+        return 92
+    return 52 if win_h < 560 else 92
+
+
+def compute_right_vertical_layout(win_h: int) -> dict[str, int]:
+    """Single source of truth for vertical Y geometry of the right pane (both live UI and resize overlay)."""
+    strip_h = compute_transfer_strip_height(win_h)
+    strip_y = 70
+    strip_bot = strip_y + strip_h
+    ctx_y = strip_bot + 14
+    ctx_mid_y = ctx_y + 16
+    tc_y = ctx_y + 32 + 12
+    return {
+        "strip_y": strip_y,
+        "strip_h": strip_h,
+        "strip_bot": strip_bot,
+        "ctx_y": ctx_y,
+        "ctx_mid_y": ctx_mid_y,
+        "tc_y": tc_y,
+    }
+
+
 def _capture_root_client_pil(root: tk.Tk) -> Optional[Any]:
     """Captures the root window client area once via Win32 PrintWindow (RGB PIL Image)."""
     if sys.platform != "win32" or _WIN_USER32 is None or _WIN_GDI32 is None:
@@ -1139,11 +1164,17 @@ class TransferStripPanel(tk.Canvas):
             self._f_num = tkfont.Font(root=self, font=(FONT_DISPLAY, 20, "bold"))
             self._f_unit = tkfont.Font(root=self, font=(FONT_DISPLAY, 10, "bold"))
             self._f_m_val = tkfont.Font(root=self, font=(FONT_DISPLAY, 13, "bold"))
+            self._f_num_cmp = tkfont.Font(root=self, font=(FONT_DISPLAY, 14, "bold"))
+            self._f_unit_cmp = tkfont.Font(root=self, font=(FONT_DISPLAY, 9, "bold"))
+            self._f_m_val_cmp = tkfont.Font(root=self, font=(FONT_DISPLAY, 11, "bold"))
         except Exception:
             self._f_title = None
             self._f_num = None
             self._f_unit = None
             self._f_m_val = None
+            self._f_num_cmp = None
+            self._f_unit_cmp = None
+            self._f_m_val_cmp = None
         self._sliding = False
         self._redraw_debounce_id: Optional[str] = None
 
@@ -1314,11 +1345,64 @@ class TransferStripPanel(tk.Canvas):
         return val
 
     def _compute_layout(self, w: int, h: int) -> dict[str, Any]:
+        compact = h <= 64
+        stitle_w = self._measure_cached("title", self._speed_title, self._f_title, 7)
+        if compact:
+            pad_x = 18
+            col_gap = 16
+            cnum_w = self._measure_cached("num_cmp", self._speed_num, self._f_num_cmp, 11)
+            cunit_w = self._measure_cached("unit_cmp", self._speed_unit, self._f_unit_cmp, 7)
+            left_w = stitle_w + 8 + cnum_w + 4 + cunit_w
+
+            c_specs = [
+                (self._lbl_run_title, str(self._running_count)),
+                (self._lbl_q_title, str(self._queued_count)),
+                (self._lbl_files_title, str(self._files_count)),
+            ]
+            c_pairs: list[tuple[str, str, int, int, int]] = []
+            for t_str, v_str in c_specs:
+                tw = self._measure_cached("title", t_str, self._f_title, 7)
+                vw = self._measure_cached("mval_cmp", v_str, self._f_m_val_cmp, 8)
+                c_pairs.append((t_str, v_str, tw, vw, tw + 6 + vw))
+
+            right_w = sum(p[4] for p in c_pairs) + col_gap * 2
+            if (w - (2 * pad_x)) - left_w - right_w < 24:
+                pad_x = 12
+                col_gap = 10
+                right_w = sum(p[4] for p in c_pairs) + col_gap * 2
+
+            rx1 = max(pad_x + left_w + 10, w - pad_x - right_w)
+            metric_rows = []
+            cols_compat = []
+            cur_x = rx1
+            for t_str, v_str, tw, _vw, cw_i in c_pairs:
+                metric_rows.append((cur_x, 0, t_str, cur_x + tw + 6, 0, v_str))
+                cols_compat.append((cur_x, t_str, v_str))
+                cur_x += cw_i + col_gap
+
+            return {
+                "compact": True,
+                "pad_x": pad_x,
+                "num_w": cnum_w,
+                "left_w": left_w,
+                "right_w": right_w,
+                "show_spark": False,
+                "spark_x1": 0,
+                "spark_w": 0,
+                "speed_title_pos": (pad_x, 0),
+                "speed_num_pos": (pad_x + stitle_w + 8, 0),
+                "speed_unit_pos": (pad_x + stitle_w + 8 + cnum_w + 4, 2),
+                "font_num": (FONT_DISPLAY, 14, "bold"),
+                "font_unit": (FONT_DISPLAY, 9, "bold"),
+                "font_mval": (FONT_DISPLAY, 11, "bold"),
+                "metric_rows": metric_rows,
+                "cols": cols_compat,
+            }
+
         pad_x = 22
         col_gap = 24
         num_w = self._measure_cached("num", self._speed_num, self._f_num, 14)
         unit_w = self._measure_cached("unit", self._speed_unit, self._f_unit, 8)
-        stitle_w = self._measure_cached("title", self._speed_title, self._f_title, 7)
         left_w = max(stitle_w, num_w + 6 + unit_w)
         c1_w = max(self._measure_cached("title", self._lbl_run_title, self._f_title, 7),
                    self._measure_cached("mval", str(self._running_count), self._f_m_val, 10))
@@ -1341,7 +1425,14 @@ class TransferStripPanel(tk.Canvas):
         c3_x = c2_x + c2_w + col_gap
         spark_x1 = pad_x + left_w + 26
         spark_x2 = rx1 - 28
+        cols_compat = [
+            (c1_x, self._lbl_run_title, str(self._running_count)),
+            (c2_x, self._lbl_q_title, str(self._queued_count)),
+            (c3_x, self._lbl_files_title, str(self._files_count)),
+        ]
+        metric_rows = [(cx, -13, ct, cx, 10, cv) for (cx, ct, cv) in cols_compat]
         return {
+            "compact": False,
             "pad_x": pad_x,
             "num_w": num_w,
             "left_w": left_w,
@@ -1349,11 +1440,14 @@ class TransferStripPanel(tk.Canvas):
             "show_spark": show_spark and (spark_x2 - spark_x1 >= 180),
             "spark_x1": spark_x1,
             "spark_w": max(0, spark_x2 - spark_x1),
-            "cols": [
-                (c1_x, self._lbl_run_title, str(self._running_count)),
-                (c2_x, self._lbl_q_title, str(self._queued_count)),
-                (c3_x, self._lbl_files_title, str(self._files_count)),
-            ],
+            "speed_title_pos": (pad_x, -17),
+            "speed_num_pos": (pad_x, 10),
+            "speed_unit_pos": (pad_x + num_w + 5, 15),
+            "font_num": (FONT_DISPLAY, 20, "bold"),
+            "font_unit": (FONT_DISPLAY, 10, "bold"),
+            "font_mval": (FONT_DISPLAY, 13, "bold"),
+            "metric_rows": metric_rows,
+            "cols": cols_compat,
         }
 
     def _ensure_fg_text(self, key: str, x: int, y: int, text: str, fill: str, font: tuple):
@@ -1364,7 +1458,7 @@ class TransferStripPanel(tk.Canvas):
             )
         else:
             self.coords(item_id, x, y)
-            self.itemconfigure(item_id, text=text, fill=fill)
+            self.itemconfigure(item_id, text=text, fill=fill, font=font)
 
     def _redraw_fg(self, force: bool = False):
         w = self.winfo_width()
@@ -1389,11 +1483,13 @@ class TransferStripPanel(tk.Canvas):
         lay = self._compute_layout(w, h)
         self._spark_visible = lay["show_spark"]
         mid_y = h // 2
-        pad_x = lay["pad_x"]
 
-        self._ensure_fg_text("speed_title", pad_x, mid_y - 17, self._speed_title, THEME["text_muted"], (FONT_DISPLAY, 8, "bold"))
-        self._ensure_fg_text("speed_num", pad_x, mid_y + 10, self._speed_num, THEME["text_primary"], (FONT_DISPLAY, 20, "bold"))
-        self._ensure_fg_text("speed_unit", pad_x + lay["num_w"] + 5, mid_y + 15, self._speed_unit, THEME["text_muted"], (FONT_DISPLAY, 10, "bold"))
+        st_dx, st_dy = lay["speed_title_pos"]
+        sn_dx, sn_dy = lay["speed_num_pos"]
+        su_dx, su_dy = lay["speed_unit_pos"]
+        self._ensure_fg_text("speed_title", st_dx, mid_y + st_dy, self._speed_title, THEME["text_muted"], (FONT_DISPLAY, 8, "bold"))
+        self._ensure_fg_text("speed_num", sn_dx, mid_y + sn_dy, self._speed_num, THEME["text_primary"], lay["font_num"])
+        self._ensure_fg_text("speed_unit", su_dx, mid_y + su_dy, self._speed_unit, THEME["text_muted"], lay["font_unit"])
 
         spark_id = self._fg_items.get("spark_img")
         sline_id = self._fg_items.get("spark_line")
@@ -1450,9 +1546,9 @@ class TransferStripPanel(tk.Canvas):
             if sline_id is not None:
                 self.itemconfigure(sline_id, state="hidden")
 
-        for idx, (cx, c_title, c_val) in enumerate(lay["cols"]):
-            self._ensure_fg_text(f"col_t_{idx}", cx, mid_y - 13, c_title, THEME["text_muted"], (FONT_DISPLAY, 8, "bold"))
-            self._ensure_fg_text(f"col_v_{idx}", cx, mid_y + 10, c_val, THEME["text_primary"], (FONT_DISPLAY, 13, "bold"))
+        for idx, (xt, dyt, c_title, xv, dyv, c_val) in enumerate(lay["metric_rows"]):
+            self._ensure_fg_text(f"col_t_{idx}", xt, mid_y + dyt, c_title, THEME["text_muted"], (FONT_DISPLAY, 8, "bold"))
+            self._ensure_fg_text(f"col_v_{idx}", xv, mid_y + dyv, c_val, THEME["text_primary"], lay["font_mval"])
         self.tag_raise("strip_fg")
 
     def _redraw(self, event=None, force: bool = False, fast: bool = False):
@@ -2663,73 +2759,6 @@ class _SidebarTransitionOverlay:
         self._fit_cache[ck] = res
         return res
 
-    @staticmethod
-    def _fit_cols_for_vw(base_cols: dict[str, dict[str, Any]], keys: list[str], vw: int) -> dict[str, int]:
-        out = {k: int(base_cols[k]["width"]) for k in keys}
-        if vw < 320:
-            return out
-        fixed_total = sum(out[k] for k in ("size", "status", "progress", "speed") if k in out)
-        remaining = max(0, vw - fixed_total - 16)
-        name_w = out["name"]
-        url_w = out["url"]
-        if remaining >= (name_w + url_w):
-            expand = remaining - (name_w + url_w)
-            out["name"] = name_w + int(expand * 0.4)
-            out["url"] = url_w + int(expand * 0.6)
-        elif remaining > 220:
-            out["name"] = max(120, int(remaining * 0.45))
-            out["url"] = max(100, remaining - out["name"])
-        else:
-            out["name"] = max(110, int(remaining * 0.6))
-            out["url"] = max(80, remaining - out["name"])
-        return out
-
-    def begin(
-        self,
-        mode: str,
-        start_sb_x: int,
-        start_sb_w: int,
-        start_fade: float,
-        start_compact: bool,
-        target_sb_w: int,
-        target_visible: bool,
-    ) -> bool:
-        app = self.app
-        cont = app.paned.container
-        cw = cont.winfo_width()
-        ch = cont.winfo_height()
-        if cw < 120 or ch < 80:
-            return False
-
-        retarget_ok = self.active and self.anim_dims == (cw, ch) and bool(self._snap)
-        self.mode = mode
-        if not retarget_ok:
-            self._capture_snapshot(cw, ch, target_sb_w, target_visible)
-        else:
-            self._retarget_cols(target_sb_w, target_visible)
-
-        self.cur_sb_x = int(start_sb_x)
-        self.cur_sb_w = int(start_sb_w)
-        self.cur_fade = float(start_fade)
-        self.cur_compact = bool(start_compact)
-        self.active = True
-
-        # Render frame 0 BEFORE placing/mapping canvas so no empty black frame can ever show
-        self.canvas.configure(width=cw, height=ch)
-        if not retarget_ok:
-            self.canvas.delete("all")
-            self._base_ids.clear()
-            self._rp_handles.clear()
-            self._sb_built_sig = None
-            self._sb_top_id = None
-            self._gap_sb_id = None
-            self._gap_left_id = None
-        self.render(self.cur_sb_x, self.cur_sb_w, self.cur_fade, self.cur_compact)
-        app.paned._manual_layout = True
-        self.canvas.place(x=0, y=0, width=cw, height=ch)
-        tk.Misc.lift(self.canvas)
-        return True
-
     def _retarget_cols(self, target_sb_w: int, target_visible: bool):
         snap = self._snap
         cw = snap["cw"]
@@ -2737,9 +2766,7 @@ class _SidebarTransitionOverlay:
         sb_col_w = snap["sb_col_w"]
         target_rw = max(100, cw - ((target_sb_w + 16) if target_visible else 0))
         target_vw = max(100, target_rw - (2 * tpad) - sb_col_w)
-        base_cols = {k: {"width": w} for k, w in snap["cur_cols"].items()}
-        snap["start_cols"] = dict(snap["cur_cols"])
-        snap["end_cols"] = self._fit_cols_for_vw(base_cols, snap["col_keys"], target_vw)
+        snap["end_cols"] = self.app.tree.compute_column_widths(target_vw)
 
     def _capture_snapshot(self, cw: int, ch: int, target_sb_w: int, target_visible: bool):
         app = self.app
@@ -2829,90 +2856,13 @@ class _SidebarTransitionOverlay:
             "files_val": str(app.stat_bar._files_count),
         }
 
-        # Table columns and rows
+        # Table metadata (rendering uses GlassTableView.paint_overlay_table single source of truth)
         tree = app.tree
-        col_keys = list(tree.columns_keys)
-        start_cols = {k: int(tree._col_config[k]["width"]) for k in col_keys}
-        col_titles = {k: tree._col_config[k].get("title", k.title()) for k in col_keys}
-        col_anchors = {k: tree._col_config[k].get("anchor", tk.W) for k in col_keys}
         sb_col_w = tree.scrollbar.winfo_width() if tree.scrollbar.winfo_ismapped() else 8
-
-        target_rw = max(100, cw - ((target_sb_w + 16) if target_visible else 0))
-        target_vw = max(100, target_rw - (2 * tpad) - sb_col_w)
-        end_cols = self._fit_cols_for_vw(tree._col_config, col_keys, target_vw)
-
-        vp_h = max(40, (ch - tc_y) - (2 * tpad) - 32)
-        rh = tree.row_height
-        scroll_off = int(tree._scroll_offset_y)
-        items = list(tree._items)
-        rows: list[tuple[Any, ...]] = []
-        if items:
-            start_idx = max(0, scroll_off // rh)
-            end_idx = min(len(items), (scroll_off + vp_h) // rh + 1)
-            for idx in range(start_idx, end_idx):
-                iid = items[idx]
-                data = tree._data.get(iid, {})
-                vals = data.get("values", [])
-                tags = data.get("tags", ())
-                fn = str(vals[0]) if len(vals) > 0 else ""
-                fn_clean = re.sub(r"^[\U0001F300-\U0001FAFF\u2600-\u27BF]\s+", "", fn).strip()
-                icon = tree._get_file_icon(fn_clean)
-                size_str = str(vals[1]) if len(vals) > 1 else ""
-                status_str = str(vals[2]) if len(vals) > 2 else ""
-                _, st_color = tree._get_status_style(status_str, tags)
-                clean_st = status_str.replace("⚡ ", "").replace("✓ ", "").replace("⏸ ", "").replace("❌ ", "").strip()
-                pct_float, pct_text = tree._parse_progress(str(vals[3]) if len(vals) > 3 else "")
-                speed_str = str(vals[4]) if len(vals) > 4 else ""
-                url_str = str(vals[5]) if len(vals) > 5 else ""
-                rows.append((
-                    idx,
-                    (idx * rh) - scroll_off,
-                    iid in tree._selected_ids,
-                    iid == tree._hover_id,
-                    icon,
-                    fn_clean,
-                    size_str,
-                    clean_st,
-                    st_color,
-                    pct_float,
-                    pct_text,
-                    speed_str,
-                    url_str,
-                ))
-
-        sb_thumb = None
-        if tree.scrollbar.winfo_ismapped() and (tree.scrollbar.last - tree.scrollbar.first) < 0.999 and tree.scrollbar.find_withtag("thumb"):
-            sb_thumb = (float(tree.scrollbar.first), float(tree.scrollbar.last), tree.scrollbar.active_color)
 
         self.anim_dims = (cw, ch)
         self._fit_cache.clear()
         self._raw_measure.clear()
-        self._prefix_tables: dict[tuple[str, Any], list[tuple[int, int]]] = {}
-        f_name = self._font((FONT_DISPLAY, 9, "bold"))
-        f_url = self._font((FONT_DISPLAY, 8))
-        ell_n = f_name.measure("…")
-        ell_u = f_url.measure("…")
-        min_nw = max(40, min(start_cols["name"], end_cols["name"]) - 48)
-        min_uw = max(40, min(start_cols["url"], end_cols["url"]) - 28)
-        for r in rows:
-            fn_w = f_name.measure(r[5])
-            self._raw_measure[(r[5], (FONT_DISPLAY, 9, "bold"))] = fn_w
-            if fn_w > min_nw and len(r[5]) > 4:
-                step = max(2, len(r[5]) // 14)
-                pts = [(0, 0)]
-                for ci in range(step, len(r[5]), step):
-                    pts.append((ci, f_name.measure(r[5][:ci]) + ell_n))
-                pts.append((len(r[5]), fn_w))
-                self._prefix_tables[(r[5], (FONT_DISPLAY, 9, "bold"))] = pts
-            u_w = f_url.measure(r[12])
-            self._raw_measure[(r[12], (FONT_DISPLAY, 8))] = u_w
-            if u_w > min_uw and len(r[12]) > 4:
-                step = max(3, len(r[12]) // 16)
-                pts = [(0, 0)]
-                for ci in range(step, len(r[12]), step):
-                    pts.append((ci, f_url.measure(r[12][:ci]) + ell_u))
-                pts.append((len(r[12]), u_w))
-                self._prefix_tables[(r[12], (FONT_DISPLAY, 8))] = pts
         page_title = app.lbl_page_title.cget("text") if hasattr(app, "lbl_page_title") else tr("nav_all")
         self._snap = {
             "cw": cw,
@@ -2935,20 +2885,7 @@ class _SidebarTransitionOverlay:
             "storage_btn": app.storage_card.btn_open.cget("text"),
             "nav_entries": nav_entries,
             "strip_info": strip_info,
-            "col_keys": col_keys,
-            "start_cols": start_cols,
-            "cur_cols": dict(start_cols),
-            "end_cols": end_cols,
-            "col_titles": col_titles,
-            "col_anchors": col_anchors,
             "sb_col_w": sb_col_w,
-            "rh": rh,
-            "rows": rows,
-            "is_empty": (len(items) == 0),
-            "empty_title": tr("empty_title"),
-            "empty_desc": tr("empty_desc"),
-            "empty_btn": tr("empty_btn"),
-            "sb_thumb": sb_thumb,
             "start_sb_w": max(1, int(app.sidebar_frame.winfo_width() or SIDEBAR_WIDTH_EXPANDED)),
         }
 
@@ -3203,68 +3140,9 @@ class _SidebarTransitionOverlay:
             "strip_run_lbl": c.create_text(0, 0, text=st_info["run_title"], fill=THEME["text_muted"], font=(FONT_DISPLAY, 8, "bold"), anchor=tk.E, tags="ov_rp"),
             "strip_run_val": c.create_text(0, 0, text=st_info["run_val"], fill=THEME["text_primary"], font=(FONT_DISPLAY, 13, "bold"), anchor=tk.E, tags="ov_rp"),
             "ctx_bg": c.create_rectangle(0, hdr_h + stat_h, cw, tc_y, fill=gap_bg, outline="", tags="ov_rp"),
-            "hdr_line": c.create_line(0, 0, 10, 0, fill=THEME["glass_border"], width=1, tags="ov_rp"),
-            "hdr_texts": [],
-            "hdr_divs": [],
-            "empty": None,
-            "rows": [],
-            "thumb": None,
+            "tbl_ov_state": {},
             "tbl_outline": None,
         }
-
-        col_keys = snap["col_keys"]
-        for i, k in enumerate(col_keys):
-            h["hdr_texts"].append(c.create_text(0, 0, text=snap["col_titles"][k].upper(), fill=THEME["text_tertiary"], font=(FONT_DISPLAY, 8, "bold"), anchor=snap["col_anchors"][k], tags="ov_rp"))
-            if i < len(col_keys) - 1:
-                h["hdr_divs"].append(c.create_line(0, 0, 0, 10, fill=THEME["border"], width=1, tags="ov_rp"))
-
-        if snap["is_empty"]:
-            h["empty"] = {
-                "card": draw_round_rectangle(c, 0, 0, 420, 176, r=RADIUS_LG, fill="", outline=THEME["border"], width=1, tags="ov_rp"),
-                "rim_t": c.create_line(0, 0, 10, 0, fill=THEME["border_light"], width=1, tags="ov_rp"),
-                "rim_b": c.create_line(0, 0, 10, 0, fill=THEME["border"], width=1, tags="ov_rp"),
-                "glyph": c.create_text(0, 0, text="📥", font=(FONT_DISPLAY, 24), fill=THEME["accent_glow"], anchor=tk.CENTER, tags="ov_rp"),
-                "title": c.create_text(0, 0, text=snap["empty_title"], font=(FONT_DISPLAY, 11, "bold"), fill=THEME["text_primary"], anchor=tk.CENTER, tags="ov_rp"),
-                "desc": c.create_text(0, 0, text=snap["empty_desc"], font=(FONT_DISPLAY, 8), fill=THEME["text_tertiary"], anchor=tk.CENTER, width=360, justify=tk.CENTER, tags="ov_rp"),
-                "btn": draw_round_rectangle(c, 0, 0, 180, 30, r=15, fill=THEME["accent_primary"], outline=THEME["accent_glow"], width=1, tags="ov_rp"),
-                "btn_txt": c.create_text(0, 0, text=snap["empty_btn"], font=(FONT_DISPLAY, 8, "bold"), fill=THEME["accent_fg"], anchor=tk.CENTER, tags="ov_rp"),
-                "last_w": 420,
-            }
-        else:
-            name_spec = (FONT_DISPLAY, 9, "bold")
-            url_spec = (FONT_DISPLAY, 8)
-            for row in snap["rows"]:
-                row_idx, rel_y, is_sel, is_hov, icon, fn_clean, size_str, clean_st, st_col, pct_f, pct_txt, speed_str, url_str = row
-                if is_sel:
-                    bg_id = c.create_rectangle(0, 0, 10, 10, fill=THEME["selected_fill"], outline=THEME["selected_border"], tags="ov_rp")
-                    pip_id = c.create_rectangle(0, 0, 10, 10, fill=THEME["accent_glow"], outline="", tags="ov_rp")
-                elif is_hov:
-                    bg_id = c.create_rectangle(0, 0, 10, 10, fill="#171e2b", outline=THEME["border"], tags="ov_rp")
-                    pip_id = None
-                else:
-                    rfill = THEME["surface_alt"] if (row_idx % 2 == 0) else THEME["surface_canvas"]
-                    bg_id = c.create_rectangle(0, 0, 10, 10, fill=rfill, outline="", tags="ov_rp")
-                    pip_id = None
-                h["rows"].append({
-                    "meta": (rel_y, fn_clean, pct_f, url_str),
-                    "bg": bg_id,
-                    "pip": pip_id,
-                    "icon": c.create_text(0, 0, text=icon, font=(FONT_DISPLAY, 11), fill=THEME["accent_glow"], anchor=tk.W, tags="ov_rp"),
-                    "name": c.create_text(0, 0, text=fn_clean, font=name_spec, fill=THEME["text_primary"], anchor=tk.W, tags="ov_rp"),
-                    "last_name": fn_clean,
-                    "size": c.create_text(0, 0, text=size_str, font=("Consolas", 9), fill=THEME["text_secondary"], anchor=tk.E, tags="ov_rp"),
-                    "dot": c.create_text(0, 0, text="●", font=(FONT_DISPLAY, 7, "bold"), fill=st_col, anchor=tk.W, tags="ov_rp"),
-                    "status": c.create_text(0, 0, text=clean_st, font=(FONT_DISPLAY, 8, "bold"), fill=st_col, anchor=tk.W, tags="ov_rp"),
-                    "p_bg": c.create_rectangle(0, 0, 64, 7, fill=THEME["progress_bg"], outline=THEME["border"], width=1, tags="ov_rp"),
-                    "p_fill": c.create_rectangle(0, 0, 1, 5, fill=st_col, outline="", tags="ov_rp") if pct_f > 0 else None,
-                    "p_txt": c.create_text(0, 0, text=pct_txt, font=("Consolas", 8), fill=THEME["text_secondary"], anchor=tk.W, tags="ov_rp"),
-                    "speed": c.create_text(0, 0, text=speed_str, font=("Consolas", 9), fill=THEME["text_secondary"], anchor=tk.E, tags="ov_rp"),
-                    "url": c.create_text(0, 0, text=url_str, font=url_spec, fill=THEME["text_subtle"], anchor=tk.W, tags="ov_rp"),
-                    "last_url": url_str,
-                })
-
-        if snap["sb_thumb"] is not None and snap["sb_col_w"] >= 4:
-            h["thumb"] = c.create_rectangle(0, 0, 6, 20, fill=snap["sb_thumb"][2], outline="", tags="ov_rp")
 
         h["tbl_outline"] = self._create_rounded_outline(0, tc_y, cw, ch, "tbl_c", "ov_rp")
         self._rp_handles = h
@@ -3293,146 +3171,20 @@ class _SidebarTransitionOverlay:
         c.coords(h["strip_run_val"], rx + rw - 22, smid_y + 10)
         c.coords(h["ctx_bg"], rx, hdr_h + stat_h, cw, tc_y)
 
-        # 2. Table Container interior & columns
+        # 2. Single-source Table via GlassTableView.paint_overlay_table
         ix = rx + tpad
         iy = tc_y + tpad
         iw = max(40, rw - (2 * tpad))
         ih = max(40, (ch - tc_y) - (2 * tpad))
-        vw = max(40, iw - snap["sb_col_w"])
-        hdr_h = 32
-        vp_y = iy + hdr_h
-        vp_h = max(20, ih - hdr_h)
-
-        col_keys = snap["col_keys"]
-        scols = snap["start_cols"]
-        ecols = snap["end_cols"]
-        s_flex = scols["name"] + scols["url"]
-        e_flex = ecols["name"] + ecols["url"]
-        cur_cols = dict(scols)
-        if abs(e_flex - s_flex) > 0:
-            fixed_sum = sum(scols[k] for k in ("size", "status", "progress", "speed") if k in scols)
-            cur_flex = max(40, vw - fixed_sum - 16)
-            alpha_w = (cur_flex - s_flex) / (e_flex - s_flex)
-            cur_cols["name"] = max(80, int(round(scols["name"] + (ecols["name"] - scols["name"]) * alpha_w)))
-            cur_cols["url"] = max(60, cur_flex - cur_cols["name"])
-        snap["cur_cols"] = cur_cols
-
-        c.coords(h["hdr_line"], ix + 4, iy + hdr_h - 1, max(ix + 4, ix + iw - 4), iy + hdr_h - 1)
-        cur_x = ix
-        for i, k in enumerate(col_keys):
-            col_w = cur_cols[k]
-            anchor = snap["col_anchors"][k]
-            tx = cur_x + 14 if anchor == tk.W else (cur_x + col_w - 14 if anchor == tk.E else cur_x + (col_w // 2))
-            c.coords(h["hdr_texts"][i], tx, iy + (hdr_h // 2))
-            if i < len(h["hdr_divs"]):
-                if cur_x + col_w < ix + iw:
-                    c.itemconfigure(h["hdr_divs"][i], state="normal")
-                    c.coords(h["hdr_divs"][i], cur_x + col_w, iy + 6, cur_x + col_w, iy + hdr_h - 6)
-                else:
-                    c.itemconfigure(h["hdr_divs"][i], state="hidden")
-            cur_x += col_w
-
-        if snap["is_empty"] and h["empty"] is not None:
-            em = h["empty"]
-            cx = ix + (vw // 2)
-            cy = vp_y + (vp_h // 2)
-            card_w = min(420, max(280, vw - 60))
-            card_h = 176
-            x1 = cx - (card_w // 2)
-            y1 = cy - (card_h // 2)
-            if card_w != em["last_w"]:
-                c.delete(em["card"])
-                em["card"] = draw_round_rectangle(c, x1, y1, x1 + card_w, y1 + card_h, r=RADIUS_LG, fill="", outline=THEME["border"], width=1, tags="ov_rp")
-                c.tag_lower(em["card"], em["rim_t"])
-                em["last_w"] = card_w
-            else:
-                # Translate existing card polygon uniformly
-                old_box = c.coords(em["card"])
-                if len(old_box) >= 2:
-                    cur_cx = int(round(sum(old_box[0::2]) / max(1, len(old_box[0::2]))))
-                    cur_cy = int(round(sum(old_box[1::2]) / max(1, len(old_box[1::2]))))
-                    c.move(em["card"], cx - cur_cx, cy - cur_cy)
-            c.coords(em["rim_t"], x1 + RADIUS_LG, y1 + 1, x1 + card_w - RADIUS_LG, y1 + 1)
-            c.coords(em["rim_b"], x1 + RADIUS_LG, y1 + card_h - 1, x1 + card_w - RADIUS_LG, y1 + card_h - 1)
-            c.coords(em["glyph"], cx, cy - 44)
-            c.coords(em["title"], cx, cy - 10)
-            c.coords(em["desc"], cx, cy + 15)
-            c.itemconfigure(em["desc"], width=card_w - 48)
-            old_b = c.coords(em["btn"])
-            if len(old_b) >= 2:
-                bcx = int(round(sum(old_b[0::2]) / max(1, len(old_b[0::2]))))
-                bcy = int(round(sum(old_b[1::2]) / max(1, len(old_b[1::2]))))
-                c.move(em["btn"], cx - bcx, (cy + 57) - bcy)
-            c.coords(em["btn_txt"], cx, cy + 57)
-        else:
-            rh = snap["rh"]
-            col_x = {}
-            cx_acc = ix
-            for k in col_keys:
-                col_x[k] = cx_acc
-                cx_acc += cur_cols[k]
-
-            name_spec = (FONT_DISPLAY, 9, "bold")
-            url_spec = (FONT_DISPLAY, 8)
-            avail_name_w = max(24, cur_cols["name"] - 48)
-            url_left_x = col_x["url"] + 14
-            avail_url_w = max(60, (ix + vw) - url_left_x - 14)
-
-            for rh_item in h["rows"]:
-                rel_y, fn_clean, pct_f, url_str = rh_item["meta"]
-                y = vp_y + rel_y
-                ry1 = max(vp_y, y + 2)
-                ry2 = min(vp_y + vp_h, y + rh - 2)
-                if ry2 <= ry1 + 2:
-                    continue
-                c.coords(rh_item["bg"], ix + 4, ry1, ix + vw - 4, ry2)
-                if rh_item["pip"] is not None:
-                    c.coords(rh_item["pip"], ix + 4, max(vp_y, y + 6), ix + 7, min(vp_y + vp_h, y + rh - 6))
-                mid_r = y + (rh // 2)
-                if mid_r < vp_y + 9 or mid_r > vp_y + vp_h - 9:
-                    for key_h in ("icon", "name", "size", "dot", "status", "p_bg", "p_fill", "p_txt", "speed", "url"):
-                        if rh_item[key_h] is not None:
-                            c.itemconfigure(rh_item[key_h], state="hidden")
-                    continue
-                name_x = col_x["name"] + 14
-                c.coords(rh_item["icon"], name_x, mid_r)
-                c.coords(rh_item["name"], name_x + 24, mid_r)
-                disp_name = self._fit_text(fn_clean, avail_name_w, name_spec)
-                if disp_name != rh_item["last_name"]:
-                    c.itemconfigure(rh_item["name"], text=disp_name)
-                    rh_item["last_name"] = disp_name
-
-                c.coords(rh_item["size"], col_x["size"] + cur_cols["size"] - 14, mid_r)
-                st_lx = col_x["status"] + 14
-                c.coords(rh_item["dot"], st_lx, mid_r)
-                c.coords(rh_item["status"], st_lx + 12, mid_r)
-
-                bx = col_x["progress"] + 14
-                by = mid_r - 3
-                bar_w = 64
-                c.coords(rh_item["p_bg"], bx, by, bx + bar_w, by + 7)
-                if rh_item["p_fill"] is not None:
-                    fill_w = max(0, min(bar_w, int(bar_w * pct_f)))
-                    c.coords(rh_item["p_fill"], bx + 1, by + 1, max(bx + 2, bx + fill_w), by + 6)
-                c.coords(rh_item["p_txt"], bx + bar_w + 8, mid_r)
-                c.coords(rh_item["speed"], col_x["speed"] + cur_cols["speed"] - 14, mid_r)
-
-                c.coords(rh_item["url"], url_left_x, mid_r)
-                disp_url = self._fit_text(url_str, avail_url_w, url_spec)
-                if disp_url != rh_item["last_url"]:
-                    c.itemconfigure(rh_item["url"], text=disp_url)
-                    rh_item["last_url"] = disp_url
-
-        if h["thumb"] is not None and snap["sb_thumb"] is not None and snap["sb_col_w"] >= 4:
-            first, last, _ = snap["sb_thumb"]
-            sx = ix + vw
-            top_px = vp_y + int(first * vp_h)
-            bot_px = min(vp_y + vp_h, vp_y + max(int(first * vp_h) + 20, int(last * vp_h)))
-            if bot_px > top_px:
-                c.itemconfigure(h["thumb"], state="normal")
-                c.coords(h["thumb"], sx + 1, top_px, sx + snap["sb_col_w"] - 1, bot_px)
-            else:
-                c.itemconfigure(h["thumb"], state="hidden")
+        self.app.tree.paint_overlay_table(
+            c,
+            h["tbl_ov_state"],
+            ox=ix,
+            oy=iy,
+            iw=iw,
+            ih=ih,
+            tags="ov_rp",
+        )
 
         self._move_rounded_outline(h["tbl_outline"], rx, tc_y, cw, ch)
 
@@ -3972,7 +3724,10 @@ class _WindowResizeOverlay:
         body_h = body_bot - body_top
         rx = 16 + sb_w + 16 if sb_vis else 16
         rw = max(160, win_w - 16 - rx)
-        tc_y = 220
+        vlay = compute_right_vertical_layout(win_h)
+        strip_y = vlay["strip_y"]
+        strip_h = vlay["strip_h"]
+        tc_y = vlay["tc_y"]
         tbl_h = max(40, body_bot - tc_y)
 
         eng = AmbientMeshEngine.get_shared()
@@ -4016,7 +3771,7 @@ class _WindowResizeOverlay:
 
         if sb_vis:
             _update_panel_bg("sb", "sb_bg", sb_w, body_h, 16, body_top, GLASS_FILL_RGBA)
-        _update_panel_bg("strip", "strip_bg", rw, 92, rx, 70, GLASS_FILL_RGBA)
+        _update_panel_bg("strip", "strip_bg", rw, strip_h, rx, strip_y, GLASS_FILL_RGBA)
         _update_panel_bg("tbl", "tbl_bg", rw, tbl_h, rx, tc_y, TABLE_SURFACE_RGBA)
 
     def _ensure_rim_masters(self):
@@ -4219,7 +3974,8 @@ class _WindowResizeOverlay:
         body_bot = max(136, win_h - 29 - 12)
         rx = 16 + sb_w + 16 if sb_vis else 16
         rw = max(160, win_w - 16 - rx)
-        tc_y = 220
+        vlay = compute_right_vertical_layout(win_h)
+        tc_y = vlay["tc_y"]
         tpad = snap["tpad"]
         ix = rx + tpad
         iy = tc_y + tpad
@@ -4376,7 +4132,12 @@ class _WindowResizeOverlay:
         body_h = body_bot - body_top
         rx = 16 + sb_w + 16 if sb_vis else 16
         rw = max(160, win_w - 16 - rx)
-        tc_y = 220
+        vlay = compute_right_vertical_layout(win_h)
+        strip_y = vlay["strip_y"]
+        strip_h = vlay["strip_h"]
+        strip_bot = vlay["strip_bot"]
+        ctx_mid_y = vlay["ctx_mid_y"]
+        tc_y = vlay["tc_y"]
 
         # Panel backgrounds + opaque margin clips + SSAA borders
         if sb_vis:
@@ -4384,19 +4145,19 @@ class _WindowResizeOverlay:
             c.coords(it["m_gutter"], 16 + sb_w, 0, rx, body_bot)
         else:
             c.coords(it["m_gutter"], 0, 0, 0, 0)
-        c.coords(it["strip_bg"], rx, 70)
+        c.coords(it["strip_bg"], rx, strip_y)
         c.coords(it["tbl_bg"], rx, tc_y)
 
         c.coords(it["m_top"], 0, 0, win_w, body_top)
         c.coords(it["m_left"], 0, 0, 16, win_h)
         c.coords(it["m_right"], win_w - 16, 0, win_w, win_h)
-        c.coords(it["m_hdr"], rx, 16, win_w, 70)
-        c.coords(it["m_ctx"], rx, 162, win_w, tc_y)
+        c.coords(it["m_hdr"], rx, 16, win_w, strip_y)
+        c.coords(it["m_ctx"], rx, strip_bot, win_w, tc_y)
         c.coords(it["m_bot"], 0, body_bot, win_w, win_h)
 
         if sb_vis:
             self._move_cutout_panel("sb_frame", 16, body_top, 16 + sb_w, body_bot)
-        self._move_cutout_panel("strip_frame", rx, 70, rx + rw, 162)
+        self._move_cutout_panel("strip_frame", rx, strip_y, rx + rw, strip_bot)
         self._move_cutout_panel("tbl_frame", rx, tc_y, rx + rw, body_bot)
 
         # Sidebar nav & bottom storage card (matches expanded 232px & compact 56px identically)
@@ -4545,7 +4306,6 @@ class _WindowResizeOverlay:
             c.itemconfigure(it["search_clear"], state="hidden")
 
         # Contextual Toolbar (LEFT-aligned after selection label at exact packed spacing!)
-        ctx_mid_y = 176 + 16
         cur_cx = rx
         c.coords(it["ctx_sel"], cur_cx + 3, ctx_mid_y)
         cur_cx += snap["sel_w"] + 10
@@ -4572,22 +4332,24 @@ class _WindowResizeOverlay:
         c.itemconfigure(it["ctx_c_img"], image=c_ph)
 
         # Transfer Strip (shared TransferStripPanel._compute_layout + _build_sparkline_photo!)
-        lay = self.app.stat_bar._compute_layout(rw, 92)
-        pad_sx = lay["pad_x"]
+        lay = self.app.stat_bar._compute_layout(rw, strip_h)
         self.app.stat_bar._spark_visible = lay["show_spark"]
-        smid_y = 70 + 46
-        c.coords(it["sp_t"], rx + pad_sx, smid_y - 17)
+        smid_y = strip_y + (strip_h // 2)
+        st_dx, st_dy = lay["speed_title_pos"]
+        sn_dx, sn_dy = lay["speed_num_pos"]
+        su_dx, su_dy = lay["speed_unit_pos"]
+        c.coords(it["sp_t"], rx + st_dx, smid_y + st_dy)
         c.itemconfigure(it["sp_t"], text=snap["speed_title"])
-        c.coords(it["sp_n"], rx + pad_sx, smid_y + 10)
-        c.itemconfigure(it["sp_n"], text=snap["speed_num"])
-        c.coords(it["sp_u"], rx + pad_sx + lay["num_w"] + 5, smid_y + 15)
-        c.itemconfigure(it["sp_u"], text=snap["speed_unit"])
+        c.coords(it["sp_n"], rx + sn_dx, smid_y + sn_dy)
+        c.itemconfigure(it["sp_n"], text=snap["speed_num"], font=lay["font_num"])
+        c.coords(it["sp_u"], rx + su_dx, smid_y + su_dy)
+        c.itemconfigure(it["sp_u"], text=snap["speed_unit"], font=lay["font_unit"])
 
         if lay["show_spark"] and lay["spark_w"] >= 180:
-            spark_h = max(36, 92 - 32)
+            spark_h = max(36, strip_h - 32)
             sx = rx + lay["spark_x1"]
             sw_cur = lay["spark_w"]
-            sy = 70 + ((92 - spark_h) // 2) + 2
+            sy = strip_y + ((strip_h - spark_h) // 2) + 2
             hist = snap["history"] or [0.0] * 60
             hist_sig = tuple(round(float(v), 1) for v in hist[-60:])
             s_key = (sw_cur, spark_h, hist_sig)
@@ -4616,11 +4378,11 @@ class _WindowResizeOverlay:
         else:
             c.itemconfigure(it["sp_img"], state="hidden")
 
-        for idx_m, (col_xm, ct_m, cv_m) in enumerate(lay["cols"]):
-            c.coords(it[f"st_c{idx_m}_t"], rx + col_xm, smid_y - 13)
+        for idx_m, (xt_m, dyt_m, ct_m, xv_m, dyv_m, cv_m) in enumerate(lay["metric_rows"]):
+            c.coords(it[f"st_c{idx_m}_t"], rx + xt_m, smid_y + dyt_m)
             c.itemconfigure(it[f"st_c{idx_m}_t"], text=ct_m)
-            c.coords(it[f"st_c{idx_m}_v"], rx + col_xm, smid_y + 10)
-            c.itemconfigure(it[f"st_c{idx_m}_v"], text=cv_m)
+            c.coords(it[f"st_c{idx_m}_v"], rx + xv_m, smid_y + dyv_m)
+            c.itemconfigure(it[f"st_c{idx_m}_v"], text=cv_m, font=lay["font_mval"])
 
         # Single-source Table via GlassTableView.paint_overlay_table (Requirement #3)
         self._paint_table(win_w, win_h)
@@ -4647,6 +4409,7 @@ class _WindowResizeOverlay:
             app.paned._manual_layout = False
             app._last_paned_dims = None
             if restore_ui:
+                app._adapt_window_density(app.root.winfo_height())
                 app._flush_paned_geometry()
                 if hasattr(app, "tree") and hasattr(app.tree, "set_resizing"):
                     app.tree.set_resizing(False, resume_shimmer=resume_shimmer)
@@ -4839,6 +4602,7 @@ class IDMGUIApp:
             self.paned.paneconfig(self.sidebar_frame, minsize=target)
             self.paned.sash_place(0, target, 0)
             self.sidebar_frame.configure(width=target)
+            self._adapt_window_density(self.root.winfo_height())
         except Exception:
             pass
 
@@ -5446,6 +5210,7 @@ class IDMGUIApp:
             height=22,
             radius=6,
             font=(FONT_DISPLAY, 9),
+            tooltip=tr("tip_toggle_sidebar"),
         )
         self.btn_hamburger.bind("<Button-3>", lambda e: self.menubar.tk_popup(e.x_root, e.y_root))
         self.btn_hamburger.place(x=184, y=2, width=24, height=22)
@@ -5654,28 +5419,26 @@ class IDMGUIApp:
         self.table_container.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=0, pady=(0, 0))
         table_frame = self.table_container.inner_frame
 
-        cols = ("name", "size", "status", "progress", "speed", "url")
+        cols = ("name", "status", "size", "speed")
         self.tree = GlassTableView(
             table_frame,
             columns=cols,
+            row_height=60,
             on_add_url_click=self.open_add_url_dialog,
+            on_retry_click=self.resume_task_by_id,
         )
         self.tree.pack(fill=tk.BOTH, expand=True)
         self.tree.bind("<<TreeviewSelect>>", lambda _e: self._sync_contextual_toolbar(), add="+")
 
         self.tree.heading("name", text=tr("col_name"), command=lambda: self.sort_by_column("name"))
-        self.tree.heading("size", text=tr("col_size"), command=lambda: self.sort_by_column("size"))
         self.tree.heading("status", text=tr("col_status"), command=lambda: self.sort_by_column("status"))
-        self.tree.heading("progress", text=tr("col_progress"))
+        self.tree.heading("size", text=tr("col_size"), command=lambda: self.sort_by_column("size"))
         self.tree.heading("speed", text=tr("col_speed"), command=lambda: self.sort_by_column("speed"))
-        self.tree.heading("url", text=tr("col_url"))
 
-        self.tree.column("name", width=220, minwidth=130)
-        self.tree.column("size", width=80, anchor=tk.E, minwidth=65)
-        self.tree.column("status", width=135, anchor=tk.W, minwidth=110)
-        self.tree.column("progress", width=130, anchor=tk.W, minwidth=110)
-        self.tree.column("speed", width=105, anchor=tk.E, minwidth=85)
-        self.tree.column("url", width=240)
+        self.tree.column("name", width=260, minwidth=150, anchor=tk.W)
+        self.tree.column("status", width=112, minwidth=104, anchor=tk.W)
+        self.tree.column("size", width=84, anchor=tk.E, minwidth=76)
+        self.tree.column("speed", width=104, anchor=tk.E, minwidth=96)
 
         self.tree.bind("<Double-1>", self.on_double_click_item)
 
@@ -5802,6 +5565,21 @@ class IDMGUIApp:
                 pass
             if hasattr(self, "nav_scroller"):
                 self.nav_scroller._update_scrollregion()
+
+    def _adapt_window_density(self, win_h: int):
+        if win_h < 120 or not hasattr(self, "stat_bar"):
+            return
+        target_h = compute_transfer_strip_height(win_h)
+        try:
+            cur_h = int(self.stat_bar.cget("height"))
+        except Exception:
+            cur_h = 92
+        if cur_h != target_h:
+            self.stat_bar.configure(height=target_h)
+            self.stat_bar._fg_sig = None
+            self.stat_bar._cache_key = None
+            if hasattr(self, "table_container"):
+                self.table_container._cache_key = None
 
     def _update_header_layout(self, width: Optional[int] = None):
         w = width if width is not None else (self.header_frame.winfo_width() if hasattr(self, "header_frame") else 0)
@@ -6643,16 +6421,30 @@ class IDMGUIApp:
         for task in tasks:
             tid = task.task_id
             fname = os.path.basename(task.output_path)
-            size_str = format_bytes(task.total_bytes) if task.total_bytes > 0 else "Unknown"
+            size_str = format_bytes(task.total_bytes) if task.total_bytes > 0 else "—"
 
-            # Compute transfer rate
+            # Compute transfer rate & ETA
+            curr_speed = 0.0
+            eta_text = ""
             if task.status == TaskStatus.DOWNLOADING:
-                curr_speed = self.task_speeds.get(tid, 0.0)
+                curr_speed = max(0.0, float(self.task_speeds.get(tid, 0.0)))
                 speed_str = f"{format_bytes(int(curr_speed))}/s"
+                if curr_speed > 0.0 and task.total_bytes > task.bytes_downloaded:
+                    rem_bytes = task.total_bytes - task.bytes_downloaded
+                    eta_sec_tot = max(1, int(rem_bytes / curr_speed))
+                    if eta_sec_tot < 60:
+                        eta_inner = tr("eta_sec", v=eta_sec_tot)
+                    elif eta_sec_tot < 3600:
+                        eta_inner = tr("eta_min", v=max(1, eta_sec_tot // 60))
+                    else:
+                        hrs = eta_sec_tot // 3600
+                        mins = (eta_sec_tot % 3600) // 60
+                        eta_inner = f"{tr('eta_hr', v=hrs)} {tr('eta_min', v=mins)}" if mins else tr("eta_hr", v=hrs)
+                    eta_text = tr("eta_left", eta=eta_inner)
             else:
-                speed_str = "--"
+                speed_str = "\u2014"
 
-            # Format status with localized label and modern color tag
+            # Format status with localized clean label and semantic color tag
             status_tag = "normal"
             if task.status == TaskStatus.DOWNLOADING:
                 status_label = tr("status_downloading")
@@ -6681,34 +6473,26 @@ class IDMGUIApp:
             elif task.status == TaskStatus.COMPLETED:
                 pct = 100.0
 
-            if task.status == TaskStatus.COMPLETED:
-                pct_str = "■■■■■■ 100%"
-            elif pct > 0:
-                bars = 6
-                filled = min(bars, max(0, int(round((pct / 100.0) * bars))))
-                bar_glyph = "■" * filled + "□" * (bars - filled)
-                pct_str = f"{bar_glyph} {pct:.1f}%"
-            else:
-                pct_str = "□□□□□□ 0%"
-
-            cat = self._detect_category(task.url, task.output_path)
-            # NOTE: icon glyph is rendered separately by GlassTableView's outline icon set.
-            # Keep filename plain so the table icon and text align at the same X position.
-            disp_fname = fname
-
             values = (
-                disp_fname,
-                size_str,
+                fname,
                 status_label,
-                pct_str,
+                size_str,
                 speed_str,
-                task.url,
             )
+            meta = {
+                "url": task.url,
+                "pct": pct,
+                "total_bytes": int(task.total_bytes or 0),
+                "bytes_downloaded": int(task.bytes_downloaded or 0),
+                "speed_bps": float(curr_speed),
+                "eta_text": eta_text,
+                "status_tag": status_tag,
+            }
 
             if self.tree.exists(tid):
-                self.tree.item(tid, values=values, tags=(status_tag,))
+                self.tree.item(tid, values=values, tags=(status_tag,), meta=meta)
             else:
-                self.tree.insert("", "end", iid=tid, values=values, tags=(status_tag,))
+                self.tree.insert("", "end", iid=tid, values=values, tags=(status_tag,), meta=meta)
 
         # Remove deleted tasks from treeview
         current_task_ids = {t.task_id for t in tasks}
@@ -6894,6 +6678,7 @@ class IDMGUIApp:
             if ov_res is not None and ov_res.active and not getattr(ov_res, "_finishing", False):
                 self._finish_window_resize(force_redraw=True)
                 return
+            self._adapt_window_density(self.root.winfo_height())
             self.paned.layout_now()
             self.root.update_idletasks()
             if hasattr(self, "sidebar_frame") and self.sidebar_visible:
@@ -7341,6 +7126,7 @@ class IDMGUIApp:
         dims = (w, h)
         if not getattr(self, "_resize_overlay_armed", False):
             self._last_root_dims = dims
+            self._adapt_window_density(h)
             return
         if self._last_root_dims is None:
             self._last_root_dims = dims
@@ -7404,6 +7190,7 @@ class IDMGUIApp:
 
         if force_redraw and viewable:
             try:
+                self._adapt_window_density(self.root.winfo_height())
                 self._refresh_sidebar_glass(force=False)
                 self._refresh_right_glass(force=False)
                 if hasattr(self, "stat_bar") and hasattr(self.stat_bar, "_redraw_fg"):
@@ -7719,6 +7506,8 @@ class IDMGUIApp:
             self.btn_clean.config(text=tr("tb_clear_finished"), tooltip=tr("tip_clear"))
             if hasattr(self, "btn_compact_folder") and self.btn_compact_folder:
                 self.btn_compact_folder.config(tooltip=tr("tip_folder"))
+            if hasattr(self, "btn_hamburger") and self.btn_hamburger:
+                self.btn_hamburger.config(tooltip=tr("tip_toggle_sidebar"))
 
             if hasattr(self, "search_entry") and self.search_entry:
                 new_ph = tr("tb_search_placeholder")
@@ -7790,11 +7579,9 @@ class IDMGUIApp:
         # 6. Update table headings
         try:
             self.tree.heading("name", text=tr("col_name"))
-            self.tree.heading("size", text=tr("col_size"))
             self.tree.heading("status", text=tr("col_status"))
-            self.tree.heading("progress", text=tr("col_progress"))
+            self.tree.heading("size", text=tr("col_size"))
             self.tree.heading("speed", text=tr("col_speed"))
-            self.tree.heading("url", text=tr("col_url"))
         except Exception:
             pass
 
@@ -7814,11 +7601,22 @@ class IDMGUIApp:
         self._tick_ui()
 
     def sort_by_column(self, col: str):
-        col_map = {"name": 0, "size": 1, "status": 2, "speed": 4}
+        col_map = {"name": 0, "status": 1, "size": 2, "speed": 3}
         idx = col_map.get(col, 0)
-        items = [(self.tree.item(item, "values"), item) for item in self.tree.get_children("")]
-        items.sort(key=lambda t: t[0][idx] if len(t[0]) > idx else "")
-        for index, (_, item) in enumerate(items):
+
+        def _sort_key(item_id: str):
+            rec = self.tree.item(item_id)
+            vals = rec.get("values", ()) if isinstance(rec, dict) else ()
+            meta = rec.get("meta", {}) if isinstance(rec, dict) else {}
+            if col == "size" and isinstance(meta, dict) and "total_bytes" in meta:
+                return (0, int(meta.get("total_bytes", 0)))
+            if col == "speed" and isinstance(meta, dict) and "speed_bps" in meta:
+                return (0, float(meta.get("speed_bps", 0.0)))
+            raw = str(vals[idx]) if len(vals) > idx else ""
+            return (1, raw.lower())
+
+        items = sorted(self.tree.get_children(""), key=_sort_key)
+        for index, item in enumerate(items):
             self.tree.move(item, "", index)
 
     def export_to_text_file(self, path: Optional[str] = None):

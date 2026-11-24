@@ -36,13 +36,14 @@ def test_main_window_empty_state_card(tk_root):
 
 def test_main_window_column_headers_in_indonesian(tk_root):
     app = IDMGUIApp(tk_root)
-    cols = [app.tree.heading(c, "text") for c in ("name", "size", "status", "progress", "speed", "url")]
+    assert list(app.tree.columns_keys) == ["name", "status", "size", "speed"]
+    cols = [app.tree.heading(c, "text") for c in ("name", "status", "size", "speed")]
     assert "Nama Berkas" in cols
-    assert "Ukuran" in cols
     assert "Status" in cols
-    assert "Progres" in cols
+    assert "Ukuran" in cols
     assert "Kecepatan" in cols
-    assert "URL Unduhan" in cols
+    assert "progress" not in app.tree.columns_keys
+    assert "url" not in app.tree.columns_keys
 
 
 def test_main_window_toolbar_responsive_overflow(tk_root):
@@ -186,25 +187,75 @@ def test_main_window_sidebar_compact_toggle_and_phone_badges(tk_root):
 
 
 def test_main_window_table_modern_layout_and_tags(tk_root):
-    app = IDMGUIApp(tk_root)
-    t1 = app.queue.add_task("https://example.com/video.mp4", "video.mp4")
     from idm_scheduler.queue import TaskStatus
+
+    app = IDMGUIApp(tk_root)
+    app.set_language("id")
+    t1 = app.queue.add_task("https://fast-cdn.example.com/video.mp4", "C:/Downloads/video.mp4")
     app.queue.get_task(t1).status = TaskStatus.DOWNLOADING
-    app.queue.get_task(t1).total_bytes = 1000
-    app.queue.get_task(t1).bytes_downloaded = 500
+    app.queue.get_task(t1).total_bytes = 200_000_000
+    app.queue.get_task(t1).bytes_downloaded = 100_000_000
+    app.task_speeds[t1] = 10_000_000.0
+
+    t2 = app.queue.add_task("https://downloads.claude.ai/ClaudeSetup.exe", "C:/Downloads/ClaudeSetup.exe")
+    app.queue.get_task(t2).status = TaskStatus.COMPLETED
+    app.queue.get_task(t2).total_bytes = 7_100_000
+    app.queue.get_task(t2).bytes_downloaded = 7_100_000
+
+    t3 = app.queue.add_task("https://example.com/corrupted.tar.gz", "C:/Downloads/corrupted.tar.gz")
+    app.queue.get_task(t3).status = TaskStatus.FAILED
+    app.queue.get_task(t3).total_bytes = 80_000_000
+    app.queue.get_task(t3).bytes_downloaded = 9_500_000
+
+    t4 = app.queue.add_task("https://example.com/design_tokens.pdf", "C:/Downloads/design_tokens.pdf")
+    app.queue.get_task(t4).status = TaskStatus.QUEUED
+    app.queue.get_task(t4).total_bytes = 15_000_000
 
     app._tick_ui()
+    tk_root.update()
 
+    # 1. Verify Stage C 4-column contract, clean values, ext tile, host & ETA metadata
+    assert list(app.tree.columns_keys) == ["name", "status", "size", "speed"]
     row_vals = app.tree.item(t1, "values")
-    # File name has category glyph
-    assert "🎬" in row_vals[0]
-    # Status has localized text
-    assert "Mengunduh" in row_vals[2]
-    # Progress has mini visualizer
-    assert "■" in row_vals[3]
-    # Tag is downloading
-    tags = app.tree.item(t1, "tags")
-    assert "downloading" in tags
+    assert row_vals[0] == "video.mp4"  # no category emoji prefix
+    assert "Mengunduh" in row_vals[1]
+    assert row_vals[2] == "190.7 MB"
+    meta1 = app.tree.item(t1, "meta")
+    assert meta1["pct"] == 50.0
+    assert "~" in meta1["eta_text"]
+    assert "downloading" in app.tree.item(t1, "tags")
+    assert app.tree._extract_row_info(t1)["ext_label"] == "MP4"
+
+    info2 = app.tree._extract_row_info(t2)
+    assert info2["kind"] == "completed"
+    assert info2["host"] == "downloads.claude.ai"
+
+    info4 = app.tree._extract_row_info(t4)
+    assert info4["kind"] == "queued"
+    assert app.tree.viewport.itemcget(app.tree._row_widgets[t4]["prog_pct"], "text") == "Menunggu"
+
+    # 2. Failed row shows Retry button triggering resume_task_by_id
+    resumed = []
+    app.resume_task_by_id = lambda tid: resumed.append(tid)  # type: ignore[method-assign]
+    app.tree.on_retry_click = app.resume_task_by_id
+    assert t3 in app.tree._retry_bounds
+    rx1, ry1, rx2, ry2 = app.tree._retry_bounds[t3]
+    ev = type("Ev", (), {"x": (rx1 + rx2) // 2, "y": (ry1 + ry2) // 2})()
+    app.tree._on_click(ev)
+    assert resumed == [t3]
+
+    # 3. Preserve selection, multi-select, sorting, and category filtering
+    app.tree.selection_set(t1)
+    assert app.tree.selection() == (t1,)
+    app.tree.selection_add(t2)
+    assert set(app.tree.selection()) == {t1, t2}
+    app.sort_by_column("name")
+    children_sorted = list(app.tree.get_children(""))
+    assert children_sorted.index(t2) < children_sorted.index(t1)
+
+    app._on_sidebar_item_click("finished")
+    app._tick_ui()
+    assert app.tree.get_children("") == (t2,)
 
 
 def test_app_icon_application(tk_root):
@@ -251,6 +302,8 @@ def test_main_window_context_menu_and_url_clipboard(tk_root):
 
 
 def test_main_window_language_switching_toolbar_and_menus(tk_root):
+    from idm_gui.i18n import tr
+
     app = IDMGUIApp(tk_root)
 
     # 1. Switch to English
@@ -265,12 +318,15 @@ def test_main_window_language_switching_toolbar_and_menus(tk_root):
     assert app.btn_delete.cget("text") == "Remove"
     assert app.btn_clean.cget("text") == "Clear finished"
     assert app.card_speed.lbl_title.cget("text") == "DOWNLOAD SPEED"
-    assert app.tree.heading("name", "text") == "File Name"
+    assert list(app.tree.columns_keys) == ["name", "status", "size", "speed"]
+    assert app.tree.heading("name", "text") == "Name"
     assert app.tree.heading("speed", "text") == "Speed"
 
     # Context menu in English
     assert "Resume Download" in app.context_menu.entrycget(0, "label")
     assert "Pause Download" in app.context_menu.entrycget(1, "label")
+    assert "not be deleted" in tr("confirm_delete_single", lang="en").lower()
+    assert app.btn_hamburger.tooltip_obj.text == tr("tip_toggle_sidebar", lang="en")
 
     # Empty state card in English
     assert app.empty_state_frame.itemcget(app.empty_state_title_id, "text") == "No Downloads Yet"
@@ -291,6 +347,8 @@ def test_main_window_language_switching_toolbar_and_menus(tk_root):
     # Context menu in Indonesian
     assert "Lanjutkan Unduh" in app.context_menu.entrycget(0, "label")
     assert "Jeda Unduh" in app.context_menu.entrycget(1, "label")
+    assert "tidak akan ikut terhapus" in tr("confirm_delete_single", lang="id").lower()
+    assert app.btn_hamburger.tooltip_obj.text == tr("tip_toggle_sidebar", lang="id")
 
     # Empty state card in Indonesian
     assert app.empty_state_frame.itemcget(app.empty_state_title_id, "text") == "Belum Ada Unduhan"

@@ -211,7 +211,8 @@ def test_post_settle_visual_state_matches_fresh_render():
             app_ref.tree._header_glass_key,
             app_ref.tree._viewport_glass_key,
             app_ref.tree._col_config["name"]["width"],
-            app_ref.tree._col_config["url"]["width"],
+            app_ref.tree._col_config["status"]["width"],
+            app_ref.tree._col_config["speed"]["width"],
         )
     finally:
         _close_app(root_ref, app_ref)
@@ -234,7 +235,8 @@ def test_post_settle_visual_state_matches_fresh_render():
             app_drag.tree._header_glass_key,
             app_drag.tree._viewport_glass_key,
             app_drag.tree._col_config["name"]["width"],
-            app_drag.tree._col_config["url"]["width"],
+            app_drag.tree._col_config["status"]["width"],
+            app_drag.tree._col_config["speed"]["width"],
         )
         assert drag_state == ref_state
     finally:
@@ -254,13 +256,16 @@ def test_glass_table_reuses_canvas_items_during_resize():
                 iid=f"r{i}",
                 values=(
                     f"presentation_video_{i}.mp4",
-                    "120 MB",
                     "Downloading" if i == 0 else "Completed",
-                    "55.0%" if i == 0 else "100.0%",
-                    "12.4 MB/s" if i == 0 else "--",
-                    f"https://cdn.example.org/assets/presentation_video_{i}.mp4",
+                    "120 MB",
+                    "12.4 MB/s" if i == 0 else "—",
                 ),
                 tags=("downloading",) if i == 0 else ("completed",),
+                meta={
+                    "url": f"https://cdn.example.org/assets/presentation_video_{i}.mp4",
+                    "pct": 55.0 if i == 0 else 100.0,
+                    "eta_text": "~5 s left" if i == 0 else "",
+                },
             )
         root.update()
         before_ids = {k: v for k, v in table._row_widgets["r0"].items() if k != "all"}
@@ -359,6 +364,7 @@ def _populate_deterministic_tasks(app: IDMGUIApp):
     specs = [
         ("release_bundle_alpha.zip", TaskStatus.COMPLETED, 24_000_000, 1.0),
         ("stream_capture_clip.mp4", TaskStatus.DOWNLOADING, 48_000_000, 0.62),
+        ("design_system_tokens.pdf", TaskStatus.QUEUED, 15_000_000, 0.0),
         ("installer_setup_x64.exe", TaskStatus.COMPLETED, 16_000_000, 1.0),
         ("patch_notes_v2.pdf", TaskStatus.PAUSED, 8_000_000, 0.40),
         ("broken_archive_part.7z", TaskStatus.FAILED, 12_000_000, 0.25),
@@ -371,6 +377,10 @@ def _populate_deterministic_tasks(app: IDMGUIApp):
         t.total_bytes = total
         t.bytes_downloaded = int(total * frac)
         t.speed_bps = 0.0
+        if status == TaskStatus.DOWNLOADING:
+            app.task_speeds[tid] = 3_600_000.0
+            app.last_bytes[tid] = t.bytes_downloaded
+            app.last_time[tid] = time.time() + 999.0
     app.speed_history = deque([0.0] * 60, maxlen=60)
     app._tick_ui()
 
@@ -492,7 +502,11 @@ def test_real_modal_drag_settled_matches_fresh_render_pixel_diff():
             assert leaked_margin_px == 0, f"Progress pixels protruded into right outer margin during {tag}: {leaked_margin_px}"
 
         # Verify GlassTableView did NOT accumulate duplicate canvas items
-        expected_items = 1 + 14 * len(app_drag.tree._row_widgets)
+        expected_items = (
+            1
+            + sum(len(rw["all"]) for rw in app_drag.tree._row_widgets.values())
+            + len(app_drag.tree.viewport.find_withtag("scroll_fade"))
+        )
         assert len(app_drag.tree.viewport.find_all()) == expected_items
 
         settled_snapshots.append((
@@ -538,7 +552,12 @@ def test_real_modal_drag_settled_matches_fresh_render_pixel_diff():
         )
         time.sleep(0.06)
         root_drag.update()
-        assert len(app_drag.tree.viewport.find_all()) == 1 + 14 * len(app_drag.tree._row_widgets)
+        expected_items_zz = (
+            1
+            + sum(len(rw["all"]) for rw in app_drag.tree._row_widgets.values())
+            + len(app_drag.tree.viewport.find_withtag("scroll_fade"))
+        )
+        assert len(app_drag.tree.viewport.find_all()) == expected_items_zz
         settled_snapshots.append((
             "zigzag_end",
             (root_drag.winfo_width(), root_drag.winfo_height()),
@@ -806,6 +825,7 @@ def test_overlay_parity_scenarios():
 
     scenarios = (
         "selected_rows",
+        "mixed_long_selected",
         "search_focused_query",
         "indonesian_lang",
         "opaque_mode",
@@ -817,10 +837,19 @@ def test_overlay_parity_scenarios():
         root, app = _create_isolated_app("1040x650+40+40")
         try:
             _populate_deterministic_tasks(app)
+            if sc == "mixed_long_selected":
+                long_name = "extremely_long_enterprise_release_archive_build_2026_11_final_candidate_signed_bundle_x64.tar.gz"
+                tl = app.queue.add_task(url=f"https://artifacts.long-cdn-example.org/builds/{long_name}", output_path=f"C:/Downloads/{long_name}")
+                t_obj = app.queue.get_task(tl)
+                t_obj.status = TaskStatus.DOWNLOADING
+                t_obj.total_bytes = 256_000_000
+                t_obj.bytes_downloaded = 96_000_000
+                app.task_speeds[tl] = 17_600_000.0
+                app.last_time[tl] = time.time()
             app.speed_history = deque([3e6, 6e6, 11e6, 8e6] * 15, maxlen=60)
             app._tick_ui()
 
-            if sc == "selected_rows":
+            if sc in ("selected_rows", "mixed_long_selected"):
                 children = app.tree.get_children("")
                 app.tree.selection_set(*children[:2])
                 app._sync_contextual_toolbar()
@@ -882,11 +911,17 @@ def test_long_modal_drag_5s_live_download_and_selection_changes():
         dl_tid = dl_task.task_id
         app.speed_history = deque([1e6] * 60, maxlen=60)
         app._tick_ui()
+        root.lift()
+        root.focus_force()
         for _ in range(6):
             root.update()
             time.sleep(0.015)
 
         hwnd = _get_win32_hwnd(root)
+        try:
+            user32.SetForegroundWindow(hwnd)
+        except Exception:
+            pass
         rect0 = wt.RECT()
         user32.GetWindowRect(hwnd, ctypes.byref(rect0))
         nc_dx = (rect0.right - rect0.left) - root.winfo_width()
@@ -933,8 +968,8 @@ def test_long_modal_drag_5s_live_download_and_selection_changes():
                 observations["sel1_pause_img"] = str(
                     app._resize_overlay.canvas.itemcget(app._resize_overlay._items["ctx_p_img"], "image")
                 )
-                observations["sel1_row_pip"] = app._resize_overlay.canvas.itemcget(
-                    app._resize_overlay._tbl_ov_state["row_pool"][dl_tid]["sel_pip"], "state"
+                observations["sel1_row_bg_state"] = app._resize_overlay.canvas.itemcget(
+                    app._resize_overlay._tbl_ov_state["row_pool"][dl_tid]["bg_rect"], "state"
                 )
             elif st == 3:
                 # Pause selected task mid-drag -> button flips to Resume live!
@@ -991,7 +1026,7 @@ def test_long_modal_drag_5s_live_download_and_selection_changes():
         assert "11.9 MB/s" in observations.get("live_speed", "") or "MB/s" in observations.get("live_speed", "")
         assert "MB/s" in observations.get("live_status_left", "")
         assert observations.get("init_sel") != observations.get("sel1_txt")
-        assert observations.get("sel1_row_pip") == "normal"
+        assert observations.get("sel1_row_bg_state") == "normal"
         assert observations.get("sel1_pause_img") != observations.get("init_pause_img")
         assert observations.get("resumed_pause_img") != observations.get("sel1_pause_img")
         assert observations.get("resumed_pause_txt_snap") == "Resume"

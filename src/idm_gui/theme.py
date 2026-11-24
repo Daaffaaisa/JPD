@@ -77,8 +77,10 @@ THEME = {
     "status_failed": "#ff7a86",
     "status_queued": "#aab5c7",
     # Selected Row & Active Nav (rgba(86,204,242,.10-.12) + border rgba(.32-.34))
-    "selected_fill": "#132533",
-    "selected_border": "#2c6b82",
+    "selected_fill": "#13232f",
+    "selected_border": "#255063",
+    "row_hover_fill": "#131924",
+    "row_divider": "#181f2d",
     "nav_active_fill": "#152836",
     "nav_active_border": "#2b677d",
     # Component specifics

@@ -10,41 +10,96 @@ import pytest
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../src")))
 
-from idm_gui.glass_table import GlassTableView
+from idm_gui.glass_table import GlassTableView, extract_ext_label, extract_source_host
 from idm_gui.theme import THEME
 
 
 def test_glass_table_crud_and_selection():
-    """Verify insert, item update, exists, delete, and selection."""
+    """Verify 4-column insert, item update, exists, delete, Retry click, and multi-selection."""
     root = tk.Tk()
-    root.withdraw()
+    root.geometry("920x520+20+20")
     try:
-        table = GlassTableView(root)
+        retried = []
+        table = GlassTableView(root, on_retry_click=lambda tid: retried.append(tid))
         table.pack(fill=tk.BOTH, expand=True)
+        assert tuple(table.columns_keys) == ("name", "status", "size", "speed")
+        assert table.row_height == 60
+        assert table.HEADER_HEIGHT == 34
 
-        # 1. Insert rows
-        t1 = table.insert("", "end", iid="task_1", values=("video.mp4", "120 MB", "Completed", "100%", "--", "http://a.com/v.mp4"), tags=("completed",))
-        t2 = table.insert("", "end", iid="task_2", values=("archive.zip", "500 MB", "Downloading", "45%", "12 MB/s", "http://a.com/z.zip"), tags=("downloading",))
+        # 1. Insert 4-column rows with Stage C metadata
+        t1 = table.insert(
+            "",
+            "end",
+            iid="task_1",
+            values=("video.mp4", "Completed", "120 MB", "—"),
+            tags=("completed",),
+            meta={"url": "https://downloads.example.com/v.mp4", "pct": 100.0},
+        )
+        t2 = table.insert(
+            "",
+            "end",
+            iid="task_2",
+            values=("archive.zip", "Downloading", "500 MB", "12.0 MB/s"),
+            tags=("downloading",),
+            meta={"url": "https://cdn.example.com/z.zip", "pct": 45.0, "eta_text": "~22 s left"},
+        )
+        t3 = table.insert(
+            "",
+            "end",
+            iid="task_3",
+            values=("corrupted_bundle.tar.gz", "Failed", "80.0 MB", "—"),
+            tags=("failed",),
+            meta={"url": "https://cdn.example.com/c.tar.gz", "pct": 11.9},
+        )
         assert t1 == "task_1"
         assert t2 == "task_2"
+        assert t3 == "task_3"
         assert table.exists("task_1") is True
         assert table.exists("task_2") is True
         assert table.exists("task_99") is False
 
-        # 2. Get children
+        # 2. Get children & extension/host extraction (no emojis, clean domain)
         children = table.get_children()
-        assert children == ("task_1", "task_2")
+        assert children == ("task_1", "task_2", "task_3")
+        assert extract_ext_label("corrupted_bundle.tar.gz") == "GZ"
+        assert extract_source_host("https://downloads.example.com/path/v.mp4") == "downloads.example.com"
 
-        # 3. Read item values
+        # 3. Read item values (4-column contract: name, status, size, speed)
         vals = table.item("task_1", "values")
         assert vals[0] == "video.mp4"
-        assert vals[1] == "120 MB"
+        assert vals[1] == "Completed"
+        assert vals[2] == "120 MB"
 
-        # 4. Update item values
-        table.item("task_2", values=("archive.zip", "500 MB", "Downloading", "55%", "15 MB/s", "http://a.com/z.zip"))
-        assert table.item("task_2", "values")[3] == "55%"
+        # 4. Update item values + meta pct/eta
+        table.item(
+            "task_2",
+            values=("archive.zip", "Downloading", "500 MB", "15.0 MB/s"),
+            meta={"url": "https://cdn.example.com/z.zip", "pct": 55.0, "eta_text": "~15 s left"},
+        )
+        assert table.item("task_2", "values")[3] == "15.0 MB/s"
+        assert table.item("task_2", "meta")["pct"] == 55.0
 
-        # 5. Selection
+        # 5. Render & click Retry pill on Failed row
+        root.update()
+        table._responsive_fit_columns()
+        table._render_viewport()
+        assert "task_3" in table._retry_bounds
+        rx1, ry1, rx2, ry2 = table._retry_bounds["task_3"]
+        ev_retry = tk.Event()
+        ev_retry.x = (rx1 + rx2) // 2
+        ev_retry.y = (ry1 + ry2) // 2
+        table._on_click(ev_retry)
+        assert retried == ["task_3"]
+
+        # 6. Responsive 840x500 column width fit check (vw=532 -> name=232 >= 150, status=112, size=84, speed=104)
+        w840 = table.compute_column_widths(532)
+        assert w840["status"] == 112
+        assert w840["size"] == 84
+        assert w840["speed"] == 104
+        assert w840["name"] >= 150
+        assert sum(w840.values()) == 532
+
+        # 7. Selection
         table.selection_set("task_1")
         assert table.selection() == ("task_1",)
 
@@ -57,10 +112,10 @@ def test_glass_table_crud_and_selection():
         table.selection_clear()
         assert table.selection() == ()
 
-        # 6. Delete
+        # 8. Delete
         table.delete("task_1")
         assert table.exists("task_1") is False
-        assert table.get_children() == ("task_2",)
+        assert table.get_children() == ("task_2", "task_3")
     finally:
         root.destroy()
 
@@ -74,7 +129,7 @@ def test_glass_table_keyboard_navigation():
         table.pack()
 
         for i in range(5):
-            table.insert("", "end", iid=f"row_{i}", values=(f"file_{i}.txt", "1 MB", "Paused", "0%", "--", "url"))
+            table.insert("", "end", iid=f"row_{i}", values=(f"file_{i}.txt", "Paused", "1 MB", "—"), meta={"pct": 0.0})
 
         # Select all
         event = tk.Event()
