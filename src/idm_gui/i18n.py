@@ -75,7 +75,7 @@ STRINGS = {
         "ctx_pause": "⏸ Jeda Unduh",
         "ctx_open_file": "📂 Buka Berkas",
         "ctx_open_folder": "📁 Buka Folder Penyimpanan",
-        "ctx_copy_url": "📋 Salin URL Unduhan",
+        "ctx_copy_url": "📋 Salin tautan",
         "ctx_delete_list": "🗑 Hapus dari Daftar",
         "ctx_delete_file": "❌ Hapus Berkas dari Komputer",
         # Statuses
@@ -336,7 +336,7 @@ STRINGS = {
         "ctx_pause": "⏸ Pause Download",
         "ctx_open_file": "📂 Open File",
         "ctx_open_folder": "📁 Open Destination Folder",
-        "ctx_copy_url": "📋 Copy Download URL",
+        "ctx_copy_url": "📋 Copy link",
         "ctx_delete_list": "🗑 Remove from List",
         "ctx_delete_file": "❌ Delete File from Disk",
         # Statuses

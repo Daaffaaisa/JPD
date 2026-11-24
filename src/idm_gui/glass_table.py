@@ -609,8 +609,7 @@ class GlassTableView(tk.Frame):
         if row_id:
             info = self._name_hover_bounds.get(row_id)
             if info and info["x1"] <= event.x <= info["x2"] and info["y1"] <= event.y <= info["y2"]:
-                rel_y = event.y - info["y1"]
-                if info["is_completed"] and rel_y >= (self.row_height // 2) and info["url"]:
+                if info["url"]:
                     tip_txt = f"{info['full_name']}\n{info['url']}" if info["clipped"] else info["url"]
                     self._show_url_tooltip(event.x_root, event.y_root, tip_txt)
                     return

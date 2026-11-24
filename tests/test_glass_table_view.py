@@ -120,6 +120,39 @@ def test_glass_table_crud_and_selection():
         root.destroy()
 
 
+def test_glass_table_url_tooltip_all_statuses():
+    """Verify URL hover tooltip renders for Downloading, Failed, Queued, Paused, and Completed rows."""
+    root = tk.Tk()
+    root.geometry("920x520+20+20")
+    try:
+        table = GlassTableView(root)
+        table.pack(fill=tk.BOTH, expand=True)
+        rows = [
+            ("dl_id", "movie.mp4", "Downloading", "10 MB", "5 MB/s", "downloading", "https://cdn.example.org/movie.mp4", 40.0),
+            ("q_id", "doc.pdf", "Queued", "2 MB", "—", "queued", "https://cdn.example.org/doc.pdf", 0.0),
+            ("p_id", "os.iso", "Paused", "1 GB", "—", "paused", "https://cdn.example.org/os.iso", 68.0),
+            ("f_id", "pkg.tar.gz", "Failed", "80 MB", "—", "failed", "https://cdn.example.org/pkg.tar.gz", 11.9),
+            ("c_id", "app.exe", "Completed", "20 MB", "—", "completed", "https://cdn.example.org/app.exe", 100.0),
+        ]
+        for iid, fn, st, sz, sp, tag, url, pct in rows:
+            table.insert("", "end", iid=iid, values=(fn, st, sz, sp), tags=(tag,), meta={"url": url, "pct": pct})
+        root.update()
+        table._responsive_fit_columns()
+        table._render_viewport()
+
+        for idx, (iid, _fn, _st, _sz, _sp, _tag, url, _pct) in enumerate(rows):
+            ev = tk.Event()
+            ev.x = 120
+            ev.y = idx * table.row_height + 40
+            ev.x_root = 200
+            ev.y_root = 200 + ev.y
+            table._on_mouse_move(ev)
+            assert table._url_tooltip_win is not None, f"Tooltip missing for status {iid}"
+            assert url in table._hover_tip_key
+    finally:
+        root.destroy()
+
+
 def test_glass_table_keyboard_navigation():
     """Verify Up, Down, Home, End, Ctrl+A keyboard navigation."""
     root = tk.Tk()

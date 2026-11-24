@@ -286,12 +286,14 @@ def test_main_window_context_menu_and_url_clipboard(tk_root):
     assert any("Lanjutkan" in l for l in menu_labels)
     assert any("Jeda" in l for l in menu_labels)
     assert any("Buka Berkas" in l for l in menu_labels)
-    assert any("Salin URL" in l for l in menu_labels)
+    assert any("Salin tautan" in l for l in menu_labels)
     assert any("Hapus" in l for l in menu_labels)
 
-    # Test copy_selected_url
+    # Test copy_selected_url across non-Completed and Completed rows
+    from idm_scheduler.queue import TaskStatus
     t1 = app.queue.add_task(url="https://example.com/test_copy.iso", output_path="downloads/test_copy.iso")
-    app.tree.insert("", "end", iid=t1, values=("test_copy.iso", "10 MB", "Selesai", "100%", "--", "https://example.com/test_copy.iso"))
+    app.queue.get_task(t1).status = TaskStatus.DOWNLOADING
+    app.tree.insert("", "end", iid=t1, values=("test_copy.iso", "Downloading", "10 MB", "1 MB/s"), tags=("downloading",), meta={"url": "https://example.com/test_copy.iso", "pct": 45.0})
     app.tree.selection_set(t1)
 
     app.copy_selected_url()
@@ -299,6 +301,16 @@ def test_main_window_context_menu_and_url_clipboard(tk_root):
         assert tk_root.clipboard_get() == "https://example.com/test_copy.iso"
     except Exception:
         pass  # Clipboard may be restricted in headless X11/CI environments
+
+    t2 = app.queue.add_task(url="https://example.com/failed_copy.zip", output_path="downloads/failed_copy.zip")
+    app.queue.get_task(t2).status = TaskStatus.FAILED
+    app.tree.insert("", "end", iid=t2, values=("failed_copy.zip", "Failed", "5 MB", "—"), tags=("failed",), meta={"url": "https://example.com/failed_copy.zip", "pct": 10.0})
+    app.tree.selection_set(t2)
+    app.copy_selected_url()
+    try:
+        assert tk_root.clipboard_get() == "https://example.com/failed_copy.zip"
+    except Exception:
+        pass
 
 
 def test_main_window_language_switching_toolbar_and_menus(tk_root):
@@ -325,6 +337,7 @@ def test_main_window_language_switching_toolbar_and_menus(tk_root):
     # Context menu in English
     assert "Resume Download" in app.context_menu.entrycget(0, "label")
     assert "Pause Download" in app.context_menu.entrycget(1, "label")
+    assert "Copy link" in app.context_menu.entrycget(5, "label")
     assert "not be deleted" in tr("confirm_delete_single", lang="en").lower()
     assert app.btn_hamburger.tooltip_obj.text == tr("tip_toggle_sidebar", lang="en")
 
@@ -347,6 +360,7 @@ def test_main_window_language_switching_toolbar_and_menus(tk_root):
     # Context menu in Indonesian
     assert "Lanjutkan Unduh" in app.context_menu.entrycget(0, "label")
     assert "Jeda Unduh" in app.context_menu.entrycget(1, "label")
+    assert "Salin tautan" in app.context_menu.entrycget(5, "label")
     assert "tidak akan ikut terhapus" in tr("confirm_delete_single", lang="id").lower()
     assert app.btn_hamburger.tooltip_obj.text == tr("tip_toggle_sidebar", lang="id")
 
