@@ -250,9 +250,14 @@ def test_real_clicks_hamburger_and_all_main_controls(real_mode_app, monkeypatch,
     assert app.queue.get_task(t_dl).status == TaskStatus.PAUSED
     assert app.btn_toggle_pause_resume.cget("text") == "Resume"
 
-    # 9. Retry pill on Failed row
+    # 9. Retry pill on Failed row (wait for ~235ms Details open transition to settle so table narrows cleanly)
     app._tick_ui()
-    _pump(root, 0.08)
+    _pump(root, 0.25)
+    t_wait = time.perf_counter() + 0.6
+    while time.perf_counter() < t_wait and (app._details_slide_after_id is not None or app._details_overlay.active):
+        root.update()
+        time.sleep(0.01)
+    root.update()
     rx1, ry1, rx2, ry2 = app.tree._retry_bounds[t_fail]
     with patch.object(app, "resume_task_by_id") as mock_resume:
         app.tree.on_retry_click = mock_resume

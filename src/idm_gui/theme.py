@@ -434,10 +434,24 @@ def bind_dark_titlebar_lifecycle(window: Any):
     try:
         setattr(window, "_dark_titlebar_bound", True)
         setattr(window, "_dark_titlebar_after_id", None)
+        setattr(window, "_dark_titlebar_init_id", None)
+
+        def _cancel_dark_titlebar(event=None):
+            if event is not None and getattr(event, "widget", None) is not window:
+                return
+            for attr in ("_dark_titlebar_after_id", "_dark_titlebar_init_id"):
+                aid = getattr(window, attr, None)
+                if aid is not None and hasattr(window, "after_cancel"):
+                    try:
+                        window.after_cancel(aid)
+                    except Exception:
+                        pass
+                setattr(window, attr, None)
 
         def _deferred_apply():
             try:
                 setattr(window, "_dark_titlebar_after_id", None)
+                setattr(window, "_dark_titlebar_init_id", None)
                 if hasattr(window, "winfo_exists") and window.winfo_exists():
                     apply_dark_titlebar(window)
             except Exception:
@@ -462,10 +476,11 @@ def bind_dark_titlebar_lifecycle(window: Any):
 
         if hasattr(window, "bind"):
             window.bind("<Map>", _reapply, add="+")
+            window.bind("<Destroy>", _cancel_dark_titlebar, add="+")
         if hasattr(window, "after_idle"):
             window.after_idle(_deferred_apply)
         if hasattr(window, "after"):
-            window.after(40, _deferred_apply)
+            setattr(window, "_dark_titlebar_init_id", window.after(40, _deferred_apply))
     except Exception:
         pass
 
@@ -509,8 +524,38 @@ def apply_window_icon(window: Any):
         # Immediate and staged deferred applications so newly created DWM frames receive the icon
         _apply_win32_native_icon(window)
         try:
-            window.after(50, lambda: _apply_win32_native_icon(window))
-            window.after(250, lambda: _apply_win32_native_icon(window))
+            for aid in getattr(window, "_win_icon_after_ids", ()):
+                try:
+                    window.after_cancel(aid)
+                except Exception:
+                    pass
+
+            def _apply_icon_deferred():
+                try:
+                    if hasattr(window, "winfo_exists") and window.winfo_exists():
+                        _apply_win32_native_icon(window)
+                except Exception:
+                    pass
+
+            ids = (
+                window.after(50, _apply_icon_deferred),
+                window.after(250, _apply_icon_deferred),
+            )
+            setattr(window, "_win_icon_after_ids", ids)
+            if not getattr(window, "_win_icon_destroy_bound", False) and hasattr(window, "bind"):
+                setattr(window, "_win_icon_destroy_bound", True)
+
+                def _cancel_win_icon(event=None):
+                    if event is not None and getattr(event, "widget", None) is not window:
+                        return
+                    for aid in getattr(window, "_win_icon_after_ids", ()):
+                        try:
+                            window.after_cancel(aid)
+                        except Exception:
+                            pass
+                    setattr(window, "_win_icon_after_ids", ())
+
+                window.bind("<Destroy>", _cancel_win_icon, add="+")
         except Exception:
             pass
 
@@ -553,6 +598,7 @@ class Tooltip:
         self.widget.bind("<ButtonPress>", self._on_leave, add="+")
         self.widget.bind("<ButtonPress-1>", self._on_leave, add="+")
         self.widget.bind("<ButtonPress-3>", self._on_leave, add="+")
+        self.widget.bind("<Destroy>", lambda e=None: self._on_leave() if (e is None or getattr(e, "widget", None) is self.widget) else None, add="+")
 
     def _on_enter(self, event=None):
         self._cancel()
@@ -1068,11 +1114,12 @@ class RoundedButton(tk.Canvas):
         self.bind("<Leave>", self._on_leave, add="+")
         self.bind("<Button-1>", self._on_press, add="+")
         self.bind("<ButtonRelease-1>", self._on_release, add="+")
-        self.bind("<FocusIn>", lambda e: self._on_focus(True), add="+")
-        self.bind("<FocusOut>", lambda e: self._on_focus(False), add="+")
+        self.bind("<FocusIn>", lambda e=None: self._on_focus(True), add="+")
+        self.bind("<FocusOut>", lambda e=None: self._on_focus(False), add="+")
         # Keyboard activation
-        self.bind("<space>", lambda e: self._on_space(), add="+")
-        self.bind("<Return>", lambda e: self._on_space(), add="+")
+        self.bind("<space>", lambda e=None: self._on_space(), add="+")
+        self.bind("<Return>", lambda e=None: self._on_space(), add="+")
+        self.bind("<Destroy>", self._on_destroy_cleanup, add="+")
 
         self.tooltip_obj: Optional[Tooltip] = None
         if tooltip:
@@ -1223,7 +1270,34 @@ class RoundedButton(tk.Canvas):
         if self.state != "disabled":
             self._draw(self.bg_active, is_pressed=True, glow_alpha=1.0)
             # Simulate release after short delay
-            self.after(100, lambda: self._on_release(None) if self.winfo_exists() else None)
+            prev = getattr(self, "_space_anim_id", None)
+            if prev is not None:
+                try:
+                    self.after_cancel(prev)
+                except Exception:
+                    pass
+
+            def _finish_space():
+                self._space_anim_id = None
+                try:
+                    if self.winfo_exists():
+                        self._on_release(None)
+                except Exception:
+                    pass
+
+            self._space_anim_id = self.after(100, _finish_space)
+
+    def _on_destroy_cleanup(self, event=None):
+        if event is not None and getattr(event, "widget", None) is not self:
+            return
+        for attr in ("_anim_id", "_space_anim_id"):
+            aid = getattr(self, attr, None)
+            if aid is not None:
+                try:
+                    self.after_cancel(aid)
+                except Exception:
+                    pass
+                setattr(self, attr, None)
 
     def configure(self, cnf=None, **kwargs):
         if cnf:

@@ -39,6 +39,65 @@ DETAILS_CENTER_MIN_W = 420
 
 _TILE_PIL_CACHE: dict[tuple[str, int, Optional[int]], Any] = {}
 _BTN_PIL_CACHE: dict[tuple[Any, ...], Any] = {}
+_PIL_FONT_CACHE: dict[tuple[str, int, str, int], Any] = {}
+
+
+def _hex_rgba(hx: str, a: int = 255) -> tuple[int, int, int, int]:
+    c = hx.lstrip("#")
+    if len(c) == 3:
+        c = "".join(ch * 2 for ch in c)
+    return (int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16), max(0, min(255, int(a))))
+
+
+def _get_pil_font(family: str, pt: int, weight: str = "normal", dpi: int = 96) -> Any:
+    from PIL import ImageFont
+
+    key = (family, int(pt), weight, int(dpi))
+    f = _PIL_FONT_CACHE.get(key)
+    if f is not None:
+        return f
+    px_sz = max(9, int(round(pt * max(72, dpi) / 72.0)))
+    if "Consolas" in family or "Courier" in family or "mono" in family.lower():
+        ttf = "consolab.ttf" if weight == "bold" else "consola.ttf"
+    elif weight == "bold":
+        ttf = "segoeuib.ttf"
+    else:
+        ttf = "segoeui.ttf"
+    try:
+        f = ImageFont.truetype(os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts", ttf), px_sz)
+    except Exception:
+        f = ImageFont.load_default()
+    if len(_PIL_FONT_CACHE) > 64:
+        _PIL_FONT_CACHE.clear()
+    _PIL_FONT_CACHE[key] = f
+    return f
+
+
+class _PilFontMeas:
+    """Adapter exposing .measure(str) -> int for PIL ImageFont inside wrap_lines_to_width."""
+
+    def __init__(self, pil_font: Any):
+        self._f = pil_font
+
+    def measure(self, s: str) -> int:
+        try:
+            return int(round(self._f.getlength(s)))
+        except Exception:
+            return len(s) * 7
+
+
+def warm_details_fonts(dpi: int = 96):
+    """Pre-warm PIL fonts at startup so first Details bitmap render avoids cold TTF disk reads."""
+    for fam, pt, wt in (
+        (FONT_DISPLAY, 7, "bold"),
+        (FONT_DISPLAY, 9, "normal"),
+        (FONT_DISPLAY, 9, "bold"),
+        (FONT_DISPLAY, 10, "bold"),
+        (FONT_DISPLAY, 11, "bold"),
+        (FONT_FAMILY, 9, "normal"),
+        (FONT_CODE[0], FONT_CODE[1], "normal"),
+    ):
+        _get_pil_font(fam, pt, wt, dpi)
 
 
 def _format_bytes_compact(num_bytes: int) -> str:
@@ -787,6 +846,228 @@ def paint_details_surface(
         bounds["secondary"] = (sec_x, btn_y, sec_x + sec_w, btn_y + btn_h)
 
     return bounds
+
+
+def render_details_bitmaps(
+    snap: dict[str, Any],
+    pw: int,
+    ph: int,
+    *,
+    root_x: int = 0,
+    root_y: int = 0,
+    dpi: int = 96,
+    overlay_mode: bool = False,
+    copied_active: bool = False,
+    fast: bool = False,
+) -> tuple[Any, Any]:
+    """Pre-renders Details panel rounded glass backdrop and full foreground into RGBA PIL bitmaps
+    once before slide animations begin (wrapping URL/title off the frame loop)."""
+    from PIL import Image, ImageDraw
+    from idm_gui.theme import AmbientMeshEngine
+
+    pw = max(12, int(pw))
+    ph = max(12, int(ph))
+    r_use = min(RADIUS_PANEL, max(2, (min(pw, ph) - 2) // 2))
+    base_tint = (12, 16, 25, 228) if overlay_mode else GLASS_FILL_RGBA
+    base_border = (
+        GLASS_BORDER_RGBA[0],
+        GLASS_BORDER_RGBA[1],
+        GLASS_BORDER_RGBA[2],
+        34 if overlay_mode else GLASS_BORDER_RGBA[3],
+    )
+    engine = AmbientMeshEngine.get_shared()
+    bg_pil = engine.create_glass_panel_pil(
+        w=pw,
+        h=ph,
+        r=r_use,
+        root_x=root_x,
+        root_y=root_y,
+        tint_rgba=base_tint,
+        border_rgba=base_border,
+        specular=True,
+        caustic=False,
+        fast=bool(fast),
+        opaque_bg=None,
+    )
+    if bg_pil.mode != "RGBA":
+        bg_pil = bg_pil.convert("RGBA")
+
+    mode = snap.get("mode", "hidden")
+    if mode == "hidden" or pw < 80 or ph < 120:
+        return bg_pil, bg_pil.copy()
+
+    fg = Image.new("RGBA", (pw, ph), (0, 0, 0, 0))
+    d = ImageDraw.Draw(fg)
+
+    ultra_v = ph < 315
+    compact_v = ph < 360
+    pad_x = 14 if ultra_v else (16 if compact_v else 18)
+    top_y = 10 if ultra_v else (12 if compact_v else 18)
+    bot_pad = 10 if ultra_v else (12 if compact_v else 18)
+    in_x = pad_x
+    in_w = max(40, pw - (pad_x * 2))
+
+    f_hdr = _get_pil_font(FONT_DISPLAY, 7, "bold", dpi)
+    f_stat = _get_pil_font(FONT_DISPLAY, 9, "normal", dpi)
+    f_sub = _get_pil_font(FONT_FAMILY, 9, "normal", dpi)
+    f_kv_v = _get_pil_font(FONT_DISPLAY, 9, "bold", dpi)
+    f_code = _get_pil_font(FONT_CODE[0], FONT_CODE[1], "normal", dpi)
+
+    # 1. Header ("DETAILS" + optional close X when overlay_mode)
+    d.text((in_x, top_y), snap.get("hdr_title", "DETAILS"), fill=_hex_rgba(THEME["text_tertiary"]), font=f_hdr, anchor="lt")
+    if overlay_mode:
+        cb_sz = 22 if ultra_v else 24
+        cx1 = pw - pad_x - cb_sz
+        cy1 = top_y - 4
+        c_im = render_button_rgba(cb_sz, cb_sz, 7, "secondary_card", "", "close", state="normal", dpi=dpi)
+        fg.alpha_composite(c_im, (cx1, cy1))
+
+    cur_y = top_y + (18 if ultra_v else (20 if compact_v else 28))
+    btn_h = 28 if ultra_v else (30 if compact_v else 34)
+    btn_y = ph - bot_pad - btn_h
+
+    if mode == "single":
+        tile_sz = 36 if ultra_v else (40 if compact_v else 52)
+        t_im = get_large_ext_tile_pil(snap["ext_label"], size=tile_sz, badge_count=None)
+        fg.alpha_composite(t_im, (in_x, cur_y))
+
+        tx = in_x + tile_sz + (10 if ultra_v else 12)
+        t_avail_w = max(40, (in_x + in_w) - tx)
+        f_name = _get_pil_font(FONT_DISPLAY, 10 if compact_v else 11, "bold", dpi)
+        name_lines = wrap_lines_to_width(snap["filename"], t_avail_w, _PilFontMeas(f_name), max_lines=2 if compact_v else 3)
+        line_h = 15 if ultra_v else (16 if compact_v else 19)
+        for idx_nl, nline in enumerate(name_lines):
+            d.text((tx, cur_y + 1 + idx_nl * line_h), nline, fill=_hex_rgba(THEME["text_primary"]), font=f_name, anchor="lt")
+
+        st_y = cur_y + 2 + len(name_lines) * line_h + (7 if ultra_v else 8)
+        st_col = _hex_rgba(snap["status_color"])
+        d.ellipse([tx, st_y - 3, tx + 6, st_y + 3], fill=st_col)
+        d.text((tx + 11, st_y), snap["status_text"], fill=st_col, font=f_stat, anchor="lm")
+
+        hero_bot = max(cur_y + tile_sz, st_y + (6 if ultra_v else 8))
+        cur_y = hero_bot + (6 if ultra_v else (9 if compact_v else 15))
+
+        bar_h = 6 if ultra_v else 7
+        d.rounded_rectangle([in_x, cur_y, in_x + in_w, cur_y + bar_h], radius=3, fill=_hex_rgba(THEME["progress_bg"]))
+        pct = max(0.0, min(1.0, float(snap.get("pct_frac", 0.0))))
+        if pct > 0.005:
+            fw = max(6, int(round(in_w * pct)))
+            d.rounded_rectangle([in_x, cur_y, min(in_x + in_w, in_x + fw), cur_y + bar_h], radius=3, fill=st_col)
+
+        cur_y += bar_h + (4 if ultra_v else (5 if compact_v else 8))
+        d.text((in_x, cur_y), snap["progress_sub"], fill=_hex_rgba(THEME["text_secondary"]), font=f_sub, anchor="lt")
+        cur_y += 14 if ultra_v else (17 if compact_v else 24)
+
+        d.line([(in_x, cur_y), (in_x + in_w, cur_y)], fill=_hex_rgba(THEME["glass_border"]), width=1)
+        cur_y += 6 if ultra_v else (8 if compact_v else 14)
+
+        m_lbl = _PilFontMeas(f_sub)
+        m_val = _PilFontMeas(f_kv_v)
+        kv_rows = [
+            (snap["lbl_speed"], snap["speed_text"]),
+            (snap["lbl_eta"], snap["time_left_text"]),
+            (snap["lbl_size"], snap["size_text"]),
+            (snap["lbl_save"], snap["save_to_short"]),
+        ]
+        kv_step = 15 if ultra_v else (18 if compact_v else 24)
+        for kl, kv in kv_rows:
+            d.text((in_x, cur_y), kl, fill=_hex_rgba(THEME["text_muted"]), font=f_sub, anchor="lt")
+            val_max_w = max(40, in_w - m_lbl.measure(kl) - 12)
+            disp_v = wrap_lines_to_width(kv, val_max_w, m_val, max_lines=1)[0]
+            d.text((in_x + in_w, cur_y), disp_v, fill=_hex_rgba(THEME["text_primary"]), font=f_kv_v, anchor="rt")
+            cur_y += kv_step
+
+        cur_y += 2 if ultra_v else (4 if compact_v else 8)
+        d.text((in_x, cur_y), snap["lbl_source"], fill=_hex_rgba(THEME["text_tertiary"]), font=f_hdr, anchor="lt")
+        if copied_active:
+            f_cop = _get_pil_font(FONT_DISPLAY, 8, "bold", dpi)
+            d.text((in_x + in_w, cur_y - 1), f"✓ {snap['lbl_copied']}", fill=_hex_rgba(THEME["accent_primary"]), font=f_cop, anchor="rt")
+
+        cur_y += 12 if ultra_v else (14 if compact_v else 18)
+        box_max_bot = btn_y - (8 if ultra_v else (10 if compact_v else 14))
+        avail_box_h = max(26 if ultra_v else 32, box_max_bot - cur_y)
+        code_line_h = 13 if compact_v else 15
+        pad_box_v = 10 if ultra_v else 14
+        max_url_lines = max(1, min(3 if ultra_v else 5, (avail_box_h - pad_box_v) // code_line_h))
+        url_lines = wrap_lines_to_width(snap["source_url"], max(40, in_w - 20), _PilFontMeas(f_code), max_lines=max_url_lines)
+        box_h = max(26 if ultra_v else 34, min(avail_box_h, len(url_lines) * code_line_h + (10 if ultra_v else 16)))
+        d.rounded_rectangle(
+            [in_x, cur_y, in_x + in_w, cur_y + box_h],
+            radius=RADIUS_SM,
+            fill=_hex_rgba(THEME["input_bg"]),
+            outline=_hex_rgba(THEME["glass_border"]),
+            width=1,
+        )
+        url_pad_y = 5 if ultra_v else 8
+        for idx_ul, uline in enumerate(url_lines):
+            d.text((in_x + 10, cur_y + url_pad_y + idx_ul * code_line_h), uline, fill=_hex_rgba(THEME["text_secondary"]), font=f_code, anchor="lt")
+
+        copy_w = btn_h
+        gap = 8
+        rem_w = max(80, in_w - copy_w - (gap * 2))
+        prim_w = rem_w // 2
+        sec_w = rem_w - prim_w
+        pmode = snap["primary_mode"]
+        if pmode == "resume":
+            p_txt, p_icon, p_state = snap["lbl_resume"], "resume", "normal"
+        elif pmode == "pause":
+            p_txt, p_icon, p_state = snap["lbl_pause"], "pause", "normal"
+        else:
+            p_txt, p_icon, p_state = snap["lbl_pause"], "pause", "disabled"
+
+        p_im = render_button_rgba(prim_w, btn_h, RADIUS_BTN, "secondary_card", p_txt, p_icon, state=p_state, dpi=dpi)
+        fg.alpha_composite(p_im, (in_x, btn_y))
+        s_im = render_button_rgba(sec_w, btn_h, RADIUS_BTN, "secondary_card", snap["lbl_folder"], "folder", state="normal", dpi=dpi)
+        fg.alpha_composite(s_im, (in_x + prim_w + gap, btn_y))
+        copy_icon = "clear" if copied_active else "copy"
+        cp_im = render_button_rgba(copy_w, btn_h, RADIUS_BTN, "secondary_card", "", copy_icon, state="normal", dpi=dpi)
+        fg.alpha_composite(cp_im, (in_x + prim_w + gap + sec_w + gap, btn_y))
+    else:
+        tile_sz = 36 if ultra_v else (40 if compact_v else 52)
+        t_im = get_large_ext_tile_pil("", size=tile_sz, badge_count=snap["count"])
+        fg.alpha_composite(t_im, (in_x, cur_y))
+        tx = in_x + tile_sz + 12
+        f_title = _get_pil_font(FONT_DISPLAY, 11, "bold", dpi)
+        d.text((tx, cur_y + 4), snap["title_text"], fill=_hex_rgba(THEME["text_primary"]), font=f_title, anchor="lt")
+        sub_txt = snap.get("subtitle_text", "")
+        if sub_txt:
+            sub_fit = wrap_lines_to_width(sub_txt, max(40, (in_x + in_w) - tx), _PilFontMeas(f_stat), max_lines=2)
+            for idx_sl, sline in enumerate(sub_fit):
+                d.text((tx, cur_y + 30 + idx_sl * 16), sline, fill=_hex_rgba(THEME["text_secondary"]), font=f_stat, anchor="lt")
+
+        cur_y += tile_sz + (8 if ultra_v else (12 if compact_v else 18))
+        d.line([(in_x, cur_y), (in_x + in_w, cur_y)], fill=_hex_rgba(THEME["glass_border"]), width=1)
+        cur_y += 8 if ultra_v else (10 if compact_v else 14)
+
+        for kl, kv in ((snap["lbl_total_size"], snap["total_size_text"]), (snap["lbl_downloaded"], snap["downloaded_text"])):
+            d.text((in_x, cur_y), kl, fill=_hex_rgba(THEME["text_muted"]), font=f_sub, anchor="lt")
+            d.text((in_x + in_w, cur_y), kv, fill=_hex_rgba(THEME["text_primary"]), font=f_kv_v, anchor="rt")
+            cur_y += 17 if ultra_v else (20 if compact_v else 26)
+
+        cur_y += 4 if ultra_v else 6
+        hint_lines = wrap_lines_to_width(snap["lbl_hint"], in_w, _PilFontMeas(f_sub), max_lines=2 if ultra_v else 3)
+        for idx_hl, hline in enumerate(hint_lines):
+            d.text((in_x, cur_y + idx_hl * 15), hline, fill=_hex_rgba(THEME["text_muted"]), font=f_sub, anchor="lt")
+
+        gap = 8
+        rem_w = max(80, in_w - gap)
+        prim_w = rem_w // 2
+        sec_w = rem_w - prim_w
+        pmode = snap["primary_mode"]
+        if pmode == "resume":
+            p_txt, p_icon, p_state = snap["lbl_resume"], "resume", "normal"
+        elif pmode == "pause":
+            p_txt, p_icon, p_state = snap["lbl_pause"], "pause", "normal"
+        else:
+            p_txt, p_icon, p_state = snap["lbl_pause"], "pause", "disabled"
+        p_im = render_button_rgba(prim_w, btn_h, RADIUS_BTN, "secondary_card", p_txt, p_icon, state=p_state, dpi=dpi)
+        fg.alpha_composite(p_im, (in_x, btn_y))
+        r_im = render_button_rgba(sec_w, btn_h, RADIUS_BTN, "danger", snap["lbl_remove"], "delete", state="normal", dpi=dpi)
+        fg.alpha_composite(r_im, (in_x + prim_w + gap, btn_y))
+
+    full_pil = Image.alpha_composite(bg_pil, fg)
+    full_pil.putalpha(bg_pil.getchannel("A"))
+    return bg_pil, full_pil
 
 
 class LiquidGlassDetailsPanel(tk.Canvas):
