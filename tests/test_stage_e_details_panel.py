@@ -606,3 +606,62 @@ def test_details_wrap_memoization_and_paint_surface_fast_shift():
             assert c_fast.coords(st_fast["items"][key]) == c_cold.coords(st_mcold["items"][key])
     finally:
         _close_app(root, app)
+
+
+def test_details_reopen_same_size_renders_fg_and_uses_dock_sync(monkeypatch):
+    """Regression test: reopening Details at the same window height must not leave blank card_bg without det_fg,
+    and Docked open/close must animate in synchronized dock_sync mode like the left sidebar."""
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    root, app, tmp_dir = _create_app("1040x620+30+30", reduced_motion=False)
+    try:
+        tid_q = app.queue.add_task(
+            url="https://example.com/host_test.mp4",
+            output_path=os.path.join(tmp_dir, "Downloads", "General", "host_test.mp4"),
+        )
+        app.queue.get_task(tid_q).status = TaskStatus.QUEUED
+        app._tick_ui()
+        root.update()
+        p = app.details_panel
+
+        def _wait_settled(expected_w: int):
+            deadline = time.perf_counter() + 1.2
+            while time.perf_counter() < deadline:
+                root.update()
+                if (
+                    app._details_slide_after_id is None
+                    and app._details_xfade_after_id is None
+                    and not app._details_overlay.active
+                    and p.cur_width == expected_w
+                ):
+                    break
+                time.sleep(0.01)
+
+        # 1st Open (Docked dock_sync)
+        app.tree.selection_set(tid_q)
+        _wait_settled(DETAILS_PANEL_WIDTH)
+        assert app._last_details_anim_stats.get("dock_sync") is True
+        it = p._paint_state["items"]
+        assert p.itemcget(it["hdr_lbl"], "state") == "normal"
+        assert p.itemcget(it["hero_title"], "text") == "host_test.mp4"
+        assert [p.itemcget(cid, "state") for cid in p.find_withtag("card_bg")] == ["normal"]
+
+        # Animated Close -> hides both det_fg and card_bg cleanly
+        app.tree.selection_clear()
+        _wait_settled(0)
+        assert p.cur_width == 0
+        assert p.itemcget(it["hdr_lbl"], "state") == "hidden"
+        assert [p.itemcget(cid, "state") for cid in p.find_withtag("card_bg")] == ["hidden"]
+
+        # 2nd Open at exact same window dimensions (where _last_canvas_size matches previous size)
+        app.tree.selection_set(tid_q)
+        _wait_settled(DETAILS_PANEL_WIDTH)
+        assert p.cur_width == DETAILS_PANEL_WIDTH
+        assert p.panel_alpha == pytest.approx(1.0)
+        assert p.content_alpha == pytest.approx(1.0)
+        assert p.itemcget(it["hdr_lbl"], "state") == "normal"
+        assert p.itemcget(it["hero_title"], "text") == "host_test.mp4"
+        assert "https://example.com/host_test.mp4" in p.itemcget(it["src_txt"], "text")
+        assert [p.itemcget(cid, "state") for cid in p.find_withtag("card_bg")] == ["normal"]
+        assert "primary" in p.button_bounds and "secondary" in p.button_bounds and "copy" in p.button_bounds
+    finally:
+        _close_app(root, app)

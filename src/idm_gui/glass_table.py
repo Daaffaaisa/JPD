@@ -254,8 +254,12 @@ class GlassTableView(tk.Frame):
     def set_sliding(self, sliding: bool):
         self._sliding = sliding
         if not sliding:
+            was_pending = getattr(self, "_pending_coalesced_after_slide", False)
+            self._pending_coalesced_after_slide = False
             self._last_resize_dims = None
             self._on_resize()
+            if was_pending and not self._last_resize_dims:
+                self._render_viewport()
 
     def set_resizing(self, resizing: bool, resume_shimmer: bool = True):
         """Pauses heavy shimmer and full backdrop rebuilds during live window drag,
@@ -267,6 +271,8 @@ class GlassTableView(tk.Frame):
             self._shimmer_paused = True
             return
 
+        was_pending = getattr(self, "_pending_coalesced_after_slide", False)
+        self._pending_coalesced_after_slide = False
         if was_resizing:
             self._last_resize_dims = None
             self._header_last_sig = None
@@ -274,6 +280,8 @@ class GlassTableView(tk.Frame):
             self._responsive_fit_columns()
             self._update_scroll_bounds()
             self._redraw_header(force=True)
+            self._render_viewport()
+        elif was_pending and not getattr(self, "_sliding", False):
             self._render_viewport()
         if resume_shimmer:
             self.resume_shimmer()
@@ -1043,9 +1051,14 @@ class GlassTableView(tk.Frame):
 
     def _coalesced_render(self):
         self._render_scheduled = False
+        if getattr(self, "_sliding", False) or getattr(self, "_resizing", False):
+            self._pending_coalesced_after_slide = True
+            return
+        self._pending_coalesced_after_slide = False
         self._render_viewport()
 
     def _render_viewport(self):
+        self._pending_coalesced_after_slide = False
         vh = self.viewport.winfo_height()
         vw = self.viewport.winfo_width()
 

@@ -238,11 +238,17 @@ def test_real_clicks_hamburger_and_all_main_controls(real_mode_app, monkeypatch,
         _real_click(root, app.storage_card.btn_open)
         assert mock_start.called
 
-    # 8. Click Downloading row -> Pause -> flips to Resume
+    # 8. Click Downloading row -> wait for Details dock_sync transition -> Pause -> flips to Resume
     dl_idx = app.tree.get_children("").index(t_dl)
     row_y = dl_idx * app.tree.row_height + app.tree.row_height // 2
     _real_click(root, app.tree.viewport, rx=100, ry=row_y)
     assert app.tree.selection() == (t_dl,)
+    _pump(root, 0.28)
+    t_wait = time.perf_counter() + 0.6
+    while time.perf_counter() < t_wait and (app._details_slide_after_id is not None or app._details_overlay.active):
+        root.update()
+        time.sleep(0.01)
+    root.update()
     assert app.btn_toggle_pause_resume.cget("text") == "Pause"
     assert app.btn_toggle_pause_resume.cget("state") == "normal"
 
@@ -250,25 +256,26 @@ def test_real_clicks_hamburger_and_all_main_controls(real_mode_app, monkeypatch,
     assert app.queue.get_task(t_dl).status == TaskStatus.PAUSED
     assert app.btn_toggle_pause_resume.cget("text") == "Resume"
 
-    # 9. Retry pill on Failed row (wait for ~235ms Details open transition to settle so table narrows cleanly)
+    # 9. Retry pill on Failed row
     app._tick_ui()
-    _pump(root, 0.25)
-    t_wait = time.perf_counter() + 0.6
-    while time.perf_counter() < t_wait and (app._details_slide_after_id is not None or app._details_overlay.active):
-        root.update()
-        time.sleep(0.01)
-    root.update()
+    _pump(root, 0.08)
     rx1, ry1, rx2, ry2 = app.tree._retry_bounds[t_fail]
     with patch.object(app, "resume_task_by_id") as mock_resume:
         app.tree.on_retry_click = mock_resume
         _real_click(root, app.tree.viewport, rx=(rx1 + rx2) // 2, ry=(ry1 + ry2) // 2)
         mock_resume.assert_called_once_with(t_fail)
 
-    # 10. Remove selected row (Paused) cleanly without prompt
+    # 10. Remove selected row (Paused) cleanly without prompt (wait for Details close slide)
     settings.set_confirm_on_delete(False)
     _real_click(root, app.tree.viewport, rx=100, ry=row_y)
     _real_click(root, app.btn_delete)
     assert app.queue.get_task(t_dl) is None
+    _pump(root, 0.28)
+    t_wait_close = time.perf_counter() + 0.6
+    while time.perf_counter() < t_wait_close and (app._details_slide_after_id is not None or app._details_overlay.active):
+        root.update()
+        time.sleep(0.01)
+    root.update()
 
     # 11. Clear finished button works cleanly with NO row selection and preserves file on disk
     _real_click(root, app.tree.viewport, rx=100, ry=app.tree.viewport.winfo_height() - 10)

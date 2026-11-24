@@ -248,7 +248,7 @@ def compute_right_vertical_layout(win_h: int) -> dict[str, int]:
     }
 
 
-def _capture_root_client_pil(root: tk.Tk) -> Optional[Any]:
+def _capture_root_client_pil(root: tk.Tk, max_h: Optional[int] = None) -> Optional[Any]:
     """Captures the root window client area once via Win32 PrintWindow (RGB PIL Image)."""
     if sys.platform != "win32" or _WIN_USER32 is None or _WIN_GDI32 is None:
         return None
@@ -283,7 +283,8 @@ def _capture_root_client_pil(root: tk.Tk) -> Optional[Any]:
             bmi.bmiHeader.biCompression = 0
             buf = ctypes.create_string_buffer(w * h * 4)
             _WIN_GDI32.GetDIBits(hdc_mem, hbmp, 0, h, buf, ctypes.byref(bmi), 0)
-            full = Image.frombuffer("RGBA", (w, h), bytes(buf), "raw", "BGRA", 0, 1).convert("RGB")
+            full = Image.frombuffer("RGB", (w, h), buf, "raw", "BGRX", 0, 1)
+            full.load()
         finally:
             _WIN_GDI32.SelectObject(hdc_mem, old)
             _WIN_GDI32.DeleteObject(hbmp)
@@ -298,7 +299,8 @@ def _capture_root_client_pil(root: tk.Tk) -> Optional[Any]:
         cy = max(0, pt.y - rect.top)
         cw = max(1, crect.right - crect.left)
         ch = max(1, crect.bottom - crect.top)
-        return full.crop((cx, cy, min(w, cx + cw), min(h, cy + ch)))
+        crop_h = ch if max_h is None else min(ch, max(1, int(max_h)))
+        return full.crop((cx, cy, min(w, cx + cw), min(h, cy + crop_h)))
     except Exception:
         return None
 
@@ -3412,11 +3414,19 @@ class _WindowResizeOverlay:
     crops match settled backdrops, and stays live during long drags via sync_live().
     """
 
-    def __init__(self, app: "IDMGUIApp", canvas: Optional[tk.Canvas] = None, right_only: bool = False):
+    def __init__(
+        self,
+        app: "IDMGUIApp",
+        canvas: Optional[tk.Canvas] = None,
+        right_only: bool = False,
+        skip_canvas_resize: bool = False,
+    ):
         self.app = app
         self.canvas = canvas if canvas is not None else tk.Canvas(app.root, bg=THEME["bg_dark"], highlightthickness=0, bd=0)
         self._right_only: bool = bool(right_only)
+        self._skip_canvas_resize: bool = bool(skip_canvas_resize)
         self._pre_det_pil: Any = None
+        self._pre_det_photo: Any = None
         self.active: bool = False
         self._snap: dict[str, Any] = {}
         self._items: dict[str, Any] = {}
@@ -3645,6 +3655,7 @@ class _WindowResizeOverlay:
         *,
         pre_im_win: Any = None,
         det_override: Optional[tuple[bool, int, dict[str, Any], bool]] = None,
+        skip_win_capture: bool = False,
     ):
         app = self.app
         self._dpi = get_window_dpi(app.root)
@@ -3790,15 +3801,29 @@ class _WindowResizeOverlay:
                 self._perm_cut_opaque = parent_ov._perm_cut_opaque
             if not self._rim_masters and parent_ov._rim_masters:
                 self._rim_masters = parent_ov._rim_masters
+        need_det_ov_cut = not (self._right_only and self._skip_canvas_resize)
         if self._perm_cut is None or self._perm_cut_opaque != op_mode:
             self._perm_cut = eng.get_corner_cutout_overlays(
                 RADIUS_PANEL, THEME["bg_dark"], GLASS_BORDER_RGBA, True, False, self.canvas
             )
+            if need_det_ov_cut:
+                det_ov_b = (GLASS_BORDER_RGBA[0], GLASS_BORDER_RGBA[1], GLASS_BORDER_RGBA[2], 34)
+                self._perm_cut_det_ov = eng.get_corner_cutout_overlays(
+                    RADIUS_PANEL, THEME["bg_dark"], det_ov_b, True, False, self.canvas
+                )
+            else:
+                self._perm_cut_det_ov = None
+            self._perm_cut_opaque = op_mode
+            if parent_ov is not None and parent_ov is not self:
+                if parent_ov._perm_cut is None and self._perm_cut_det_ov is not None:
+                    parent_ov._perm_cut = self._perm_cut
+                    parent_ov._perm_cut_det_ov = self._perm_cut_det_ov
+                    parent_ov._perm_cut_opaque = op_mode
+        elif need_det_ov_cut and self._perm_cut_det_ov is None:
             det_ov_b = (GLASS_BORDER_RGBA[0], GLASS_BORDER_RGBA[1], GLASS_BORDER_RGBA[2], 34)
             self._perm_cut_det_ov = eng.get_corner_cutout_overlays(
                 RADIUS_PANEL, THEME["bg_dark"], det_ov_b, True, False, self.canvas
             )
-            self._perm_cut_opaque = op_mode
 
         self._photos = {"cut": self._perm_cut, "cut_det_ov": self._perm_cut_det_ov}
         if not self._right_only:
@@ -3809,7 +3834,7 @@ class _WindowResizeOverlay:
         self._spark_cache.clear()
         self._bg_caps.clear()
 
-        im_win = pre_im_win if pre_im_win is not None else _capture_root_client_pil(app.root)
+        im_win = None if skip_win_capture else (pre_im_win if pre_im_win is not None else _capture_root_client_pil(app.root))
 
         def _is_btn_glow(wgt: Optional[tk.Widget]) -> bool:
             if wgt is None:
@@ -3819,6 +3844,15 @@ class _WindowResizeOverlay:
                 or getattr(wgt, "is_focused", False)
                 or getattr(wgt, "_hovered", False)
             )
+
+        rgb_on_dark = bool(skip_win_capture and self._skip_canvas_resize)
+        fb_cache = getattr(self, "_fallback_pil_cache", None)
+        if rgb_on_dark:
+            from PIL import Image
+            _bg_hx = THEME["bg_dark"].lstrip("#")
+            _bg_rgb = (int(_bg_hx[0:2], 16), int(_bg_hx[2:4], 16), int(_bg_hx[4:6], 16))
+        else:
+            _bg_rgb = (10, 13, 20)
 
         btn_specs_all = [
             ("add", add_btn, RADIUS_BTN, "primary", self._snap["add_txt"], "add", "normal", add_w, add_h),
@@ -3836,8 +3870,21 @@ class _WindowResizeOverlay:
             inset_val = 0 if _is_btn_glow(bwgt) else 1
             pil_b, cw, ch = self._crop_widget_rgba(im_win, bwgt, br, inset=inset_val)
             if pil_b is None:
-                pil_b = _render_button_rgba_fallback(fw, fh, br, bkind, btxt, bicon, state=bstate, dpi=self._dpi)
-                pil_b.putalpha(_get_rounded_alpha_mask(fw, fh, br, inset=1))
+                fb_k = ("btn", fw, fh, br, bkind, btxt, bicon, bstate, self._dpi, op_mode, rgb_on_dark, THEME["bg_dark"])
+                pil_b = fb_cache.get(fb_k) if fb_cache is not None else None
+                if pil_b is None:
+                    pil_b = _render_button_rgba_fallback(fw, fh, br, bkind, btxt, bicon, state=bstate, dpi=self._dpi)
+                    mask_b = _get_rounded_alpha_mask(fw, fh, br, inset=1)
+                    if rgb_on_dark:
+                        base_b = Image.new("RGB", (fw, fh), _bg_rgb)
+                        base_b.paste(pil_b, (0, 0), mask_b)
+                        pil_b = base_b
+                    else:
+                        pil_b.putalpha(mask_b)
+                    if fb_cache is not None:
+                        if len(fb_cache) >= 64:
+                            fb_cache.clear()
+                        fb_cache[fb_k] = pil_b
                 cw, ch = fw, fh
             self._crop_pils[bk] = pil_b
             self._photo_from_pil(f"btn_{bk}", pil_b)
@@ -3879,21 +3926,37 @@ class _WindowResizeOverlay:
 
             sh_f = max(28, search_cap_h)
             tw_f = max(80, search_cap_w)
-            im_sf = Image.new("RGBA", (tw_f, sh_f), (0, 0, 0, 0))
-            d_sf = ImageDraw.Draw(im_sf)
-            bd_hex = THEME["focus_ring"] if search_focused else THEME["glass_border"]
-            bg_hx = THEME["input_bg"].lstrip("#")
-            bd_hx = bd_hex.lstrip("#")
-            bg_rgba = (int(bg_hx[0:2], 16), int(bg_hx[2:4], 16), int(bg_hx[4:6], 16), 255)
-            bd_rgba = (int(bd_hx[0:2], 16), int(bd_hx[2:4], 16), int(bd_hx[4:6], 16), 255)
-            d_sf.rounded_rectangle([1, 1, tw_f - 2, sh_f - 2], radius=RADIUS_BTN, fill=bg_rgba, outline=bd_rgba, width=1)
-            ic_s = get_hd_icon_image("search", size=14)
-            if ic_s is not None:
-                im_sf.alpha_composite(ic_s, (10, (sh_f - 14) // 2))
-            im_sf.putalpha(_get_rounded_alpha_mask(tw_f, sh_f, RADIUS_BTN, inset=1))
-            left_cap = im_sf.crop((0, 0, 30, sh_f))
-            mid_col = im_sf.crop((29, 0, 30, sh_f))
-            right_cap = im_sf.crop((tw_f - 11, 0, tw_f, sh_f))
+            s_fb_k = ("search", tw_f, sh_f, search_focused, self._dpi, op_mode, rgb_on_dark, THEME["bg_dark"])
+            caps_s = fb_cache.get(s_fb_k) if fb_cache is not None else None
+            if caps_s is None:
+                im_sf = Image.new("RGBA", (tw_f, sh_f), (0, 0, 0, 0))
+                d_sf = ImageDraw.Draw(im_sf)
+                bd_hex = THEME["focus_ring"] if search_focused else THEME["glass_border"]
+                bg_hx = THEME["input_bg"].lstrip("#")
+                bd_hx = bd_hex.lstrip("#")
+                bg_rgba = (int(bg_hx[0:2], 16), int(bg_hx[2:4], 16), int(bg_hx[4:6], 16), 255)
+                bd_rgba = (int(bd_hx[0:2], 16), int(bd_hx[2:4], 16), int(bd_hx[4:6], 16), 255)
+                d_sf.rounded_rectangle([1, 1, tw_f - 2, sh_f - 2], radius=RADIUS_BTN, fill=bg_rgba, outline=bd_rgba, width=1)
+                ic_s = get_hd_icon_image("search", size=14)
+                if ic_s is not None:
+                    im_sf.alpha_composite(ic_s, (10, (sh_f - 14) // 2))
+                mask_s = _get_rounded_alpha_mask(tw_f, sh_f, RADIUS_BTN, inset=1)
+                if rgb_on_dark:
+                    base_s = Image.new("RGB", (tw_f, sh_f), _bg_rgb)
+                    base_s.paste(im_sf, (0, 0), mask_s)
+                    im_sf = base_s
+                else:
+                    im_sf.putalpha(mask_s)
+                caps_s = (
+                    im_sf.crop((0, 0, 30, sh_f)),
+                    im_sf.crop((29, 0, 30, sh_f)),
+                    im_sf.crop((tw_f - 11, 0, tw_f, sh_f)),
+                )
+                if fb_cache is not None:
+                    if len(fb_cache) >= 64:
+                        fb_cache.clear()
+                    fb_cache[s_fb_k] = caps_s
+            left_cap, mid_col, right_cap = caps_s
             self._crop_pils["search_left"] = left_cap
             self._crop_pils["search_mid"] = mid_col
             self._crop_pils["search_right"] = right_cap
@@ -3991,7 +4054,9 @@ class _WindowResizeOverlay:
         _update_panel_bg("strip", "strip_bg", rw, strip_h, rx, strip_y, GLASS_FILL_RGBA)
         _update_panel_bg("tbl", "tbl_bg", rw, tbl_h, rx, tc_y, TABLE_SURFACE_RGBA)
         if dm["open"]:
-            if self._pre_det_pil is not None:
+            if self._pre_det_photo is not None:
+                self._photos["det_bg"] = self._pre_det_photo
+            elif self._pre_det_pil is not None:
                 from PIL import ImageTk
 
                 self._photos["det_bg"] = ImageTk.PhotoImage(self._pre_det_pil, master=self.canvas)
@@ -4449,7 +4514,8 @@ class _WindowResizeOverlay:
         self._last_dims = (win_w, win_h)
         self._ensure_backdrops(win_w, win_h)
         c = self.canvas
-        c.configure(width=win_w, height=win_h)
+        if not self._skip_canvas_resize:
+            c.configure(width=win_w, height=win_h)
         snap = self._snap
         it = self._items
 
@@ -4516,7 +4582,7 @@ class _WindowResizeOverlay:
             if det_ph is not None:
                 c.itemconfigure(it["det_bg"], image=det_ph, state="normal")
             c.coords(it["det_bg"], dm["det_x"], dm["det_y"])
-            if self._pre_det_pil is not None:
+            if self._pre_det_pil is not None or self._pre_det_photo is not None:
                 for fk in ("tl", "tr", "bl", "br", "top", "bot", "left", "right"):
                     c.itemconfigure(det_df[fk], state="hidden")
             else:
@@ -4729,7 +4795,26 @@ class _WindowResizeOverlay:
             sy = strip_y + ((strip_h - spark_h) // 2) + 2
             hist = snap["history"] or [0.0] * 60
             hist_sig = tuple(round(float(v), 1) for v in hist[-60:])
-            s_key = (sw_cur, spark_h, hist_sig)
+            eng_s = AmbientMeshEngine.get_shared()
+            bg_cap_st = self._bg_caps.get("strip")
+            can_rgb_comp = (
+                bg_cap_st is not None
+                and bg_cap_st[0] <= eng_s.width
+                and bg_cap_st[1] <= eng_s.height
+            )
+            if can_rgb_comp:
+                bg_mx = bg_cap_st[2] + (sx - rx)
+                bg_my = bg_cap_st[3] + (sy - strip_y)
+                can_rgb_comp = (
+                    bg_mx >= 0
+                    and bg_my >= 0
+                    and (bg_mx + sw_cur) <= eng_s.width
+                    and (bg_my + spark_h) <= eng_s.height
+                )
+            else:
+                bg_mx = bg_my = -1
+            opaque_s = is_opaque_mode()
+            s_key = (sw_cur, spark_h, hist_sig, bg_mx, bg_my, opaque_s) if can_rgb_comp else (sw_cur, spark_h, hist_sig)
             sp_ph = self._spark_cache.get(s_key)
             if sp_ph is None:
                 base_pil_entry = self._spark_cache.get(("__base_pil__", spark_h, hist_sig))
@@ -4738,11 +4823,24 @@ class _WindowResizeOverlay:
                 if base_pil_entry is not None and (self._right_only or (self._last_dims != (0, 0) and getattr(self.app.root, "_window_resizing", False))):
                     from PIL import Image, ImageTk
 
-                    sp_ph = ImageTk.PhotoImage(base_pil_entry.resize((sw_cur, spark_h), Image.Resampling.BILINEAR), master=self.canvas)
+                    sp_im = base_pil_entry.resize((sw_cur, spark_h), Image.Resampling.BILINEAR)
+                    if can_rgb_comp:
+                        comp_s = eng_s._get_tinted_mesh(GLASS_FILL_RGBA).crop((bg_mx, bg_my, bg_mx + sw_cur, bg_my + spark_h))
+                        comp_s.paste(sp_im, (0, 0), sp_im)
+                        sp_im = comp_s
+                    sp_ph = ImageTk.PhotoImage(sp_im, master=self.canvas)
                 else:
                     sp_ph = self.app.stat_bar._build_sparkline_photo(sw_cur, spark_h, hist)
-                    if sp_ph is not None and getattr(self.app.stat_bar, "_spark_pil", None) is not None:
-                        self._spark_cache[("__base_pil__", spark_h, hist_sig)] = self.app.stat_bar._spark_pil
+                    sp_raw = getattr(self.app.stat_bar, "_spark_pil", None)
+                    if sp_ph is not None and sp_raw is not None:
+                        self._spark_cache[("__base_pil__", spark_h, hist_sig)] = sp_raw
+                        if can_rgb_comp:
+                            from PIL import Image, ImageTk
+
+                            sp_im = sp_raw if sp_raw.size == (sw_cur, spark_h) else sp_raw.resize((sw_cur, spark_h), Image.Resampling.BILINEAR)
+                            comp_s = eng_s._get_tinted_mesh(GLASS_FILL_RGBA).crop((bg_mx, bg_my, bg_mx + sw_cur, bg_my + spark_h))
+                            comp_s.paste(sp_im, (0, 0), sp_im)
+                            sp_ph = ImageTk.PhotoImage(comp_s, master=self.canvas)
                 if sp_ph is not None:
                     if len(self._spark_cache) >= 48:
                         self._spark_cache.clear()
@@ -4768,21 +4866,23 @@ class _WindowResizeOverlay:
             self._paint_table(win_w, win_h)
 
         # Single-source Details Panel via paint_details_surface
-        det_snap = snap.get("det_snap") if (dm["open"] and self._pre_det_pil is None) else {"mode": "hidden"}
-        paint_details_surface(
-            c,
-            self._det_ov_state,
-            det_snap,
-            ox=dm["det_x"],
-            oy=dm["det_y"],
-            pw=dm["det_w"],
-            ph=dm["det_h"],
-            dpi=self._dpi,
-            content_alpha=1.0,
-            overlay_mode=dm["overlay"],
-            copied_active=bool(snap.get("det_copied", False)),
-            tags="ov_det_fg",
-        )
+        has_pre_det = self._pre_det_pil is not None or self._pre_det_photo is not None
+        if not (has_pre_det and not self._det_ov_state):
+            det_snap = snap.get("det_snap") if (dm["open"] and not has_pre_det) else {"mode": "hidden"}
+            paint_details_surface(
+                c,
+                self._det_ov_state,
+                det_snap,
+                ox=dm["det_x"],
+                oy=dm["det_y"],
+                pw=dm["det_w"],
+                ph=dm["det_h"],
+                dpi=self._dpi,
+                content_alpha=1.0,
+                overlay_mode=dm["overlay"],
+                copied_active=bool(snap.get("det_copied", False)),
+                tags="ov_det_fg",
+            )
         self._enforce_layer_order()
 
         # Statusbar
@@ -4895,32 +4995,24 @@ class _WindowResizeOverlay:
 
 
 class _DetailsTransitionOverlay:
-    """Bitmap-based compositor for 50+ FPS Details panel slide & brief settled cross-fade."""
+    """Unified high-FPS compositor for Details panel animations (Docked center-sync + Narrow drawer)."""
 
     def __init__(self, app: "IDMGUIApp"):
         self.app = app
         self.canvas = tk.Canvas(app.root, bg=THEME["bg_dark"], highlightthickness=0, bd=0)
-        self._xfade_canvas = tk.Canvas(app.root, bg=THEME["bg_dark"], highlightthickness=0, bd=0)
         self.active: bool = False
         self.phase: str = "idle"
         self.dims: tuple[int, int] = (0, 0)
         self.is_overlay: bool = False
         self.target_open: bool = False
-        self._place_mode: str = "narrow_slide"  # "narrow_slide" | "box" | "xfade"
+        self._place_mode: str = "dock_sync"  # "dock_sync" | "narrow_slide" | "box"
         self._canvas_placed: bool = False
-        self._xf_placed: bool = False
-        self._xf_stage: int = 0
-        self._xf_sc: Any = None
-        self._xf_snap: dict[str, Any] = {"mode": "hidden"}
         self._start_was_open: bool = False
         self._ever_retargeted: bool = False
         self._orig_win_im: Any = None
         self._base_photo: Any = None
         self._slide_photo: Any = None
-        self._xfade_photo: Any = None
-        self._scene_ov: Any = None
         self._slide_item: Any = None
-        self._xfade_item: Any = None
         self._det_bg_pil: Any = None
         self._det_full_pil: Any = None
         self._det_bg_a: Any = None
@@ -4928,14 +5020,17 @@ class _DetailsTransitionOverlay:
         self._tr_a: Any = None
         self._br_a: Any = None
         self._corner_r: int = RADIUS_PANEL
-        self._xfade_pil: Any = None
-        self._xfade_rx: int = 0
-        self._xfade_ry: int = 16
         self._dm_to: dict[str, Any] = {}
         self._snap: dict[str, Any] = {"mode": "hidden"}
         self._copied_active: bool = False
         self._luts: dict[int, list[int]] = {}
+        self._sc: Any = None
         self._sc_caches: dict[str, Any] = {"backdrops": {}, "rims": {}, "fonts": {}}
+        self._dock_rect: tuple[int, int, int, int] = (0, 16, 400, 400)
+        self._dock_base_rgba: tuple[int, int, int, int] = (10, 13, 20, 255)
+        self._dock_bg_comp: Any = None
+        self._dock_full_comp: Any = None
+        self._dock_fade_photos: dict[int, Any] = {}
 
     def _get_lut(self, q_a: int) -> list[int]:
         lut = self._luts.get(q_a)
@@ -4945,9 +5040,72 @@ class _DetailsTransitionOverlay:
         return lut
 
     def needs_xfade(self) -> bool:
-        if self.is_overlay:
-            return False
-        return bool(self.target_open or self._start_was_open)
+        return False
+
+    def _ensure_dock_full_comp(self):
+        if self._dock_full_comp is not None or self._place_mode != "dock_sync":
+            return
+        from PIL import Image
+
+        dm = self._dm_to
+        if not dm:
+            return
+        det_x, det_y, det_w, det_h = int(dm["det_x"]), int(dm["det_y"]), int(dm["det_w"]), int(dm["det_h"])
+        qrx = (max(0, det_x) // 16) * 16
+        qry = (max(0, det_y) // 16) * 16
+        dpi = get_window_dpi(self.app.root)
+        bg_pil, full_pil = render_details_bitmaps(
+            self._snap,
+            det_w,
+            det_h,
+            root_x=qrx,
+            root_y=qry,
+            dpi=dpi,
+            overlay_mode=False,
+            copied_active=bool(self._copied_active),
+            fast=True,
+        )
+        self._det_bg_pil = bg_pil
+        self._det_full_pil = full_pil
+        dark_base = Image.new("RGBA", full_pil.size, self._dock_base_rgba)
+        self._dock_full_comp = Image.alpha_composite(dark_base, full_pil).convert("RGB")
+
+    def _build_dock_fade_bucket(self, idx: int):
+        from PIL import Image, ImageTk
+
+        if idx in self._dock_fade_photos or self._dock_bg_comp is None:
+            return
+        if idx <= 0:
+            im = self._dock_bg_comp
+        else:
+            if self._dock_full_comp is None:
+                self._ensure_dock_full_comp()
+            if self._dock_full_comp is None:
+                return
+            if idx >= 4:
+                im = self._dock_full_comp
+            else:
+                im = Image.blend(self._dock_bg_comp, self._dock_full_comp, idx * 0.25)
+        self._dock_fade_photos[idx] = ImageTk.PhotoImage(im, master=self.canvas)
+
+    def _get_dock_fade_photo(self, ca: float) -> Any:
+        idx = min(4, max(0, int(round(max(0.0, min(1.0, float(ca))) * 4.0))))
+        if idx not in self._dock_fade_photos:
+            self._build_dock_fade_bucket(idx)
+        return self._dock_fade_photos.get(idx)
+
+    def step_prebuild(self, _final_snap: Optional[dict[str, Any]] = None):
+        """Pre-warm Details foreground and fade buckets in early 0..80ms headroom."""
+        if not self.active or self._place_mode != "dock_sync":
+            return
+        if self._dock_full_comp is None:
+            self._ensure_dock_full_comp()
+            self._build_dock_fade_bucket(4)
+            return
+        for idx in (4, 1, 2, 3):
+            if idx not in self._dock_fade_photos:
+                self._build_dock_fade_bucket(idx)
+                return
 
     def begin(
         self,
@@ -4974,21 +5132,24 @@ class _DetailsTransitionOverlay:
         if ov_sb is not None and ov_sb.active:
             app._apply_sidebar_compact_immediate()
 
-        if self.active and (self.dims != (win_w, win_h) or self.phase == "xfade"):
+        if self.active and (self.dims != (win_w, win_h) or bool(self.is_overlay) != bool(is_overlay)):
             self.hide()
 
         was_active = self.active
         if not was_active:
-            try:
-                app._sync_contextual_toolbar_spacing()
-            except Exception:
-                pass
-            win_im = _capture_root_client_pil(app.root)
-            if win_im is None or win_im.width < 120 or win_im.height < 120:
-                return False
-            if win_im.size != (win_w, win_h):
-                win_im = win_im.resize((win_w, win_h), Image.Resampling.BILINEAR)
-            self._orig_win_im = win_im
+            if is_overlay:
+                try:
+                    app.root.update_idletasks()
+                except Exception:
+                    pass
+                win_im = _capture_root_client_pil(app.root)
+                if win_im is None or win_im.width < 120 or win_im.height < 60:
+                    return False
+                if win_im.size != (win_w, win_h):
+                    win_im = win_im.resize((win_w, win_h), Image.Resampling.BILINEAR)
+                self._orig_win_im = win_im
+            else:
+                self._orig_win_im = None
             det_p = getattr(app, "details_panel", None)
             self._start_was_open = bool(det_p is not None and det_p.cur_width > 0)
             self._ever_retargeted = False
@@ -5007,11 +5168,12 @@ class _DetailsTransitionOverlay:
         sb_w = (SIDEBAR_WIDTH_COMPACT if sb_cmp else SIDEBAR_WIDTH_EXPANDED) if sb_vis else 0
         body_top = 16
         body_bot = max(body_top + 120, win_h - 29 - 12)
+        body_h = body_bot - body_top
         dm = compute_details_layout_metrics(
             win_w=win_w,
             win_h=win_h,
             cw=max(120, win_w - 32),
-            ch=body_bot - body_top,
+            ch=body_h,
             sb_vis=sb_vis,
             sb_w=sb_w,
             details_w=DETAILS_PANEL_WIDTH,
@@ -5026,9 +5188,11 @@ class _DetailsTransitionOverlay:
         qrx = (max(0, det_x) // 16) * 16
         qry = (max(0, det_y) // 16) * 16
         dpi = get_window_dpi(app.root)
+        defer_full = bool((not is_overlay) and target_open and (not self._start_was_open))
         if snap.get("mode", "hidden") != "hidden":
+            bm_snap = {"mode": "hidden"} if defer_full else snap
             bg_pil, full_pil = render_details_bitmaps(
-                snap,
+                bm_snap,
                 det_w,
                 det_h,
                 root_x=qrx,
@@ -5039,29 +5203,103 @@ class _DetailsTransitionOverlay:
                 fast=True,
             )
             self._det_bg_pil = bg_pil
-            self._det_full_pil = full_pil
-            self._det_bg_a = bg_pil.getchannel("A")
-            self._det_full_a = full_pil.getchannel("A")
-            r_use = min(RADIUS_PANEL, max(2, (min(det_w, det_h) - 2) // 2))
-            self._corner_r = r_use
-            self._tr_a = self._det_bg_a.crop((det_w - r_use, 0, det_w, r_use))
-            self._br_a = self._det_bg_a.crop((det_w - r_use, det_h - r_use, det_w, det_h))
+            self._det_full_pil = None if defer_full else full_pil
+            if is_overlay:
+                self._det_bg_a = bg_pil.getchannel("A")
+                self._det_full_a = None if defer_full else full_pil.getchannel("A")
+                r_use = min(RADIUS_PANEL, max(2, (min(det_w, det_h) - 2) // 2))
+                self._corner_r = r_use
+                self._tr_a = self._det_bg_a.crop((det_w - r_use, 0, det_w, r_use))
+                self._br_a = self._det_bg_a.crop((det_w - r_use, det_h - r_use, det_w, det_h))
+
+        if not is_overlay:
+            # Docked mode: synchronized center shrink/expand + right drawer slide (mirrors left Library sidebar)
+            self._place_mode = "dock_sync"
+            if self._det_bg_pil is None or (not defer_full and self._det_full_pil is None):
+                return False
+            bg_hex = THEME["bg_dark"].lstrip("#")
+            self._dock_base_rgba = (int(bg_hex[0:2], 16), int(bg_hex[2:4], 16), int(bg_hex[4:6], 16), 255)
+            dark_base = Image.new("RGBA", self._det_bg_pil.size, self._dock_base_rgba)
+            self._dock_bg_comp = Image.alpha_composite(dark_base, self._det_bg_pil).convert("RGB")
+            self._dock_full_comp = (
+                None if defer_full else Image.alpha_composite(dark_base, self._det_full_pil).convert("RGB")
+            )
+            self._dock_fade_photos.clear()
+            self._build_dock_fade_bucket(0)
+            if not defer_full:
+                self._build_dock_fade_bucket(4)
+
+            if not was_active or self._sc is None:
+                self._slide_item = None
+                self._base_photo = None
+                self._slide_photo = None
+                self.canvas.delete("all")
+                rx_full = 16 + ((sb_w + 16) if sb_vis else 0)
+                rw_area = max(40, (win_w - 16) - rx_full)
+                self._dock_rect = (rx_full, body_top, rw_area, body_h)
+                self.canvas.configure(
+                    width=rw_area,
+                    height=body_h,
+                    scrollregion=(0, 0, win_w, win_h),
+                    xscrollincrement=1,
+                    yscrollincrement=1,
+                )
+                self.canvas.xview_moveto(0.0)
+                self.canvas.yview_moveto(0.0)
+                self.canvas.xview_scroll(rx_full, "units")
+                self.canvas.yview_scroll(body_top, "units")
+
+                sc = _WindowResizeOverlay(app, canvas=self.canvas, right_only=True, skip_canvas_resize=True)
+                sc._backdrop_photos = self._sc_caches.setdefault("backdrops", {})
+                sc._rim_cache = self._sc_caches.setdefault("rims", {})
+                sc._fonts = self._sc_caches.setdefault("fonts", {})
+                sc._fallback_pil_cache = self._sc_caches.setdefault("fallback_pils", {})
+                op_now = is_opaque_mode()
+                if "perm_cut" in self._sc_caches and self._sc_caches.get("perm_cut_opaque") == op_now:
+                    sc._perm_cut = self._sc_caches["perm_cut"]
+                    sc._perm_cut_opaque = op_now
+                if "rim_masters" in self._sc_caches:
+                    sc._rim_masters = self._sc_caches["rim_masters"]
+                sc._capture_snapshot(
+                    win_w,
+                    win_h,
+                    pre_im_win=None,
+                    det_override=(False, 0, {"mode": "hidden"}, False),
+                    skip_win_capture=True,
+                )
+                sc._build_items()
+                self._sc_caches["perm_cut"] = sc._perm_cut
+                self._sc_caches["perm_cut_opaque"] = sc._perm_cut_opaque
+                if sc._rim_masters:
+                    self._sc_caches["rim_masters"] = sc._rim_masters
+                sc.active = True
+                self._sc = sc
+                app.paned._manual_layout = True
+                if hasattr(app, "tree"):
+                    app.tree._sliding = True
+                if self._start_was_open:
+                    self.canvas.place(x=rx_full, y=body_top, width=rw_area, height=body_h)
+                    tk.Misc.lift(self.canvas)
+                    self._canvas_placed = True
+                else:
+                    if self._canvas_placed:
+                        self.canvas.place_forget()
+                        self._canvas_placed = False
+
+            self.active = True
+            self.phase = "slide"
+            return True
 
         use_narrow = bool(target_open and not self._start_was_open and not self._ever_retargeted)
         self._place_mode = "narrow_slide" if use_narrow else "box"
+        self._sc = None
 
         if need_rebuild:
-            self._xf_stage = 0
-            self._xf_sc = None
-            self._xfade_canvas.place_forget()
-            self._xf_placed = False
-            self._xfade_canvas.delete("all")
-            self._scene_ov = None
             self._base_photo = None
             self._slide_photo = None
-            self._xfade_photo = None
-            self._xfade_pil = None
-            self._xfade_item = None
+            self.canvas.configure(xscrollincrement=0, yscrollincrement=0, scrollregion=(0, 0, 0, 0))
+            self.canvas.xview_moveto(0.0)
+            self.canvas.yview_moveto(0.0)
             self.canvas.delete("all")
             if use_narrow:
                 self.canvas.configure(width=1, height=det_h)
@@ -5071,22 +5309,9 @@ class _DetailsTransitionOverlay:
                     self._canvas_placed = False
             else:
                 self.canvas.configure(width=det_w, height=det_h)
-                if (not target_open) and (not is_overlay) and (not self._start_was_open):
-                    base_crop = self._orig_win_im.crop((det_x, det_y, det_x + det_w, det_y + det_h))
-                    self._base_photo = ImageTk.PhotoImage(base_crop, master=self.canvas)
-                    self.canvas.create_image(0, 0, image=self._base_photo, anchor=tk.NW)
-                else:
-                    self._scene_ov = _WindowResizeOverlay.render_scene_into(
-                        app,
-                        self.canvas,
-                        win_w,
-                        win_h,
-                        pre_im_win=self._orig_win_im,
-                        det_override=(False, 0, {"mode": "hidden"}, False),
-                        right_only=True,
-                        shared_caches=self._sc_caches,
-                    )
-                    self.canvas.move("all", -det_x, -det_y)
+                base_crop = self._orig_win_im.crop((det_x, det_y, det_x + det_w, det_y + det_h))
+                self._base_photo = ImageTk.PhotoImage(base_crop, master=self.canvas)
+                self.canvas.create_image(0, 0, image=self._base_photo, anchor=tk.NW)
                 self._slide_item = self.canvas.create_image(det_w, 0, anchor=tk.NW, state="hidden")
                 self.canvas.place(x=det_x, y=det_y, width=det_w, height=det_h)
                 tk.Misc.lift(self.canvas)
@@ -5099,7 +5324,26 @@ class _DetailsTransitionOverlay:
         return True
 
     def render_slide(self, cur_w: int, pa: float, ca: float):
-        if not self.active or self._slide_item is None or self._det_bg_pil is None:
+        if not self.active:
+            return
+        if self._place_mode == "dock_sync":
+            if self._sc is None:
+                return
+            win_w, win_h = self.dims
+            cw = max(0, min(DETAILS_PANEL_WIDTH, int(cur_w)))
+            self._sc._snap["det_w"] = cw
+            self._sc._snap["det_open"] = cw > 0
+            self._sc._pre_det_photo = self._get_dock_fade_photo(ca) if cw > 0 else None
+            self._sc._pre_det_pil = None
+            self._sc.render(win_w, win_h, paint_table=True)
+            if not self._canvas_placed:
+                rx_f, by_f, rw_f, bh_f = self._dock_rect
+                self.canvas.place(x=rx_f, y=by_f, width=rw_f, height=bh_f)
+                self._canvas_placed = True
+            tk.Misc.lift(self.canvas)
+            return
+
+        if self._slide_item is None or self._det_bg_pil is None:
             return
         from PIL import Image, ImageChops, ImageTk
 
@@ -5175,182 +5419,57 @@ class _DetailsTransitionOverlay:
                 self._canvas_placed = True
             tk.Misc.lift(self.canvas)
 
-    def step_prebuild(self, final_snap: dict[str, Any]):
-        """Build Phase-2 crossfade assets across unused Phase-1 frame headroom (6 lightweight slices)."""
-        if not self.active or not self.target_open or self.is_overlay or self._xf_stage >= 6:
-            return
-        from PIL import ImageTk
-
-        win_w, win_h = self.dims
-        dm = self._dm_to
-        body_top = 16
-        body_bot = max(body_top + 120, win_h - 29 - 12)
-        rx_area = int(dm["rx"])
-        end_x = win_w - 16
-        rw_area = max(40, end_x - rx_area)
-        bh_area = max(40, body_bot - body_top)
-
-        if self._xf_stage == 0:
-            self._xfade_canvas.configure(width=rw_area, height=bh_area)
-            crop_x2 = min(end_x, max(rx_area + 8, int(dm["det_x"])))
-            from_pil = self._orig_win_im.crop((rx_area, body_top, crop_x2, body_bot)).convert("RGBA")
-            self._xfade_pil = from_pil
-            self._xfade_rx = rx_area
-            self._xfade_ry = body_top
-            self._xfade_photo = ImageTk.PhotoImage(from_pil, master=self._xfade_canvas)
-            self._xf_stage = 1
-        elif self._xf_stage == 1:
-            sc = _WindowResizeOverlay(self.app, canvas=self._xfade_canvas, right_only=True)
-            sc._pre_det_pil = self._det_full_pil
-            sc._backdrop_photos = self._sc_caches.setdefault("backdrops", {})
-            sc._rim_cache = self._sc_caches.setdefault("rims", {})
-            sc._fonts = self._sc_caches.setdefault("fonts", {})
-            sc._capture_snapshot(
-                win_w,
-                win_h,
-                pre_im_win=self._orig_win_im,
-                det_override=(True, DETAILS_PANEL_WIDTH, final_snap, self._copied_active),
-            )
-            self._xf_sc = sc
-            self._xf_snap = final_snap
-            self._xf_stage = 2
-        elif self._xf_stage == 2:
-            sc = self._xf_sc
-            if sc is not None:
-                sc._ensure_backdrops(win_w, win_h)
-            self._xf_stage = 3
-        elif self._xf_stage == 3:
-            sc = self._xf_sc
-            if sc is not None:
-                sc._build_items()
-            self._xf_stage = 4
-        elif self._xf_stage == 4:
-            sc = self._xf_sc
-            if sc is not None:
-                orig_spark_vis = getattr(self.app.stat_bar, "_spark_visible", None) if hasattr(self.app, "stat_bar") else None
-                try:
-                    if final_snap != self._xf_snap:
-                        sc._snap["det_snap"] = final_snap
-                        self._xf_snap = final_snap
-                    sc.active = True
-                    sc.render(win_w, win_h, paint_table=False)
-                    sc.active = False
-                finally:
-                    if orig_spark_vis is not None and hasattr(self.app, "stat_bar"):
-                        self.app.stat_bar._spark_visible = orig_spark_vis
-            self._xf_stage = 5
-        elif self._xf_stage == 5:
-            sc = self._xf_sc
-            if sc is not None:
-                sc.active = True
-                sc._paint_table(win_w, win_h)
-                sc.active = False
-                parent_ov = getattr(self.app, "_resize_overlay", None)
-                if parent_ov is not None and parent_ov is not sc:
-                    if parent_ov._perm_cut is None and sc._perm_cut is not None:
-                        parent_ov._perm_cut = sc._perm_cut
-                        parent_ov._perm_cut_det_ov = sc._perm_cut_det_ov
-                        parent_ov._perm_cut_opaque = sc._perm_cut_opaque
-                    if not parent_ov._rim_masters and sc._rim_masters:
-                        parent_ov._rim_masters = sc._rim_masters
-                self._xfade_canvas.move("all", -rx_area, -body_top)
-                self._xfade_item = self._xfade_canvas.create_image(
-                    0, 0, image=self._xfade_photo, anchor=tk.NW
-                )
-            self._xf_stage = 6
-
-    def prepare_xfade(self, final_snap: dict[str, Any]) -> bool:
-        if not self.active:
-            return False
-        from PIL import ImageTk
-
-        win_w, win_h = self.dims
-        dm = self._dm_to
-        body_top = 16
-        body_bot = max(body_top + 120, win_h - 29 - 12)
-        rx_area = int(dm["rx"])
-        end_x = win_w - 16
-        rw_area = max(40, end_x - rx_area)
-        bh_area = max(40, body_bot - body_top)
-
-        self._place_mode = "xfade"
-        if self.target_open:
-            while self._xf_stage < 6:
-                self.step_prebuild(final_snap)
-            if self._xf_sc is None or self._xfade_item is None:
-                return False
-            self._xfade_canvas.place(x=rx_area, y=body_top, width=rw_area, height=bh_area)
-            tk.Misc.lift(self._xfade_canvas)
-            self._xf_placed = True
-            if self._canvas_placed:
-                self.canvas.place_forget()
-                self._canvas_placed = False
-        else:
-            if not self._start_was_open:
-                return False
-            if self._slide_item is not None:
-                self.canvas.itemconfigure(self._slide_item, state="hidden")
-            det_x = int(dm["det_x"])
-            det_y = int(dm["det_y"])
-            self.canvas.configure(width=rw_area, height=bh_area)
-            self.canvas.move("all", det_x - rx_area, det_y - body_top)
-            crop_x2 = min(end_x, max(rx_area + 8, det_x))
-            from_pil = self._orig_win_im.crop((rx_area, body_top, crop_x2, body_bot)).convert("RGBA")
-            self._xfade_pil = from_pil
-            self._xfade_rx = rx_area
-            self._xfade_ry = body_top
-            self._xfade_photo = ImageTk.PhotoImage(from_pil, master=self.canvas)
-            self._xfade_item = self.canvas.create_image(0, 0, image=self._xfade_photo, anchor=tk.NW)
-            self.canvas.place(x=rx_area, y=body_top, width=rw_area, height=bh_area)
-            tk.Misc.lift(self.canvas)
-            self._canvas_placed = True
-
-        self.phase = "xfade"
-        return True
-
-    def render_xfade(self, progress: float):
-        if not self.active or self._xfade_item is None or self._xfade_pil is None:
-            return
-        from PIL import ImageTk
-
-        c_xf = self._xfade_canvas if self._xf_placed else self.canvas
-        p = max(0.0, min(1.0, float(progress)))
-        a_int = max(0, min(255, int(round((1.0 - p) * 255.0))))
-        if a_int <= 2:
-            c_xf.itemconfigure(self._xfade_item, state="hidden")
-            return
-        self._xfade_pil.putalpha(a_int)
-        ph = ImageTk.PhotoImage(self._xfade_pil, master=c_xf)
-        self._xfade_photo = ph
-        c_xf.itemconfigure(self._xfade_item, image=ph, state="normal")
-
     def hide(self):
+        was_dock = self._place_mode == "dock_sync" or self._sc is not None
         self.active = False
         self.phase = "idle"
         self._canvas_placed = False
-        self._xf_placed = False
-        self._xf_stage = 0
-        self._xf_sc = None
-        for cv in (self._xfade_canvas, self.canvas):
+        if self._sc is not None:
             try:
-                cv.place_forget()
-                cv.delete("all")
+                self._sc.active = False
+                self._sc._pre_det_photo = None
+                self._sc._pre_det_pil = None
             except Exception:
                 pass
-        self._scene_ov = None
+            self._sc = None
+        if was_dock:
+            try:
+                ov_sb = getattr(self.app, "_transition_overlay", None)
+                if ov_sb is None or not ov_sb.active:
+                    self.app.paned._manual_layout = False
+                    if hasattr(self.app, "tree"):
+                        was_pending = bool(getattr(self.app.tree, "_pending_coalesced_after_slide", False))
+                        if getattr(self.app.tree, "_sliding", False):
+                            if was_pending:
+                                self.app.tree.set_sliding(False)
+                            else:
+                                self.app.tree._sliding = False
+                        elif was_pending:
+                            self.app.tree._pending_coalesced_after_slide = False
+                            self.app.tree._render_viewport()
+            except Exception:
+                pass
+        try:
+            self.canvas.place_forget()
+            self.canvas.delete("all")
+            self.canvas.configure(xscrollincrement=0, yscrollincrement=0, scrollregion=(0, 0, 0, 0))
+            self.canvas.xview_moveto(0.0)
+            self.canvas.yview_moveto(0.0)
+        except Exception:
+            pass
         self._orig_win_im = None
         self._base_photo = None
         self._slide_photo = None
-        self._xfade_photo = None
         self._slide_item = None
-        self._xfade_item = None
         self._det_bg_pil = None
         self._det_full_pil = None
         self._det_bg_a = None
         self._det_full_a = None
         self._tr_a = None
         self._br_a = None
-        self._xfade_pil = None
+        self._dock_bg_comp = None
+        self._dock_full_comp = None
+        self._dock_fade_photos.clear()
         self._dm_to = {}
 
 
@@ -6791,6 +6910,63 @@ class IDMGUIApp:
         if ov_res is not None and ov_res.active:
             ov_res.sync_live()
 
+    def _apply_details_settled_state(
+        self,
+        target_open: bool,
+        snap: dict[str, Any],
+        is_overlay: bool,
+        *,
+        relayout_tree: bool = True,
+    ):
+        panel = getattr(self, "details_panel", None)
+        if panel is None:
+            return
+        ov_sb = getattr(self, "_transition_overlay", None)
+        if ov_sb is None or not ov_sb.active:
+            self.paned._manual_layout = False
+        end_w = DETAILS_PANEL_WIDTH if target_open else 0
+        final_snap = snap if (target_open and snap.get("mode", "hidden") != "hidden") else {"mode": "hidden", "sel_sig": ()}
+        panel.target_width = end_w
+        panel.cur_width = end_w
+        panel.overlay_mode = is_overlay
+        self.paned.set_details(panel, end_w, relayout=True)
+        self.paned.layout_now()
+        self.root.update_idletasks()
+        try:
+            panel._last_canvas_size = (panel.winfo_width(), panel.winfo_height())
+        except Exception:
+            pass
+        panel.set_visual_state(
+            snap=final_snap if target_open else snap,
+            width=end_w,
+            panel_alpha=1.0 if target_open else 0.0,
+            content_alpha=1.0 if target_open else 0.0,
+            overlay_mode=is_overlay,
+            redraw_bg=True,
+        )
+        if not relayout_tree:
+            return
+        if hasattr(self, "table_container"):
+            tw = self.table_container.winfo_width()
+            th = self.table_container.winfo_height()
+            if tw >= 50 and th >= 50:
+                tpad = self.table_container._calc_pad()
+                self.table_container.coords(self.table_container.win_id, tpad, tpad)
+                self.table_container.itemconfigure(
+                    self.table_container.win_id,
+                    width=max(10, tw - (tpad * 2)),
+                    height=max(10, th - (tpad * 2)),
+                )
+        if hasattr(self, "tree") and hasattr(self.tree, "viewport"):
+            dims_t = (self.tree.viewport.winfo_width(), self.tree.viewport.winfo_height())
+            if dims_t[0] > 1 and dims_t != getattr(self.tree, "_last_resize_dims", None):
+                self.tree._last_resize_dims = dims_t
+                self.tree._on_resize()
+            else:
+                self.tree._responsive_fit_columns()
+        self._sync_contextual_toolbar_spacing()
+        self.root.update_idletasks()
+
     def _cancel_details_animations(self, commit: bool = False):
         self._details_slide_gen += 1
         self._details_xfade_gen += 1
@@ -6815,30 +6991,11 @@ class IDMGUIApp:
             if commit:
                 is_overlay, _cw = self._compute_details_env()
                 if panel.target_width > 0:
-                    panel.set_visual_state(
-                        snap=self._details_slide_snap if self._details_slide_snap.get("mode") != "hidden" else panel.get_snapshot(),
-                        width=DETAILS_PANEL_WIDTH,
-                        panel_alpha=1.0,
-                        content_alpha=1.0,
-                        overlay_mode=is_overlay,
-                        redraw_bg=False,
-                    )
-                    self.paned.set_details(panel, DETAILS_PANEL_WIDTH, relayout=True)
+                    snap_use = self._details_slide_snap if self._details_slide_snap.get("mode") != "hidden" else panel.get_snapshot()
+                    self._apply_details_settled_state(True, snap_use, is_overlay, relayout_tree=True)
                 else:
-                    panel.set_visual_state(
-                        snap={"mode": "hidden", "sel_sig": ()},
-                        width=0,
-                        panel_alpha=0.0,
-                        content_alpha=0.0,
-                        overlay_mode=is_overlay,
-                        redraw_bg=False,
-                    )
-                    self.paned.set_details(panel, 0, relayout=True)
-                self._sync_contextual_toolbar_spacing()
-                self._flush_paned_geometry()
+                    self._apply_details_settled_state(False, {"mode": "hidden", "sel_sig": ()}, is_overlay, relayout_tree=True)
                 self._refresh_right_glass(force=False)
-                if panel.target_width > 0:
-                    panel.refresh_surfaces(force=False)
 
     def _sync_details_panel(self, valid_tasks: list[Any], allow_animate: bool = True):
         panel = getattr(self, "details_panel", None)
@@ -6877,16 +7034,7 @@ class IDMGUIApp:
                 fade_snap = self._details_slide_snap
             if instant or fade_snap.get("mode", "hidden") == "hidden":
                 self._cancel_details_animations(commit=False)
-                panel.target_width = 0
-                panel.set_visual_state(
-                    snap=cur_snap,
-                    width=0,
-                    panel_alpha=0.0,
-                    content_alpha=0.0,
-                    overlay_mode=is_overlay,
-                    redraw_bg=False,
-                )
-                self.paned.set_details(panel, 0, relayout=True)
+                self._apply_details_settled_state(False, cur_snap, is_overlay, relayout_tree=False)
             else:
                 self._animate_details_slide(False, fade_snap, is_overlay=is_overlay)
             return
@@ -6898,15 +7046,7 @@ class IDMGUIApp:
         if was_closed_or_closing:
             if instant:
                 self._cancel_details_animations(commit=False)
-                panel.target_width = DETAILS_PANEL_WIDTH
-                panel._snap = cur_snap
-                panel.cur_width = DETAILS_PANEL_WIDTH
-                panel.panel_alpha = 1.0
-                panel.content_alpha = 1.0
-                panel.overlay_mode = is_overlay
-                self.paned.set_details(panel, DETAILS_PANEL_WIDTH, relayout=True)
-                self.root.update_idletasks()
-                panel.refresh_surfaces(force=False)
+                self._apply_details_settled_state(True, cur_snap, is_overlay, relayout_tree=False)
             else:
                 self._animate_details_slide(True, cur_snap, is_overlay=is_overlay)
             return
@@ -6915,15 +7055,7 @@ class IDMGUIApp:
         if self._details_slide_after_id is not None:
             if is_reduced_motion() or os.environ.get("PYTEST_CURRENT_TEST"):
                 self._cancel_details_animations(commit=False)
-                panel.target_width = DETAILS_PANEL_WIDTH
-                panel._snap = cur_snap
-                panel.cur_width = DETAILS_PANEL_WIDTH
-                panel.panel_alpha = 1.0
-                panel.content_alpha = 1.0
-                panel.overlay_mode = is_overlay
-                self.paned.set_details(panel, DETAILS_PANEL_WIDTH, relayout=True)
-                self.root.update_idletasks()
-                panel.refresh_surfaces(force=False)
+                self._apply_details_settled_state(True, cur_snap, is_overlay, relayout_tree=False)
                 return
             if getattr(self, "_details_slide_snap", {}).get("sel_sig") != new_sig:
                 self._animate_details_slide(True, cur_snap, is_overlay=is_overlay)
@@ -6944,7 +7076,7 @@ class IDMGUIApp:
                     panel_alpha=1.0,
                     content_alpha=1.0,
                     overlay_mode=is_overlay,
-                    redraw_bg=(is_overlay != panel.overlay_mode),
+                    redraw_bg=True,
                 )
             else:
                 self._crossfade_details(cur_snap, is_overlay=is_overlay)
@@ -6990,10 +7122,8 @@ class IDMGUIApp:
         used_overlay = bool(
             det_ov is not None and det_ov.begin(target_open, snap, is_overlay, copied_active=copied_active)
         )
-        need_xfade = bool(used_overlay and det_ov.needs_xfade())
-        slide_ms = 140.0 if need_xfade else 225.0
-        xfade_ms = 50.0 if need_xfade else 0.0
-        xfade_started = False
+        is_dock_sync = bool(used_overlay and det_ov._place_mode == "dock_sync")
+        slide_ms = 240.0 if (is_dock_sync or not used_overlay) else 225.0
 
         def _finish():
             self._details_slide_after_id = None
@@ -7002,52 +7132,15 @@ class IDMGUIApp:
                 self.paned._hold_right_width_during_slide = False
                 if hasattr(self, "tree") and hasattr(self.tree, "set_resizing"):
                     self.tree.set_resizing(False, resume_shimmer=True)
-            if target_open:
-                final_snap = self._details_slide_snap
-                panel.target_width = DETAILS_PANEL_WIDTH
-                panel._snap = final_snap
-                panel.cur_width = DETAILS_PANEL_WIDTH
-                panel.panel_alpha = 1.0
-                panel.content_alpha = 1.0
-                panel.overlay_mode = is_overlay
-                self.paned.set_details(panel, DETAILS_PANEL_WIDTH, relayout=True)
-            else:
-                panel.target_width = 0
-                panel.set_visual_state(
-                    snap={"mode": "hidden", "sel_sig": ()},
-                    width=0,
-                    panel_alpha=0.0,
-                    content_alpha=0.0,
-                    overlay_mode=is_overlay,
-                    redraw_bg=False,
-                )
-                self.paned.set_details(panel, 0, relayout=True)
-            self.paned.layout_now()
-            self.root.update_idletasks()
-            if hasattr(self, "table_container"):
-                tw = self.table_container.winfo_width()
-                th = self.table_container.winfo_height()
-                if tw >= 50 and th >= 50:
-                    tpad = self.table_container._calc_pad()
-                    self.table_container.coords(self.table_container.win_id, tpad, tpad)
-                    self.table_container.itemconfigure(
-                        self.table_container.win_id,
-                        width=max(10, tw - (tpad * 2)),
-                        height=max(10, th - (tpad * 2)),
-                    )
-            if hasattr(self, "tree") and hasattr(self.tree, "viewport"):
-                dims_t = (self.tree.viewport.winfo_width(), self.tree.viewport.winfo_height())
-                if dims_t[0] > 1 and dims_t != getattr(self.tree, "_last_resize_dims", None):
-                    self.tree._last_resize_dims = dims_t
-                    self.tree._on_resize()
-                else:
-                    self.tree._responsive_fit_columns()
-            self._sync_contextual_toolbar_spacing()
-            self.root.update_idletasks()
-            if target_open and panel._last_canvas_size != (panel.winfo_width(), panel.winfo_height()):
-                panel.refresh_surfaces(force=False)
+            if hasattr(self, "tree"):
+                self.tree._sliding = False
+            final_snap = self._details_slide_snap if target_open else {"mode": "hidden", "sel_sig": ()}
+            self._apply_details_settled_state(target_open, final_snap, is_overlay, relayout_tree=(not is_overlay))
             if used_overlay and det_ov is not None and det_ov.active:
+                tk.Misc.lift(det_ov.canvas)
+                _drain_window_paint(self.root)
                 det_ov.hide()
+                _drain_window_paint(self.root)
 
             intervals_ms = [
                 (frame_times[idx_f] - frame_times[idx_f - 1]) * 1000.0
@@ -7067,6 +7160,7 @@ class IDMGUIApp:
                 "target_open": target_open,
                 "overlay_mode": bool(is_overlay),
                 "bitmap_overlay": bool(used_overlay),
+                "dock_sync": is_dock_sync,
                 "frames": len(frame_times),
                 "duration_ms": (time.perf_counter() - t0) * 1000.0,
                 "fps": fps,
@@ -7076,8 +7170,13 @@ class IDMGUIApp:
                 "hold_table": False,
             }
 
+        if used_overlay and start_w > 0:
+            init_pa = 1.0 if is_dock_sync else start_pa
+            det_ov.render_slide(start_w, init_pa, start_ca)
+            tk.Misc.lift(det_ov.canvas)
+            _drain_window_paint(self.root)
+
         def _step():
-            nonlocal xfade_started
             if gen != self._details_slide_gen or not self.root.winfo_exists() or not panel.winfo_exists():
                 if det_ov is not None and det_ov.active:
                     det_ov.hide()
@@ -7085,26 +7184,28 @@ class IDMGUIApp:
             now = time.perf_counter()
             frame_times.append(now)
             elapsed_ms = (now - t0) * 1000.0
+            p = min(1.0, elapsed_ms / slide_ms)
+            ease = 0.5 * (1.0 - math.cos(math.pi * p))
+            cur_w = max(0, min(DETAILS_PANEL_WIDTH, int(round(start_w + (end_w - start_w) * ease))))
+
+            if target_open:
+                pa = 1.0 if is_dock_sync else min(1.0, start_pa + (1.0 - start_pa) * min(1.0, ease * 1.45))
+                if elapsed_ms <= 80.0:
+                    ca = max(0.0, start_ca * (1.0 - (elapsed_ms / 80.0))) if start_ca > 0 else 0.0
+                else:
+                    rc = min(1.0, (elapsed_ms - 80.0) / max(1.0, slide_ms - 80.0))
+                    ca = 0.5 * (1.0 - math.cos(math.pi * rc))
+            else:
+                pa = 1.0 if is_dock_sync else max(0.0, start_pa * (1.0 - ease))
+                ca = max(0.0, start_ca * max(0.0, 1.0 - (p * 0.85)))
+
+            panel._snap = self._details_slide_snap
+            panel.cur_width = cur_w
+            panel.panel_alpha = pa
+            panel.content_alpha = ca
+            panel.overlay_mode = is_overlay
 
             if not used_overlay:
-                p = min(1.0, elapsed_ms / slide_ms)
-                ease = 1.0 - (1.0 - p) ** 2
-                cur_w = max(0, min(DETAILS_PANEL_WIDTH, int(round(start_w + (end_w - start_w) * ease))))
-                if target_open:
-                    pa = min(1.0, start_pa + (1.0 - start_pa) * min(1.0, ease * 1.45))
-                    if elapsed_ms <= 80.0:
-                        ca = max(0.0, start_ca * (1.0 - (elapsed_ms / 80.0))) if start_ca > 0 else 0.0
-                    else:
-                        rc = min(1.0, (elapsed_ms - 80.0) / max(1.0, slide_ms - 80.0))
-                        ca = 1.0 - (1.0 - rc) ** 2
-                else:
-                    pa = max(0.0, start_pa * (1.0 - ease))
-                    ca = max(0.0, start_ca * max(0.0, 1.0 - (p / 0.45)))
-                panel._snap = self._details_slide_snap
-                panel.cur_width = cur_w
-                panel.panel_alpha = pa
-                panel.content_alpha = ca
-                panel.overlay_mode = is_overlay
                 self.paned.set_details(panel, cur_w, relayout=True)
                 self._sync_contextual_toolbar_spacing()
                 _drain_window_paint(self.root)
@@ -7114,71 +7215,26 @@ class IDMGUIApp:
                     self._details_slide_after_id = self.root.after(1, _step)
                 return
 
-            if elapsed_ms < slide_ms:
-                p = min(1.0, elapsed_ms / slide_ms)
-                ease = 1.0 - (1.0 - p) ** 2
-                cur_w = max(0, min(DETAILS_PANEL_WIDTH, int(round(start_w + (end_w - start_w) * ease))))
-                if target_open:
-                    pa = min(1.0, start_pa + (1.0 - start_pa) * min(1.0, ease * 1.45))
-                    if elapsed_ms <= 80.0:
-                        ca = max(0.0, start_ca * (1.0 - (elapsed_ms / 80.0))) if start_ca > 0 else 0.0
-                    else:
-                        rc = min(1.0, (elapsed_ms - 80.0) / max(1.0, slide_ms - 80.0))
-                        ca = 1.0 - (1.0 - rc) ** 2
-                else:
-                    pa = max(0.0, start_pa * (1.0 - ease))
-                    ca = max(0.0, start_ca * max(0.0, 1.0 - (p / 0.45)))
-                panel._snap = self._details_slide_snap
-                panel.cur_width = cur_w
-                panel.panel_alpha = pa
-                panel.content_alpha = ca
-                panel.overlay_mode = is_overlay
-                det_ov.render_slide(cur_w, pa, ca)
+            if p >= 1.0:
+                det_ov.render_slide(end_w, 1.0 if target_open else 0.0, 1.0 if target_open else 0.0)
                 _drain_window_paint(self.root)
-                if need_xfade and len(frame_times) >= 2:
-                    det_ov.step_prebuild(self._details_slide_snap)
-                if need_xfade:
-                    delay_ms = 1
-                else:
-                    work_ms = (time.perf_counter() - now) * 1000.0
-                    rem_ms = max(1.0, (slide_ms + xfade_ms) - (time.perf_counter() - t0) * 1000.0)
-                    delay_ms = max(1, min(8, int(round(min(11.5 - work_ms, rem_ms)))))
-                self._details_slide_after_id = self.root.after(delay_ms, _step)
-                return
-
-            panel._snap = self._details_slide_snap
-            panel.cur_width = end_w
-            panel.panel_alpha = 1.0 if target_open else 0.0
-            panel.content_alpha = 1.0 if target_open else 0.0
-            panel.overlay_mode = is_overlay
-
-            if not need_xfade:
-                det_ov.render_slide(end_w, panel.panel_alpha, panel.content_alpha)
                 _finish()
                 return
 
-            xf_elapsed = elapsed_ms - slide_ms
-            if xf_elapsed >= xfade_ms:
-                _finish()
-                return
-            if not xfade_started:
-                xfade_started = True
-                if not det_ov.prepare_xfade(self._details_slide_snap):
-                    _finish()
-                    return
-            else:
-                xf_p = min(1.0, xf_elapsed / max(1.0, xfade_ms))
-                det_ov.render_xfade(1.0 - (1.0 - xf_p) ** 2)
-            top_ov = det_ov._xfade_canvas if det_ov._xf_placed else det_ov.canvas
-            tk.Misc.lift(top_ov)
+            det_ov.render_slide(cur_w, pa, ca)
             _drain_window_paint(self.root)
-            self._details_slide_after_id = self.root.after(1, _step)
+            if len(frame_times) >= 2:
+                det_ov.step_prebuild(self._details_slide_snap)
+            if is_dock_sync:
+                delay_ms = 1
+            else:
+                work_ms = (time.perf_counter() - now) * 1000.0
+                rem_ms = max(1.0, slide_ms - (time.perf_counter() - t0) * 1000.0)
+                delay_ms = max(1, min(8, int(round(min(11.5 - work_ms, rem_ms)))))
+            self._details_slide_after_id = self.root.after(delay_ms, _step)
 
         if used_overlay:
-            if start_w > 0 and start_pa > 0.02:
-                det_ov.render_slide(start_w, start_pa, start_ca)
-                tk.Misc.lift(det_ov.canvas)
-            self._details_slide_after_id = self.root.after(1, _step)
+            self._details_slide_after_id = self.root.after(0, _step)
         else:
             _step()
 
