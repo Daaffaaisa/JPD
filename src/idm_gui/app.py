@@ -4569,10 +4569,13 @@ class IDMGUIApp:
         except Exception as e:
             print("Could not start loopback server:", e)
 
+        self._tick_ui_id: Optional[str] = None
+        self._last_search_query: str = ""
         self._setup_styles()
         self._build_menu()
         self._build_statusbar()
         self._build_main_content()
+        self._sync_contextual_toolbar()
 
         self.root._window_resizing = False  # type: ignore[attr-defined]
         self._resize_settle_id: Optional[str] = None
@@ -4640,7 +4643,21 @@ class IDMGUIApp:
 
         # Start periodic UI update timer and ensure initial 230px sash
         self.root.after(30, self._apply_initial_sash)
-        self.root.after(300, self._tick_ui)
+        self._schedule_tick_ui(300)
+
+    def _schedule_tick_ui(self, delay_ms: int = 1000):
+        tid_ev = getattr(self, "_tick_ui_id", None)
+        if tid_ev is not None:
+            try:
+                self.root.after_cancel(tid_ev)
+            except Exception:
+                pass
+            self._tick_ui_id = None
+        try:
+            if self.root.winfo_exists():
+                self._tick_ui_id = self.root.after(delay_ms, self._tick_ui)
+        except Exception:
+            self._tick_ui_id = None
 
     def _apply_initial_sash(self):
         try:
@@ -4809,6 +4826,7 @@ class IDMGUIApp:
                     self._run_task_thread(task_id, parts=chosen_parts, progress_dlg=prog_dlg)
                 elif action == DialogAction.LATER:
                     task.status = TaskStatus.QUEUED
+                    self._sync_contextual_toolbar()
                 elif action == DialogAction.CANCEL:
                     self.delete_task_by_id(task_id)
 
@@ -4930,7 +4948,8 @@ class IDMGUIApp:
                 apply_dark_titlebar(self.root)
                 _apply_win32_native_icon(self.root)
                 self.root.after(25, lambda: apply_dark_titlebar(self.root))
-                self.root.after(10, self._tick_ui)
+                self._sync_contextual_toolbar()
+                self._schedule_tick_ui(10)
             except Exception:
                 pass
         self.root.after(0, _restore)
@@ -5012,6 +5031,13 @@ class IDMGUIApp:
 
     def quit_app(self):
         """Full exit: stops background services, tray icon, and destroys root window."""
+        tid_ev = getattr(self, "_tick_ui_id", None)
+        if tid_ev is not None:
+            try:
+                self.root.after_cancel(tid_ev)
+            except Exception:
+                pass
+            self._tick_ui_id = None
         # Stop all running tasks
         for event in list(self.stop_events.values()):
             try:
@@ -5366,7 +5392,7 @@ class IDMGUIApp:
         self.search_entry_capsule = GlassSearchEntry(
             self.header_frame,
             placeholder=tr("tb_search_placeholder"),
-            on_change=lambda _text: None,
+            on_change=self._on_search_query_changed,
             width=260,
             height=38,
             radius=RADIUS_BTN,
@@ -5654,6 +5680,23 @@ class IDMGUIApp:
         except Exception:
             pass
 
+    def _on_search_query_changed(self, text: str):
+        clean_q = (text or "").strip()
+        if clean_q == getattr(self, "_last_search_query", ""):
+            return
+        self._last_search_query = clean_q
+        if hasattr(self, "tree"):
+            self._tick_ui()
+
+    def _notify_task_state_changed(self):
+        try:
+            if threading.current_thread() is threading.main_thread():
+                self._sync_contextual_toolbar()
+            elif hasattr(self, "root") and self.root.winfo_exists():
+                self.root.after(0, self._sync_contextual_toolbar)
+        except Exception:
+            pass
+
     def _sync_contextual_toolbar(self):
         if not hasattr(self, "contextual_bar"):
             return
@@ -5671,7 +5714,11 @@ class IDMGUIApp:
                 self.lbl_selection_count.config(text=tr("sel_count", count=n), fg=THEME["text_secondary"])
 
         if self.btn_delete:
-            self.btn_delete.config(state="normal" if n > 0 else "disabled")
+            self.btn_delete.config(
+                text=tr("tb_remove"),
+                tooltip=tr("tip_delete"),
+                state="normal" if n > 0 else "disabled",
+            )
 
         if self.btn_toggle_pause_resume:
             has_active = any(t.status in (TaskStatus.DOWNLOADING, TaskStatus.QUEUED) for t in valid_tasks)
@@ -5712,7 +5759,11 @@ class IDMGUIApp:
         if self.btn_clean:
             all_tasks = self.queue.list_tasks() if hasattr(self, "queue") else []
             has_finished = any(t.status == TaskStatus.COMPLETED for t in all_tasks)
-            self.btn_clean.config(state="normal" if has_finished else "disabled")
+            self.btn_clean.config(
+                text=tr("tb_clear_finished"),
+                tooltip=tr("tip_clear"),
+                state="normal" if has_finished else "disabled",
+            )
         ov_res = getattr(self, "_resize_overlay", None)
         if ov_res is not None and ov_res.active:
             ov_res.sync_live()
@@ -5974,6 +6025,7 @@ class IDMGUIApp:
                 dlg.btn_pause.config(text="Lanjutkan")
             except Exception:
                 pass
+        self._notify_task_state_changed()
 
     def resume_task_by_id(self, task_id: str):
         task = self.queue.get_task(task_id)
@@ -5989,6 +6041,8 @@ class IDMGUIApp:
                     pass
             conns = settings.get_max_connections()
             self._run_task_thread(task_id, parts=conns, progress_dlg=dlg)
+        else:
+            self._notify_task_state_changed()
 
     def delete_task_by_id(self, task_id: str):
         task = self.queue.get_task(task_id)
@@ -6022,6 +6076,7 @@ class IDMGUIApp:
                 self.root.after(300, self._trim_memory_if_idle)
         except Exception:
             pass
+        self._notify_task_state_changed()
 
     def _show_download_info_for_url(self, url: str):
         raw_title = self.engine.get_filename(url)
@@ -6058,6 +6113,7 @@ class IDMGUIApp:
             elif action == DialogAction.LATER:
                 if task:
                     task.status = TaskStatus.QUEUED
+                    self._notify_task_state_changed()
 
         dlg = DownloadInfoDialog(
             parent=self.root,
@@ -6114,6 +6170,7 @@ class IDMGUIApp:
 
         active_parts = parts or settings.get_max_connections()
         task_id = self.queue.add_task(url=url, output_path=out_path)
+        self._notify_task_state_changed()
         
         # Probe size in background to populate table immediately
         def probe_and_start():
@@ -6136,6 +6193,7 @@ class IDMGUIApp:
         task.status = TaskStatus.DOWNLOADING
         stop_event = threading.Event()
         self.stop_events[task_id] = stop_event
+        self._notify_task_state_changed()
 
         self.last_bytes[task_id] = 0
         self.last_time[task_id] = time.time()
@@ -6269,6 +6327,7 @@ class IDMGUIApp:
                     task.status = TaskStatus.FAILED
                     task.error = str(e)
                     self.task_speeds[task_id] = 0.0
+                    self._notify_task_state_changed()
                     if progress_dlg:
                         self.root.after(0, lambda: progress_dlg.lbl_status.config(text=f"{tr('status_failed')}: {e}"))
             else:
@@ -6306,6 +6365,7 @@ class IDMGUIApp:
                     task.status = TaskStatus.FAILED
                     task.error = res.error
                     self.task_speeds[task_id] = 0.0
+                    self._notify_task_state_changed()
                     if progress_dlg:
                         self.root.after(0, lambda: progress_dlg.lbl_status.config(text=f"{tr('status_failed')}: {res.error}"))
 
@@ -6315,6 +6375,7 @@ class IDMGUIApp:
 
     def _on_download_complete(self, task: DownloadTask, progress_dlg: Optional[DownloadProgressDialog] = None):
         def show_complete():
+            self._sync_contextual_toolbar()
             if progress_dlg:
                 try:
                     progress_dlg.close()
@@ -6352,7 +6413,10 @@ class IDMGUIApp:
         self.root.after(0, show_complete)
 
     def _tick_ui(self):
+        self._tick_ui_id = None
         try:
+            if not self.root.winfo_exists():
+                return
             if self.root.state() == "withdrawn":
                 all_tasks = self.queue.list_tasks() if hasattr(self, "queue") else []
                 has_active = any(
@@ -6364,9 +6428,9 @@ class IDMGUIApp:
                     if now - getattr(self, "_last_tray_trim", 0) > 45:
                         self._last_tray_trim = now
                         self._trim_memory_if_idle()
-                    self.root.after(3000, self._tick_ui)
+                    self._schedule_tick_ui(3000)
                 else:
-                    self.root.after(1000, self._tick_ui)
+                    self._schedule_tick_ui(1000)
                 return
         except Exception:
             pass
@@ -6577,7 +6641,7 @@ class IDMGUIApp:
         ov_res = getattr(self, "_resize_overlay", None)
         if ov_res is not None and ov_res.active:
             ov_res.sync_live()
-        self.root.after(1000, self._tick_ui)
+        self._schedule_tick_ui(1000)
 
     def _get_selected_task_id(self) -> Optional[str]:
         sel = self.tree.selection()
@@ -7556,8 +7620,7 @@ class IDMGUIApp:
                 self.lbl_page_title.config(text=self._get_page_title_for_key(self.active_category_filter))
             self.btn_add.config(text=tr("tb_add_url"), tooltip=tr("tip_add"))
             self.btn_opts.config(text="", tooltip=tr("tip_settings"))
-            self.btn_delete.config(text=tr("tb_remove"), tooltip=tr("tip_delete"))
-            self.btn_clean.config(text=tr("tb_clear_finished"), tooltip=tr("tip_clear"))
+            self._sync_contextual_toolbar()
             if hasattr(self, "btn_compact_folder") and self.btn_compact_folder:
                 self.btn_compact_folder.config(tooltip=tr("tip_folder"))
             if hasattr(self, "btn_hamburger") and self.btn_hamburger:

@@ -1135,15 +1135,29 @@ class RoundedButton(tk.Canvas):
         self.config(**kwargs)
 
     def config(self, **kwargs):
+        redraw_needed = False
         if "state" in kwargs:
-            self.state = kwargs.pop("state")
-            super().config(cursor="hand2" if self.state != "disabled" else "arrow")
-            self._draw(self.bg_normal)
-        if "text" in kwargs or "icon" in kwargs:
-            if "text" in kwargs:
-                self.text = kwargs["text"]
-            if "icon" in kwargs:
-                self.icon = kwargs["icon"]
+            new_state = kwargs.pop("state")
+            if new_state != self.state:
+                self.state = new_state
+                if new_state == "disabled":
+                    if self._anim_id is not None:
+                        try:
+                            self.after_cancel(self._anim_id)
+                        except Exception:
+                            pass
+                        self._anim_id = None
+                    self._glow_alpha = 0.0
+                super().config(cursor="hand2" if self.state != "disabled" else "arrow")
+                redraw_needed = True
+
+        text_in = "text" in kwargs
+        icon_in = "icon" in kwargs
+        new_text = kwargs.pop("text") if text_in else self.text
+        new_icon = kwargs.pop("icon") if icon_in else self.icon
+        if (text_in and new_text != self.text) or (icon_in and new_icon != self.icon):
+            self.text = new_text
+            self.icon = new_icon
             try:
                 font_obj = tkfont.Font(font=self.font)
                 self.text_w = font_obj.measure(self.text) if self.text else 0
@@ -1152,14 +1166,20 @@ class RoundedButton(tk.Canvas):
             icon_space = 22 if self.icon else 0
             self.total_w = self.custom_width if self.custom_width else (self.text_w + icon_space + (self.padx * 2))
             super().config(width=self.total_w)
-            self._draw(self.bg_normal)
+            redraw_needed = True
+
         if "command" in kwargs:
-            self.command = kwargs["command"]
+            self.command = kwargs.pop("command")
         if "tooltip" in kwargs:
             self.set_tooltip(kwargs.pop("tooltip"))
-        canvas_kwargs = {k: v for k, v in kwargs.items() if k not in ("text", "state", "command", "icon", "tooltip")}
-        if canvas_kwargs:
-            super().config(**canvas_kwargs)
+        if kwargs:
+            super().config(**kwargs)
+        if redraw_needed:
+            if self.state != "disabled" and self._glow_alpha > 0.05:
+                cur_fill = interpolate_color(self.bg_normal, self.bg_hover, self._glow_alpha)
+                self._draw(cur_fill, glow_alpha=self._glow_alpha)
+            else:
+                self._draw(self.bg_normal, glow_alpha=0.0)
 
     def cget(self, key):
         if key == "text":
