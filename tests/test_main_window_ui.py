@@ -316,7 +316,7 @@ def test_main_window_language_switching_toolbar_and_menus(tk_root):
     assert app.btn_toggle_pause_resume.cget("text") == "Pause"
     assert app.btn_toggle_pause_resume.cget("icon") == "pause"
     assert app.btn_delete.cget("text") == "Remove"
-    assert app.btn_clean.cget("text") == "Clear finished"
+    assert app.btn_clean.cget("text") == "Clear finished (0)"
     assert app.card_speed.lbl_title.cget("text") == "DOWNLOAD SPEED"
     assert list(app.tree.columns_keys) == ["name", "status", "size", "speed"]
     assert app.tree.heading("name", "text") == "Name"
@@ -339,7 +339,7 @@ def test_main_window_language_switching_toolbar_and_menus(tk_root):
     assert app.lbl_selection_count.cget("text") == "Tidak ada dipilih"
     assert app.btn_toggle_pause_resume.cget("text") == "Jeda"
     assert app.btn_delete.cget("text") == "Hapus"
-    assert app.btn_clean.cget("text") == "Bersihkan selesai"
+    assert app.btn_clean.cget("text") == "Bersihkan selesai (0)"
     assert app.card_speed.lbl_title.cget("text") == "KECEPATAN UNDUH"
     assert app.tree.heading("name", "text") == "Nama Berkas"
     assert app.tree.heading("speed", "text") == "Kecepatan"

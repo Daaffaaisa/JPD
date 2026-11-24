@@ -551,6 +551,8 @@ class Tooltip:
         self.widget.bind("<Enter>", self._on_enter, add="+")
         self.widget.bind("<Leave>", self._on_leave, add="+")
         self.widget.bind("<ButtonPress>", self._on_leave, add="+")
+        self.widget.bind("<ButtonPress-1>", self._on_leave, add="+")
+        self.widget.bind("<ButtonPress-3>", self._on_leave, add="+")
 
     def _on_enter(self, event=None):
         self._cancel()

@@ -3624,7 +3624,7 @@ class _WindowResizeOverlay:
             "del_state": d_btn.cget("state") if d_btn else "disabled",
             "d_w": d_w,
             "d_h": d_h,
-            "clean_txt": c_btn.cget("text") if c_btn else tr("tb_clear_finished"),
+            "clean_txt": c_btn.cget("text") if c_btn else tr("tb_clear_finished_count", count=0),
             "clean_state": c_btn.cget("state") if c_btn else "normal",
             "c_w": c_w,
             "c_h": c_h,
@@ -5284,7 +5284,7 @@ class IDMGUIApp:
             font=(FONT_DISPLAY, 9),
             tooltip=tr("tip_toggle_sidebar"),
         )
-        self.btn_hamburger.bind("<Button-3>", lambda e: self.menubar.tk_popup(e.x_root, e.y_root))
+        self.btn_hamburger.bind("<Button-3>", lambda e: self.menubar.tk_popup(e.x_root, e.y_root), add="+")
         self.btn_hamburger.place(x=184, y=2, width=24, height=22)
 
         # Scrollable nav container fills middle between top LIBRARY title and bottom Saving to block
@@ -5465,7 +5465,7 @@ class IDMGUIApp:
 
         self.btn_clean = create_modern_button(
             self.contextual_bar,
-            text=tr("tb_clear_finished"),
+            text=tr("tb_clear_finished_count", count=0),
             command=self.delete_completed,
             kind="toolbar",
             icon="clear",
@@ -5758,11 +5758,11 @@ class IDMGUIApp:
 
         if self.btn_clean:
             all_tasks = self.queue.list_tasks() if hasattr(self, "queue") else []
-            has_finished = any(t.status == TaskStatus.COMPLETED for t in all_tasks)
+            finished_count = sum(1 for t in all_tasks if t.status == TaskStatus.COMPLETED)
             self.btn_clean.config(
-                text=tr("tb_clear_finished"),
+                text=tr("tb_clear_finished_count", count=finished_count),
                 tooltip=tr("tip_clear"),
-                state="normal" if has_finished else "disabled",
+                state="normal" if finished_count > 0 else "disabled",
             )
         ov_res = getattr(self, "_resize_overlay", None)
         if ov_res is not None and ov_res.active:
@@ -6719,8 +6719,18 @@ class IDMGUIApp:
     def stop_all(self):
         self.pause_all()
 
-    def delete_completed(self):
-        for task in self.queue.list_tasks(status=TaskStatus.COMPLETED):
+    def delete_completed(self, confirm: bool = True):
+        """Removes all completed downloads from the list without deleting files on disk."""
+        completed = self.queue.list_tasks(status=TaskStatus.COMPLETED)
+        if not completed:
+            self._sync_contextual_toolbar()
+            return
+        should_confirm = confirm and len(completed) > 1 and self.settings.get_confirm_on_delete()
+        if should_confirm:
+            msg = tr("confirm_clear_finished_msg", count=len(completed))
+            if not messagebox.askyesno(tr("confirm_clear_finished_title"), msg, parent=self.root):
+                return
+        for task in completed:
             self.delete_task_by_id(task.task_id)
         self._sync_contextual_toolbar()
 

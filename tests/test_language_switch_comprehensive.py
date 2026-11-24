@@ -85,8 +85,8 @@ def test_main_window_full_language_switching(tk_root):
     assert app.btn_toggle_pause_resume.tooltip_obj.text == "Pause Selected Download"
     assert app.btn_delete.cget("text") == "Remove"
     assert app.btn_delete.tooltip_obj.text == "Delete Selected Download (Del)"
-    assert app.btn_clean.cget("text") == "Clear finished"
-    assert app.btn_clean.tooltip_obj.text == "Clear All Completed Downloads"
+    assert app.btn_clean.cget("text") == "Clear finished (0)"
+    assert app.btn_clean.tooltip_obj.text == "Remove all finished downloads from the list"
 
     # 2. Sidebar headers and items
     assert app.lbl_sec_pustaka.cget("text") == "LIBRARY"
@@ -150,7 +150,7 @@ def test_main_window_full_language_switching(tk_root):
     assert app.storage_card.lbl_title.cget("text") == "Disimpan ke"
     assert app.storage_card.btn_open.cget("text") == "Buka folder"
     assert app.btn_delete.cget("text") == "Hapus"
-    assert app.btn_clean.cget("text") == "Bersihkan selesai"
+    assert app.btn_clean.cget("text") == "Bersihkan selesai (0)"
 
 
 def test_download_info_dialog_language(tk_root):
