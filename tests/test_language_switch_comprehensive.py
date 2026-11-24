@@ -165,13 +165,13 @@ def test_download_info_dialog_language(tk_root):
         probed_size=1024 * 1024 * 10,
         category="Berkas Terkompresi",
     )
-    assert dlg.top.title() == "Download File Info"
+    assert dlg.top.title() == "New download"
     assert "Music" in dlg.cat_cb["values"]
     assert "Compressed" in dlg.cat_cb["values"]
     assert dlg.cat_var.get() == "Compressed"
     assert dlg.btn_add_cat.tooltip_obj.text == "Add New Category..."
     assert dlg.btn_browse.tooltip_obj.text == "Select Save Folder..."
-    assert "Remember this path for category 'Compressed'" in dlg.cb_remember.cget("text")
+    assert "Remember this folder for Compressed" in dlg.cb_remember.cget("text")
     dlg.top.destroy()
 
     # Test in Indonesian
@@ -183,7 +183,7 @@ def test_download_info_dialog_language(tk_root):
         probed_size=1024 * 1024 * 10,
         category="Berkas Terkompresi",
     )
-    assert dlg2.top.title() == "Info Unduh Berkas"
+    assert dlg2.top.title() == "Unduhan baru"
     assert "Musik" in dlg2.cat_cb["values"]
     assert "Terkompresi" in dlg2.cat_cb["values"] or "Berkas Terkompresi" in dlg2.cat_cb["values"]
     assert dlg2.btn_add_cat.tooltip_obj.text == "Tambah Kategori Baru..."

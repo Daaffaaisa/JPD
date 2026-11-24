@@ -219,7 +219,7 @@ def test_download_info_dialog_connection_label_reflects_settings(tk_root):
             url="https://example.com/file16.iso",
             title="file16.iso",
         )
-        assert "16 Koneksi" in dlg16.conn_label.cget("text")
+        assert "16 koneksi" in dlg16.conn_label.cget("text")
         dlg16.top.destroy()
 
         settings.set_max_connections(32)
@@ -228,7 +228,7 @@ def test_download_info_dialog_connection_label_reflects_settings(tk_root):
             url="https://example.com/file32.iso",
             title="file32.iso",
         )
-        assert "32 Koneksi" in dlg32.conn_label.cget("text")
+        assert "32 koneksi" in dlg32.conn_label.cget("text")
         dlg32.top.destroy()
     finally:
         settings.set_max_connections(orig)

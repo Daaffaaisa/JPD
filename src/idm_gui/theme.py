@@ -100,6 +100,8 @@ GLASS_FILL_RGBA = (255, 255, 255, 11)    # rgba(255,255,255,.045)
 GLASS_BORDER_RGBA = (255, 255, 255, 23)  # rgba(255,255,255,.09)
 TABLE_SURFACE_RGBA = (12, 16, 25, 168)   # rgba(12,16,25,.66)
 SUNKEN_SURFACE_RGBA = (0, 0, 0, 64)      # rgba(0,0,0,.25)
+MODAL_GLASS_RGBA = (15, 20, 32, 224)     # rgba(15,20,32,.88)
+MODAL_BORDER_RGBA = (255, 255, 255, 26)  # rgba(255,255,255,.10)
 
 # Radius Tokens
 RADIUS_XS = 8
@@ -877,6 +879,42 @@ def get_hd_icon_image(name: str, size: int = 15, dimmed: bool = False) -> Option
             lw = max(2, int(s * 0.11))
             d.line([(s * 0.24, s * 0.24), (s * 0.76, s * 0.76)], fill=col, width=lw)
             d.line([(s * 0.76, s * 0.24), (s * 0.24, s * 0.76)], fill=col, width=lw)
+        elif name == "link":  # Crisp diagonal interlocking chain link
+            col = THEME["text_muted"]
+            lw = max(2, int(s * 0.10))
+            d.arc([s * 0.14, s * 0.42, s * 0.56, s * 0.84], 45, 225, fill=col, width=lw)
+            d.line([(s * 0.20, s * 0.56), (s * 0.42, s * 0.34)], fill=col, width=lw)
+            d.line([(s * 0.42, s * 0.78), (s * 0.64, s * 0.56)], fill=col, width=lw)
+            d.arc([s * 0.44, s * 0.16, s * 0.86, s * 0.58], 225, 45, fill=col, width=lw)
+            d.line([(s * 0.36, s * 0.44), (s * 0.58, s * 0.22)], fill=col, width=lw)
+            d.line([(s * 0.58, s * 0.66), (s * 0.80, s * 0.44)], fill=col, width=lw)
+            d.line([(s * 0.38, s * 0.62), (s * 0.62, s * 0.38)], fill=col, width=lw)
+        elif name == "bolt":  # Crisp cyan lightning glyph
+            col = THEME["accent_primary"]
+            d.polygon(
+                [
+                    (s * 0.56, s * 0.12),
+                    (s * 0.24, s * 0.54),
+                    (s * 0.48, s * 0.54),
+                    (s * 0.42, s * 0.88),
+                    (s * 0.76, s * 0.44),
+                    (s * 0.52, s * 0.44),
+                ],
+                fill=col,
+            )
+        elif name == "chevron_down":  # Crisp down disclosure chevron
+            col = THEME["text_secondary"]
+            lw = max(2, int(s * 0.12))
+            d.line([(s * 0.24, s * 0.36), (s * 0.50, s * 0.64), (s * 0.76, s * 0.36)], fill=col, width=lw)
+        elif name == "chevron_right":  # Crisp right disclosure chevron
+            col = THEME["text_muted"]
+            lw = max(2, int(s * 0.12))
+            d.line([(s * 0.36, s * 0.24), (s * 0.64, s * 0.50), (s * 0.36, s * 0.76)], fill=col, width=lw)
+        elif name == "check_dark":  # Crisp high-contrast dark checkmark inside cyan fills
+            col = THEME["accent_fg"]
+            lw = max(2, int(s * 0.15))
+            d.line([(s * 0.22, s * 0.52), (s * 0.42, s * 0.74)], fill=col, width=lw)
+            d.line([(s * 0.42, s * 0.74), (s * 0.78, s * 0.28)], fill=col, width=lw)
 
         res = im.resize((size, size), Image.Resampling.LANCZOS)
         if dimmed:
@@ -1007,7 +1045,7 @@ class RoundedButton(tk.Canvas):
         parent: tk.Widget,
         text: str,
         command: Optional[Callable] = None,
-        kind: str = "secondary",  # 'primary', 'secondary', 'danger', 'toolbar'
+        kind: str = "secondary",  # 'primary', 'secondary', 'danger', 'toolbar', 'ghost', 'ghost'
         width: Optional[int] = None,
         height: Optional[int] = None,
         padx: int = 12,
@@ -1072,6 +1110,17 @@ class RoundedButton(tk.Canvas):
             self.border_hover = THEME["accent_glow"]
             self.refraction_col = ""
             self.fg = THEME["text_primary"]
+            self.font = FONT_BODY
+        elif kind == "ghost":
+            self.bg_normal = self.bg_parent
+            self.bg_hover = THEME["secondary_bg"]
+            self.bg_active = THEME["surface_alt"]
+            self.top_highlight = ""
+            self.bot_shadow = ""
+            self.border_col = self.bg_parent
+            self.border_hover = THEME["glass_border"]
+            self.refraction_col = ""
+            self.fg = THEME["text_secondary"]
             self.font = FONT_BODY
         else:  # secondary
             self.bg_normal = THEME["secondary_bg"]
@@ -1172,30 +1221,32 @@ class RoundedButton(tk.Canvas):
                 border_active = THEME["disabled_border"]
                 text_fg = THEME["disabled_text"]
             # Main frosted disabled body
-            draw_round_rectangle(self, 1, 1, w - 1, h - 1, r=r, fill=fill_color, outline=border_active, width=1)
+            draw_round_rectangle(self, 2, 2, w - 3, h - 3, r=r, fill=fill_color, outline=border_active, width=1)
         elif is_pressed:
             text_fg = self.fg
             # Pressed state: sinks down 1px with deepened core & contact border
-            draw_round_rectangle(self, 1, 2, w - 1, h, r=r, fill=fill_color, outline=self.bot_shadow, width=1)
+            draw_round_rectangle(self, 2, 3, w - 3, h - 2, r=r, fill=fill_color, outline=self.bot_shadow or border_active, width=1)
         else:
-            text_fg = self.fg
-            # 1. Soft layered ambient drop shadow
-            draw_round_rectangle(self, 1, 3, w - 1, h, r=r, fill=self.bot_shadow, outline="")
-            draw_round_rectangle(self, 1, 2, w - 1, h, r=r, fill=THEME["glass_shadow_contact"], outline="")
+            text_fg = THEME["text_primary"] if (self.kind == "ghost" and glow_alpha > 0.35) else self.fg
+            # 1. Soft layered ambient drop shadow (kept inside canvas bounds)
+            if self.bot_shadow:
+                draw_round_rectangle(self, 2, 3, w - 3, h - 1, r=r, fill=self.bot_shadow, outline="")
+                draw_round_rectangle(self, 2, 2, w - 3, h - 2, r=r, fill=THEME["glass_shadow_contact"], outline="")
             # 2. Focus ring if focused
             if getattr(self, "is_focused", False):
-                draw_round_rectangle(self, 0, 0, w, h, r=r + 1, fill="", outline=THEME["focus_ring"], width=2)
+                draw_round_rectangle(self, 1, 1, w - 2, h - 2, r=r + 1, fill="", outline=THEME["focus_ring"], width=2)
             # 3. Outer luminous glow ring when hovered
-            elif glow_alpha > 0.05:
-                draw_round_rectangle(self, 0, 0, w, h, r=r + 1, fill="", outline=border_active, width=1)
+            elif glow_alpha > 0.05 and self.kind != "ghost":
+                draw_round_rectangle(self, 1, 1, w - 2, h - 2, r=r + 1, fill="", outline=border_active, width=1)
             # 4. Main frosted glass container with structural border
-            draw_round_rectangle(self, 1, 1, w - 1, h - 1, r=r, fill=fill_color, outline=border_active, width=1)
+            if self.kind != "ghost" or glow_alpha > 0.05:
+                draw_round_rectangle(self, 2, 2, w - 3, h - 3, r=r, fill=fill_color, outline=border_active, width=1)
             # 5. Overhead specular highlight line across top curve (Apple Frosted Rim)
-            if w > 2 * r and h > 10:
-                self.create_line(r + 2, 2, w - r - 2, 2, fill=self.top_highlight, width=1)
+            if self.top_highlight and w > 2 * r and h > 10:
+                self.create_line(r + 2, 3, w - r - 3, 3, fill=self.top_highlight, width=1)
             # 6. Subtle bottom refraction sheen
             if self.refraction_col and w > 2 * r:
-                self.create_line(r + 3, h - 2, w - r - 3, h - 2, fill=self.refraction_col, width=1)
+                self.create_line(r + 3, h - 4, w - r - 4, h - 4, fill=self.refraction_col, width=1)
 
         # 7. Icon and Text rendering
         icon_photo = self._get_icon_photo(self.icon, size=15, dimmed=(self.state == "disabled")) if self.icon else None
@@ -1376,7 +1427,7 @@ def create_modern_button(
     parent: tk.Widget,
     text: str,
     command: Optional[Callable] = None,
-    kind: str = "secondary",  # 'primary', 'secondary', 'danger', 'toolbar'
+    kind: str = "secondary",  # 'primary', 'secondary', 'danger', 'toolbar', 'ghost'
     width: Optional[int] = None,
     height: Optional[int] = None,
     padx: int = 12,

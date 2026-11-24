@@ -1,9 +1,10 @@
 from enum import Enum
 import os
 import time
+import urllib.parse
 import tkinter as tk
 from tkinter import ttk, filedialog
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 from idm_gui.settings import settings
 from idm_gui.i18n import (
@@ -17,15 +18,37 @@ from idm_gui.i18n import (
 )
 from idm_gui.theme import (
     THEME,
+    FONT_DISPLAY,
     FONT_TITLE,
     FONT_HEADING,
     FONT_BODY,
     FONT_SMALL,
+    RADIUS_BTN,
+    RADIUS_ROW,
     create_modern_button,
-    apply_theme_to_toplevel,
+    draw_round_rectangle,
+    draw_skeleton_shimmer,
+    get_dpi_scale,
+    is_opaque_mode,
+    is_reduced_motion,
+    scale_px,
     setup_global_ttk_theme,
     apply_window_icon,
 )
+from idm_gui.dialog_widgets import (
+    GlassCardBox,
+    GlassCheckBox,
+    GlassInputBox,
+    GlassPillBadge,
+    GlassSelectBox,
+    ModalAfterTracker,
+    bind_modal_keyboard_focus_navigation,
+    center_modal_on_parent,
+    middle_ellipsis,
+    modal_surface_palette,
+)
+from idm_gui.details_panel import get_large_ext_tile_pil
+from idm_gui.glass_table import extract_ext_label
 
 
 class DialogAction(str, Enum):
@@ -34,8 +57,36 @@ class DialogAction(str, Enum):
     CANCEL = "CANCEL"
 
 
+def _is_valid_download_url(url: str) -> bool:
+    u = (url or "").strip()
+    if not u:
+        return False
+    parsed = urllib.parse.urlparse(u)
+    return parsed.scheme.lower() in ("http", "https", "ftp") and bool(parsed.netloc)
+
+
+def _is_writable_destination(path_str: str) -> bool:
+    p = (path_str or "").strip()
+    if not p:
+        return False
+    try:
+        abs_p = os.path.abspath(p)
+        target_dir = abs_p if os.path.isdir(abs_p) else os.path.dirname(abs_p)
+        probe_dir = target_dir
+        while probe_dir and not os.path.exists(probe_dir):
+            parent = os.path.dirname(probe_dir)
+            if parent == probe_dir:
+                return False
+            probe_dir = parent
+        if not probe_dir or not os.path.isdir(probe_dir):
+            return False
+        return os.access(probe_dir, os.W_OK)
+    except Exception:
+        return False
+
+
 class DownloadInfoDialog:
-    """Replicates the classic IDM 'Informasi Berkas Unduhan' (Download File Info) dialog."""
+    """Liquid Glass 'New download' modal dialog matching the Stage F-1 redesign."""
 
     def __init__(
         self,
@@ -65,6 +116,14 @@ class DownloadInfoDialog:
         self.cat_folder = settings.get_category_path(self.category, default_base=downloads_dir)
         self.output_path = os.path.join(self.cat_folder, self.title)
 
+        self._timers: Optional[ModalAfterTracker] = None
+        self._shimmer_after_id: Optional[str] = None
+        self._shimmer_phase: float = 0.0
+        self._desc_expanded: bool = False
+        self._tk_icon: Optional[Any] = None
+        self._chev_r_photo: Optional[Any] = None
+        self._chev_d_photo: Optional[Any] = None
+
         self._build_ui()
 
     def _build_ui(self):
@@ -72,274 +131,631 @@ class DownloadInfoDialog:
             setup_global_ttk_theme()
         except Exception:
             pass
+
+        self._pal = modal_surface_palette()
+        bg = self._pal["modal"]
+        card_bg = self._pal["card"]
+        footer_bg = self._pal["footer"]
+        fg = THEME["text_primary"]
+        fg_sec = THEME["text_secondary"]
+        fg_muted = THEME["text_muted"]
+
         self.top = tk.Toplevel(self.parent)
         apply_window_icon(self.top)
+        self._timers = ModalAfterTracker(self.top)
+        self._scale = get_dpi_scale(self.top)
+        s = self._scale
+
+        win_w = scale_px(568, scale=s)
+        win_h = scale_px(444, scale=s)
+        min_w = scale_px(540, scale=s)
+        min_h = scale_px(290, scale=s)
+
         self.top.title(tr("dlg_info_title"))
-        self.top.geometry("580x300")
-        self.top.minsize(540, 290)
+        self.top.geometry(f"{win_w}x{win_h}")
+        self.top.minsize(min_w, min_h)
         self.top.resizable(True, True)
-        self.top.configure(bg=THEME["surface"])
+        self.top.configure(bg=bg)
+        try:
+            if self.parent is not None and self.parent.winfo_exists() and self.parent.winfo_viewable():
+                self.top.transient(self.parent)
+        except Exception:
+            pass
         self.top.protocol("WM_DELETE_WINDOW", self._on_cancel)
-        self.top.bind("<Escape>", lambda e: self._on_cancel())
         try:
             self.top.grab_set()
         except Exception:
             pass
 
-        # Center dialog directly on the monitor screen
-        self.top.update_idletasks()
-        try:
-            screen_w = self.top.winfo_screenwidth()
-            screen_h = self.top.winfo_screenheight()
-            x = max(0, (screen_w - 580) // 2)
-            y = max(0, (screen_h - 300) // 2)
-            self.top.geometry(f"580x300+{x}+{y}")
-            self.top.deiconify()
-            self.top.lift()
-            self.top.attributes("-topmost", True)
-            self.top.after(500, lambda: self.top.attributes("-topmost", False))
-            self.top.focus_force()
-        except Exception:
-            pass
+        # Root panel directly filling native dark-titlebar window without extra frame seam
+        self._root_panel = tk.Frame(
+            self.top,
+            bg=bg,
+            bd=0,
+            highlightthickness=0,
+        )
+        self._root_panel.pack(fill=tk.BOTH, expand=True)
+        self._root_panel.columnconfigure(0, weight=1)
 
-        # Dark theme styling colors
-        BG_COLOR = THEME["surface"]
-        FG_COLOR = THEME["text_primary"]
-        ENTRY_BG = THEME["input_bg"]
-        CARD_BG = THEME["surface_alt"]
-        BORDER_COLOR = THEME["border"]
+        pad_x = scale_px(22, scale=s)
+        row_idx = 0
 
+        # Optional Adware / Double-Extension Alert Banner
         if self.is_suspicious and self.security_warning:
-            self.lbl_security_warning = tk.Label(
-                self.top,
-                text=f"⚠ {self.security_warning}",
-                bg="#990000",
-                fg="#ffffff",
-                font=("Segoe UI", 8, "bold"),
-                padx=10,
-                pady=4,
-                wraplength=500,
-                justify=tk.LEFT,
+            banner = tk.Frame(
+                self._root_panel,
+                bg=THEME["danger_surface"],
+                highlightthickness=1,
+                highlightbackground=THEME["danger_border"],
+                padx=scale_px(12, scale=s),
+                pady=scale_px(8, scale=s),
             )
-            self.lbl_security_warning.pack(fill=tk.X, side=tk.TOP)
+            banner.grid(row=row_idx, column=0, sticky=tk.EW, padx=pad_x, pady=(scale_px(16, scale=s), 0))
+            self.lbl_security_warning = tk.Label(
+                banner,
+                text=f"⚠ {self.security_warning}",
+                bg=THEME["danger_surface"],
+                fg=THEME["danger_text"],
+                font=FONT_SMALL,
+                wraplength=scale_px(490, scale=s),
+                justify=tk.LEFT,
+                anchor=tk.W,
+            )
+            self.lbl_security_warning.pack(fill=tk.X)
+            row_idx += 1
         else:
             self.lbl_security_warning = None
 
-        main_frame = tk.Frame(self.top, bg=BG_COLOR, padx=16, pady=12)
-        main_frame.pack(fill=tk.BOTH, expand=True)
+        # 1. Link Input Section
+        sec_link = tk.Frame(self._root_panel, bg=bg)
+        sec_link.grid(
+            row=row_idx,
+            column=0,
+            sticky=tk.EW,
+            padx=pad_x,
+            pady=(scale_px(18 if row_idx == 0 else 12, scale=s), scale_px(12, scale=s)),
+        )
+        row_idx += 1
 
-        # 1. URL Row
-        tk.Label(main_frame, text=tr("dlg_info_url"), bg=BG_COLOR, fg=FG_COLOR, font=("Segoe UI", 9, "bold")).grid(
-            row=0, column=0, sticky=tk.W, pady=3
+        tk.Label(sec_link, text=tr("dlg_info_url"), bg=bg, fg=fg_sec, font=FONT_HEADING, anchor=tk.W).pack(
+            fill=tk.X, pady=(0, scale_px(6, scale=s))
         )
         self.url_var = tk.StringVar(master=self.top, value=self.url)
-        url_entry = tk.Entry(
-            main_frame,
+        self._url_box = GlassInputBox(
+            sec_link,
             textvariable=self.url_var,
-            bg=ENTRY_BG,
-            fg=FG_COLOR,
-            insertbackground=FG_COLOR,
-            relief=tk.SOLID,
-            bd=1,
-            font=("Segoe UI", 9),
+            icon_name="link",
+            height=38,
+            parent_bg=bg,
         )
-        url_entry.grid(row=0, column=1, columnspan=2, sticky=tk.EW, padx=(6, 0), pady=3)
+        self._url_box.pack(fill=tk.X)
+        self.url_entry = self._url_box.entry
 
-        # 2. Kategori Row
-        tk.Label(main_frame, text=tr("dlg_info_category"), bg=BG_COLOR, fg=FG_COLOR, font=("Segoe UI", 9)).grid(
-            row=1, column=0, sticky=tk.W, pady=3
+        self._lbl_url_err = tk.Label(sec_link, text="", bg=bg, fg=THEME["danger"], font=FONT_SMALL, anchor=tk.W)
+
+        def _on_url_trace(*_args):
+            cur = self.url_var.get().strip()
+            if cur and _is_valid_download_url(cur):
+                self._url_box.set_error(False)
+                if self._lbl_url_err.winfo_ismapped():
+                    self._lbl_url_err.pack_forget()
+                    self._fit_window_height()
+            self._sync_connection_badge()
+
+        self.url_var.trace_add("write", _on_url_trace)
+
+        # 2. File Summary Card (info_frame)
+        self.info_frame = GlassCardBox(
+            self._root_panel,
+            padx=14,
+            pady=12,
+            radius=12,
+            parent_bg=bg,
         )
-        cat_frame = tk.Frame(main_frame, bg=BG_COLOR)
-        cat_frame.grid(row=1, column=1, columnspan=2, sticky=tk.EW, padx=(6, 0), pady=3)
+        self.info_frame.grid(row=row_idx, column=0, sticky=tk.EW, padx=pad_x, pady=(0, scale_px(14, scale=s)))
+        row_idx += 1
+        card_body = self.info_frame.body
+        card_body.columnconfigure(1, weight=1)
 
-        display_categories = [get_category_display_name(k) for k in CATEGORY_KEYS]
-        current_display = get_category_display_name(self.category)
-        self.cat_var = tk.StringVar(master=self.top, value=current_display)
-        self.cat_cb = ttk.Combobox(
-            cat_frame,
-            textvariable=self.cat_var,
-            values=display_categories,
-            state="readonly",
-            font=("Segoe UI", 9),
-            width=22,
-        )
-        self.cat_cb.pack(side=tk.LEFT)
-        self.cat_cb.bind("<<ComboboxSelected>>", self._on_cat_change)
-
-        self.btn_add_cat = create_modern_button(
-            cat_frame,
-            text="+",
-            command=self._on_add_category,
-            kind="secondary",
-            padx=8,
-            pady=2,
-            radius=6,
-            tooltip=tr("dlg_info_tip_add_cat"),
-        )
-        self.btn_add_cat.pack(side=tk.LEFT, padx=(4, 0))
-
-        # 3. Simpan Sebagai Row
-        tk.Label(main_frame, text=tr("dlg_info_save_as"), bg=BG_COLOR, fg=FG_COLOR, font=("Segoe UI", 9, "bold")).grid(
-            row=2, column=0, sticky=tk.W, pady=3
-        )
-        save_frame = tk.Frame(main_frame, bg=BG_COLOR)
-        save_frame.grid(row=2, column=1, columnspan=2, sticky=tk.EW, padx=(6, 0), pady=3)
-
-        self.path_var = tk.StringVar(master=self.top, value=self.output_path)
-
-        def _on_path_var_trace(*args):
-            try:
-                p = self.path_var.get().strip()
-                if p:
-                    abs_p = os.path.abspath(p)
-                    d = abs_p if os.path.isdir(abs_p) else os.path.dirname(abs_p)
-                    if hasattr(self, "lbl_sub_folder") and self.lbl_sub_folder:
-                        self.lbl_sub_folder.config(text=d)
-            except Exception:
-                pass
-
-        self.path_var.trace_add("write", _on_path_var_trace)
-
-        path_entry = tk.Entry(
-            save_frame,
-            textvariable=self.path_var,
-            bg=ENTRY_BG,
-            fg=FG_COLOR,
-            insertbackground=FG_COLOR,
-            relief=tk.SOLID,
-            bd=1,
-            font=("Segoe UI", 9),
-        )
-        path_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
-
-        self.btn_browse = create_modern_button(
-            save_frame,
-            text="...",
-            command=self._on_browse,
-            kind="secondary",
-            padx=8,
-            pady=2,
-            radius=6,
-            tooltip=tr("dlg_info_tip_browse"),
-        )
-        self.btn_browse.pack(side=tk.RIGHT, padx=(4, 0))
-
-        # 4. Checkbox Ingat Jalur (Default unchecked so single-file destination changes don't overwrite category default)
-        self.remember_var = tk.BooleanVar(master=self.top, value=False)
-        self.cb_remember = tk.Checkbutton(
-            main_frame,
-            text=tr("dlg_info_remember", cat=current_display),
-            variable=self.remember_var,
-            bg=BG_COLOR,
-            fg=FG_COLOR,
-            selectcolor=ENTRY_BG,
-            activebackground=BG_COLOR,
-            activeforeground=FG_COLOR,
-            font=("Segoe UI", 8),
-        )
-        self.cb_remember.grid(row=3, column=1, sticky=tk.W, padx=(6, 0), pady=(0, 2))
-
-        # Sub-container displaying the category folder path (matching IDM screenshot)
-        self.lbl_sub_folder = tk.Label(
-            main_frame,
-            text=self.cat_folder,
-            bg=CARD_BG,
-            fg=THEME["text_secondary"],
-            relief=tk.SOLID,
-            bd=1,
-            anchor=tk.W,
-            padx=8,
-            pady=3,
-            font=("Segoe UI", 8),
-        )
-        self.lbl_sub_folder.grid(row=4, column=1, columnspan=2, sticky=tk.EW, padx=(6, 0), pady=(0, 4))
-
-        # 5. File Info Frame (Icon, Size, Description)
-        self.info_frame = tk.Frame(main_frame, bg=CARD_BG, relief=tk.SOLID, bd=1, padx=14, pady=12)
-        self.info_frame.grid(row=5, column=0, columnspan=3, sticky=tk.EW, pady=(8, 12))
-
-        # Left: Icon & Size
-        icon_box = tk.Frame(self.info_frame, bg=CARD_BG)
-        icon_box.pack(side=tk.LEFT, padx=(0, 16))
-
-        # Native Windows registered default application icon for file extension (VLC, WinRAR, etc.)
-        self.icon_label = tk.Label(icon_box, bg=CARD_BG)
-        self.icon_label.pack()
-        self._tk_icon = None
+        # Left: 44px File Extension Tile
+        self.icon_label = tk.Label(card_body, bg=card_bg, bd=0)
+        self.icon_label.grid(row=0, column=0, rowspan=2, padx=(0, scale_px(12, scale=s)), sticky=tk.W)
         self._update_app_icon(self.title)
 
-        is_stream = any(d in self.url for d in ["youtube.com", "youtu.be", "tiktok.com", "vimeo.com"])
+        # Middle: Bold Filename + Probing / Size + Shimmer Row
+        self._cur_filename = os.path.basename(self.output_path) or self.title
+        self._lbl_filename = tk.Label(
+            card_body,
+            text=self._cur_filename,
+            bg=card_bg,
+            fg=fg,
+            font=FONT_HEADING,
+            anchor=tk.W,
+        )
+        self._lbl_filename.grid(row=0, column=1, sticky=tk.EW, padx=(0, scale_px(10, scale=s)))
+        self._filename_tip = self._bind_tooltip(self._lbl_filename, self._cur_filename)
+
+        status_row = tk.Frame(card_body, bg=card_bg)
+        status_row.grid(row=1, column=1, sticky=tk.EW, padx=(0, scale_px(10, scale=s)), pady=(scale_px(3, scale=s), 0))
+
+        is_stream = self._is_stream_url(self.url)
         if self.probed_size > 0:
             size_text = format_size_id(self.probed_size)
         elif is_stream:
             size_text = "Stream HD (1080p MP4)"
         elif self.is_probing and self.probed_size <= 0:
-            size_text = "Memeriksa ukuran..."
+            size_text = tr("dlg_info_probing")
         else:
             size_text = format_size_id(self.probed_size)
 
-        self.lbl_size = tk.Label(icon_box, text=size_text, bg=CARD_BG, fg=FG_COLOR, font=("Segoe UI", 9, "bold"))
-        self.lbl_size.pack(pady=(4, 0))
+        self.lbl_size = tk.Label(status_row, text=size_text, bg=card_bg, fg=fg_muted, font=FONT_SMALL, anchor=tk.W)
+        self.lbl_size.pack(side=tk.LEFT)
 
-        # Right: Description box
-        desc_box = tk.Frame(self.info_frame, bg=CARD_BG)
-        desc_box.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-
-        tk.Label(desc_box, text=tr("dlg_info_desc"), bg=CARD_BG, fg=THEME["text_secondary"], font=("Segoe UI", 8)).pack(anchor=tk.W)
-        self.desc_entry = tk.Entry(
-            desc_box,
-            bg=ENTRY_BG,
-            fg=FG_COLOR,
-            insertbackground=FG_COLOR,
-            relief=tk.SOLID,
-            bd=1,
-            font=("Segoe UI", 9),
+        self._shimmer_w = scale_px(116, scale=s)
+        self._shimmer_h = scale_px(10, scale=s)
+        self._shimmer_canvas = tk.Canvas(
+            status_row,
+            width=self._shimmer_w,
+            height=self._shimmer_h,
+            bg=card_bg,
+            highlightthickness=0,
+            bd=0,
         )
-        self.desc_entry.pack(fill=tk.X, expand=True, pady=(3, 0))
+        if self.is_probing and self.probed_size <= 0 and not is_stream:
+            self._shimmer_canvas.pack(side=tk.LEFT, padx=(scale_px(10, scale=s), 0), pady=(scale_px(2, scale=s), 0))
+            self._start_shimmer()
 
-        # Parallel Connections indicator
-        active_conns = settings.get_max_connections()
-        if is_stream:
-            conn_text = tr("dlg_info_accel_stream")
+        # Right: Cyan Parallel Connections Pill Chip
+        self.conn_label = GlassPillBadge(
+            card_body,
+            text=self._connection_chip_text(self.url),
+            icon_name="bolt",
+            parent_bg=card_bg,
+        )
+        self.conn_label.grid(row=0, column=2, rowspan=2, sticky=tk.E)
+
+        card_body.bind("<Configure>", lambda e: self._fit_card_filename(), add="+")
+
+        # 3. Category Dropdown + "+" Button
+        sec_cat = tk.Frame(self._root_panel, bg=bg)
+        sec_cat.grid(row=row_idx, column=0, sticky=tk.EW, padx=pad_x, pady=(0, scale_px(12, scale=s)))
+        row_idx += 1
+
+        tk.Label(sec_cat, text=tr("dlg_info_category"), bg=bg, fg=fg_sec, font=FONT_HEADING, anchor=tk.W).pack(
+            fill=tk.X, pady=(0, scale_px(6, scale=s))
+        )
+        cat_row = tk.Frame(sec_cat, bg=bg)
+        cat_row.pack(fill=tk.X)
+
+        display_categories = [get_category_display_name(k) for k in CATEGORY_KEYS]
+        current_display = get_category_display_name(self.category)
+        self.cat_var = tk.StringVar(master=self.top, value=current_display)
+
+        self._cat_select = GlassSelectBox(
+            cat_row,
+            top=self.top,
+            textvariable=self.cat_var,
+            values=display_categories,
+            on_select=self._on_cat_change,
+            width=232,
+            height=38,
+            parent_bg=bg,
+        )
+        self._cat_select.pack(side=tk.LEFT)
+        self.cat_cb = self._cat_select.compat_proxy()
+
+        self.btn_add_cat = create_modern_button(
+            cat_row,
+            text="+",
+            command=self._on_add_category,
+            kind="secondary",
+            width=scale_px(38, scale=s),
+            height=scale_px(38, scale=s),
+            padx=0,
+            pady=0,
+            radius=scale_px(RADIUS_BTN, scale=s),
+            tooltip=tr("dlg_info_tip_add_cat"),
+        )
+        self.btn_add_cat.pack(side=tk.LEFT, padx=(scale_px(8, scale=s), 0))
+
+        # 4. Save to Input + Browse Button
+        sec_save = tk.Frame(self._root_panel, bg=bg)
+        sec_save.grid(row=row_idx, column=0, sticky=tk.EW, padx=pad_x, pady=(0, scale_px(10, scale=s)))
+        row_idx += 1
+
+        tk.Label(sec_save, text=tr("dlg_info_save_as"), bg=bg, fg=fg_sec, font=FONT_HEADING, anchor=tk.W).pack(
+            fill=tk.X, pady=(0, scale_px(6, scale=s))
+        )
+        save_row = tk.Frame(sec_save, bg=bg)
+        save_row.pack(fill=tk.X)
+        save_row.columnconfigure(0, weight=1)
+
+        self.path_var = tk.StringVar(master=self.top, value=self.output_path)
+        self._path_box = GlassInputBox(
+            save_row,
+            textvariable=self.path_var,
+            height=38,
+            tooltip=self.output_path,
+            parent_bg=bg,
+        )
+        self._path_box.grid(row=0, column=0, sticky=tk.EW)
+        self.path_entry = self._path_box.entry
+
+        self.btn_browse = create_modern_button(
+            save_row,
+            text=tr("dlg_info_browse_btn"),
+            command=self._on_browse,
+            kind="secondary",
+            icon="folder",
+            height=scale_px(38, scale=s),
+            padx=scale_px(14, scale=s),
+            pady=0,
+            radius=scale_px(RADIUS_BTN, scale=s),
+            tooltip=tr("dlg_info_tip_browse"),
+        )
+        self.btn_browse.grid(row=0, column=1, padx=(scale_px(8, scale=s), 0))
+
+        self._lbl_path_err = tk.Label(sec_save, text="", bg=bg, fg=THEME["danger"], font=FONT_SMALL, anchor=tk.W)
+        self._lbl_path_warn = tk.Label(sec_save, text="", bg=bg, fg=THEME["warning"], font=FONT_SMALL, anchor=tk.W)
+
+        # 5. Single Remember Folder Checkbox + Inline Folder Path
+        self.remember_var = tk.BooleanVar(master=self.top, value=False)
+        self.cb_remember = GlassCheckBox(
+            self._root_panel,
+            text=tr("dlg_info_remember", cat=current_display),
+            variable=self.remember_var,
+            suffix_text=self.cat_folder,
+            parent_bg=bg,
+        )
+        self.cb_remember.grid(row=row_idx, column=0, sticky=tk.EW, padx=pad_x, pady=(0, scale_px(10, scale=s)))
+        row_idx += 1
+
+        def _on_path_var_trace(*_args):
+            self._sync_path_feedback()
+
+        self.path_var.trace_add("write", _on_path_var_trace)
+        self._sync_path_feedback()
+
+        # 6. Expandable Description Disclosure (Collapsed by default)
+        self._desc_sec = tk.Frame(self._root_panel, bg=bg)
+        self._desc_sec.grid(row=row_idx, column=0, sticky=tk.EW, padx=pad_x, pady=(0, scale_px(14, scale=s)))
+        row_idx += 1
+
+        self._desc_toggle = tk.Canvas(
+            self._desc_sec,
+            height=scale_px(26, scale=s),
+            bg=bg,
+            highlightthickness=0,
+            bd=0,
+            cursor="hand2",
+            takefocus=True,
+        )
+        self._desc_toggle.pack(fill=tk.X)
+        self._load_disclosure_icons()
+        self._desc_focused = False
+        self._desc_toggle.bind("<Configure>", lambda e: self._draw_desc_toggle(), add="+")
+        self._desc_toggle.bind("<Button-1>", lambda e: self._toggle_description(), add="+")
+        self._desc_toggle.bind("<space>", lambda e: self._toggle_description(), add="+")
+        self._desc_toggle.bind("<Return>", lambda e: self._toggle_description(), add="+")
+        self._desc_toggle.bind("<FocusIn>", lambda e: self._set_desc_focus(True), add="+")
+        self._desc_toggle.bind("<FocusOut>", lambda e: self._set_desc_focus(False), add="+")
+        self._draw_desc_toggle()
+
+        self._desc_var = tk.StringVar(master=self.top, value="")
+        self._desc_wrap = tk.Frame(self._desc_sec, bg=bg)
+        self._desc_box = GlassInputBox(
+            self._desc_wrap,
+            textvariable=self._desc_var,
+            height=36,
+            parent_bg=bg,
+        )
+        self._desc_box.pack(fill=tk.X, pady=(scale_px(6, scale=s), 0))
+        self.desc_entry = self._desc_box.entry
+
+        # 7. Hairline Divider + Footer Action Bar (btn_frame strictly after info_frame row)
+        tk.Frame(self._root_panel, bg=self._pal["divider"], height=1).grid(row=row_idx, column=0, sticky=tk.EW)
+        row_idx += 1
+
+        self.btn_frame = tk.Frame(
+            self._root_panel,
+            bg=footer_bg,
+            padx=pad_x,
+            pady=scale_px(14, scale=s),
+        )
+        self.btn_frame.grid(row=row_idx, column=0, sticky=tk.EW)
+
+        self.btn_cancel = create_modern_button(
+            self.btn_frame,
+            tr("dlg_info_cancel"),
+            self._on_cancel,
+            kind="ghost",
+            height=scale_px(38, scale=s),
+            padx=scale_px(14, scale=s),
+            pady=0,
+            radius=scale_px(RADIUS_BTN, scale=s),
+        )
+        self.btn_cancel.pack(side=tk.LEFT)
+
+        self.btn_start = create_modern_button(
+            self.btn_frame,
+            tr("dlg_info_start_download"),
+            self._on_start,
+            kind="primary",
+            height=scale_px(38, scale=s),
+            padx=scale_px(18, scale=s),
+            pady=0,
+            radius=scale_px(RADIUS_BTN, scale=s),
+        )
+        self.btn_start.pack(side=tk.RIGHT, padx=(scale_px(8, scale=s), 0))
+
+        self.btn_later = create_modern_button(
+            self.btn_frame,
+            tr("dlg_info_download_later"),
+            self._on_later,
+            kind="secondary",
+            height=scale_px(38, scale=s),
+            padx=scale_px(16, scale=s),
+            pady=0,
+            radius=scale_px(RADIUS_BTN, scale=s),
+        )
+        self.btn_later.pack(side=tk.RIGHT)
+
+        # Ensure full content height never clips at 125% / 150% DPI or long ID strings
+        self.top.update_idletasks()
+        req_h = max(win_h, self._root_panel.winfo_reqheight() + 2)
+        req_w = max(win_w, self._root_panel.winfo_reqwidth() + 2)
+        self.top.minsize(max(min_w, req_w - scale_px(40, scale=s)), max(min_h, req_h - scale_px(40, scale=s)))
+        center_modal_on_parent(self.top, self.parent, req_w, req_h)
+
+        bind_modal_keyboard_focus_navigation(
+            self.top,
+            on_default_enter=self._on_start,
+            on_escape=self._handle_escape,
+            explicit_enter_widgets=(
+                self.btn_cancel,
+                self.btn_later,
+                self.btn_browse,
+                self.btn_add_cat,
+                self._cat_select,
+                self._desc_toggle,
+                self.cb_remember,
+            ),
+        )
+
+        self.btn_start.focus_set()
+        try:
+            self.top.deiconify()
+            self.top.lift()
+            self.top.attributes("-topmost", True)
+            if self._timers:
+                self._timers.schedule(500, self._release_topmost)
+            self.top.focus_force()
+        except Exception:
+            pass
+
+    def _release_topmost(self):
+        try:
+            if self.top.winfo_exists():
+                self.top.attributes("-topmost", False)
+        except Exception:
+            pass
+
+    def _handle_escape(self):
+        if self._cat_select.is_popup_open():
+            self._cat_select.close_popup()
+            return
+        self._on_cancel()
+
+    def _bind_tooltip(self, widget: tk.Widget, text: str):
+        try:
+            from idm_gui.theme import Tooltip
+            return Tooltip(widget, text)
+        except Exception:
+            return None
+
+    def _is_stream_url(self, url: str) -> bool:
+        return any(d in (url or "") for d in ["youtube.com", "youtu.be", "tiktok.com", "vimeo.com"])
+
+    def _connection_chip_text(self, url: str) -> str:
+        if self._is_stream_url(url):
+            return tr("dlg_info_accel_stream")
+        return tr("dlg_info_accel_parallel", conns=settings.get_max_connections())
+
+    def _sync_connection_badge(self):
+        if hasattr(self, "conn_label") and self.conn_label:
+            self.conn_label.config(text=self._connection_chip_text(self.url_var.get().strip() or self.url))
+
+    def _load_disclosure_icons(self):
+        try:
+            from PIL import ImageTk
+            from idm_gui.theme import get_hd_icon_image
+            sz = scale_px(13, scale=self._scale)
+            im_r = get_hd_icon_image("chevron_right", size=sz)
+            im_d = get_hd_icon_image("chevron_down", size=sz)
+            if im_r is not None:
+                self._chev_r_photo = ImageTk.PhotoImage(im_r, master=self._desc_toggle)
+            if im_d is not None:
+                self._chev_d_photo = ImageTk.PhotoImage(im_d, master=self._desc_toggle)
+        except Exception:
+            pass
+
+    def _set_desc_focus(self, focused: bool):
+        self._desc_focused = bool(focused)
+        self._draw_desc_toggle()
+
+    def _draw_desc_toggle(self):
+        c = self._desc_toggle
+        c.delete("all")
+        w = max(120, c.winfo_width())
+        h = max(22, int(c.cget("height")))
+        if self._desc_focused:
+            draw_round_rectangle(c, 1, 1, w - 2, h - 2, r=scale_px(6, scale=self._scale), fill="", outline=THEME["focus_ring"], width=2)
+        icon = self._chev_d_photo if self._desc_expanded else self._chev_r_photo
+        x0 = scale_px(8, scale=self._scale)
+        if icon is not None:
+            c.create_image(x0 + scale_px(4, scale=self._scale), h // 2, image=icon)
+            txt_x = x0 + scale_px(16, scale=self._scale)
         else:
-            conn_text = tr("dlg_info_accel_parallel", conns=active_conns)
+            glyph = "v" if self._desc_expanded else ">"
+            c.create_text(x0, h // 2, text=glyph, fill=THEME["text_muted"], font=FONT_BODY, anchor=tk.W)
+            txt_x = x0 + scale_px(14, scale=self._scale)
+        c.create_text(txt_x, h // 2, text=tr("dlg_info_add_desc"), fill=THEME["text_secondary"], font=FONT_BODY, anchor=tk.W)
 
-        self.conn_label = tk.Label(
-            desc_box,
-            text=conn_text,
-            bg=CARD_BG,
-            fg=THEME["success"],
-            font=("Segoe UI", 8, "italic"),
-        )
-        self.conn_label.pack(anchor=tk.W, pady=(6, 0))
+    def _fit_window_height(self):
+        try:
+            if not self.top.winfo_exists():
+                return
+            self.top.update_idletasks()
+            s = getattr(self, "_scale", 1.0)
+            cur_w = max(self.top.winfo_width(), self._root_panel.winfo_reqwidth(), scale_px(568, scale=s))
+            req_h = max(scale_px(444, scale=s), self._root_panel.winfo_reqheight() + 2)
+            max_h = max(320, self.top.winfo_screenheight() - 60)
+            self.top.geometry(f"{cur_w}x{min(req_h, max_h)}")
+        except Exception:
+            pass
 
-        # 6. Action Buttons Row (Unduh Nanti, Mulai Unduh, Batal)
-        self.btn_frame = tk.Frame(main_frame, bg=BG_COLOR)
-        self.btn_frame.grid(row=6, column=0, columnspan=3, sticky=tk.E, pady=(4, 2))
+    def _toggle_description(self):
+        self._desc_expanded = not self._desc_expanded
+        if self._desc_expanded:
+            self._desc_wrap.pack(fill=tk.X)
+            self._desc_box.entry.focus_set()
+        else:
+            self._desc_wrap.pack_forget()
+        self._draw_desc_toggle()
+        self._fit_window_height()
+        return "break"
 
-        btn_later = create_modern_button(self.btn_frame, tr("dlg_info_download_later"), self._on_later, kind="secondary", padx=12, pady=4, radius=7)
-        btn_later.pack(side=tk.LEFT, padx=4)
+    def _start_shimmer(self):
+        self._cancel_shimmer_timer()
+        s = getattr(self, "_scale", 1.0)
+        try:
+            if not self._shimmer_canvas.winfo_ismapped():
+                self._shimmer_canvas.pack(side=tk.LEFT, padx=(scale_px(10, scale=s), 0), pady=(scale_px(2, scale=s), 0))
+        except Exception:
+            pass
+        self._draw_shimmer_frame()
+        if is_reduced_motion():
+            return
+        if self._timers:
+            self._shimmer_after_id = self._timers.schedule(35, self._tick_shimmer)
 
-        btn_start = create_modern_button(self.btn_frame, tr("dlg_info_start_download"), self._on_start, kind="primary", padx=16, pady=4, radius=7)
-        btn_start.pack(side=tk.LEFT, padx=4)
-        btn_start.focus_set()  # Default button (Enter key triggers Mulai Unduh)
+    def _draw_shimmer_frame(self):
+        try:
+            c = self._shimmer_canvas
+            if not c.winfo_exists():
+                return
+            c.delete("all")
+            w = max(40, self._shimmer_w)
+            h = max(6, self._shimmer_h)
+            phase = 0.48 if is_reduced_motion() else self._shimmer_phase
+            try:
+                from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageTk
+                card_h = self._pal["card"].lstrip("#")
+                bg_rgb = (int(card_h[0:2], 16), int(card_h[2:4], 16), int(card_h[4:6], 16))
+                base = Image.new("RGBA", (w, h), (*bg_rgb, 255))
+                ov = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+                ImageDraw.Draw(ov).rounded_rectangle([0, 1, w - 1, h - 2], radius=max(2, h // 2), fill=(52, 66, 92, 170))
+                sh_w = max(32, int(w * 0.45))
+                cx = int(phase * (w + sh_w)) - sh_w // 2
+                wave = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+                ImageDraw.Draw(wave).ellipse([cx - sh_w // 2, -2, cx + sh_w // 2, h + 1], fill=(165, 194, 240, 210))
+                wave = wave.filter(ImageFilter.GaussianBlur(radius=max(3, h // 2)))
+                ov = Image.alpha_composite(ov, wave)
+                mask = Image.new("L", (w, h), 0)
+                ImageDraw.Draw(mask).rounded_rectangle([0, 1, w - 1, h - 2], radius=max(2, h // 2), fill=255)
+                ov.putalpha(ImageChops.multiply(ov.getchannel("A"), mask))
+                out = Image.alpha_composite(base, ov).convert("RGB")
+                self._shimmer_photo = ImageTk.PhotoImage(out, master=c)
+                c.create_image(0, 0, image=self._shimmer_photo, anchor=tk.NW)
+            except Exception:
+                draw_skeleton_shimmer(
+                    c, 0, 1, w - 1, h - 2, r=max(2, h // 3),
+                    phase=phase, base_color="#253044", shimmer_color="#495f85",
+                )
+        except Exception:
+            pass
 
-        btn_cancel = create_modern_button(self.btn_frame, tr("dlg_info_cancel"), self._on_cancel, kind="secondary", padx=12, pady=4, radius=7)
-        btn_cancel.pack(side=tk.LEFT, padx=4)
+    def _tick_shimmer(self):
+        self._shimmer_after_id = None
+        if not self.is_probing or self.probed_size > 0:
+            return
+        self._shimmer_phase = (self._shimmer_phase + 0.055) % 1.0
+        self._draw_shimmer_frame()
+        if self._timers:
+            self._shimmer_after_id = self._timers.schedule(35, self._tick_shimmer)
 
-        self.top.bind("<Return>", lambda e: self._on_start())
-        self.top.bind("<Escape>", lambda e: self._on_cancel())
+    def _cancel_shimmer_timer(self):
+        if self._shimmer_after_id and self._timers:
+            self._timers.cancel(self._shimmer_after_id)
+            self._shimmer_after_id = None
 
-        main_frame.columnconfigure(1, weight=1)
-        # Row 5 (info card) shouldn't blow up empty vertical space
-        main_frame.rowconfigure(5, weight=0)
+    def _stop_shimmer(self):
+        self._cancel_shimmer_timer()
+        try:
+            if hasattr(self, "_shimmer_canvas") and self._shimmer_canvas.winfo_exists():
+                self._shimmer_canvas.pack_forget()
+        except Exception:
+            pass
+
+    def _fit_card_filename(self):
+        try:
+            w = self._lbl_filename.winfo_width()
+            if w > 30:
+                self._lbl_filename.config(text=middle_ellipsis(self._cur_filename, w - 4, FONT_HEADING, widget=self._lbl_filename))
+        except Exception:
+            pass
+
+    def _sync_path_feedback(self):
+        try:
+            p = self.path_var.get().strip()
+            if p:
+                abs_p = os.path.abspath(p)
+                d = abs_p if os.path.isdir(abs_p) else os.path.dirname(abs_p)
+                fname = (os.path.basename(abs_p) if not os.path.isdir(abs_p) else self.title) or self.title
+            else:
+                d = self.cat_folder
+                fname = self.title
+
+            self._cur_filename = fname
+            if hasattr(self, "_lbl_filename") and self._lbl_filename.winfo_exists():
+                self._fit_card_filename()
+                if self._filename_tip:
+                    self._filename_tip.set_text(fname)
+            self._update_app_icon(fname)
+
+            if hasattr(self, "cb_remember") and self.cb_remember:
+                self.cb_remember.set_suffix(d)
+            if hasattr(self, "_path_box") and self._path_box:
+                self._path_box.set_tooltip(p)
+                if p and _is_writable_destination(p):
+                    self._path_box.set_error(False)
+                    if self._lbl_path_err.winfo_ismapped():
+                        self._lbl_path_err.pack_forget()
+                        self._fit_window_height()
+
+            if p and not os.path.isdir(p) and os.path.exists(p):
+                self._lbl_path_warn.config(text=tr("dlg_info_err_exists"))
+                if not self._lbl_path_warn.winfo_ismapped():
+                    self._lbl_path_warn.pack(fill=tk.X, pady=(scale_px(4, scale=self._scale), 0))
+                    self._fit_window_height()
+            else:
+                if self._lbl_path_warn.winfo_ismapped():
+                    self._lbl_path_warn.pack_forget()
+                    self._fit_window_height()
+        except Exception:
+            pass
 
     def _update_app_icon(self, filename: str):
         try:
-            from PIL import ImageTk
-            from idm_gui.icon_utils import get_extension_icon_image
-            icon_img = get_extension_icon_image(filename, size=36)
-            self._tk_icon = ImageTk.PhotoImage(icon_img)
+            from PIL import Image, ImageTk
+            ext = extract_ext_label(filename, self.url)
+            tile_sz = scale_px(44, scale=getattr(self, "_scale", 1.0))
+            tile_pil = get_large_ext_tile_pil(ext, size=tile_sz)
+            bg_hex = self._pal["card"].lstrip("#")
+            bg_rgb = (int(bg_hex[0:2], 16), int(bg_hex[2:4], 16), int(bg_hex[4:6], 16))
+            flat = Image.new("RGB", tile_pil.size, bg_rgb)
+            flat.paste(tile_pil, mask=tile_pil.getchannel("A"))
+            self._tk_icon = ImageTk.PhotoImage(flat, master=self.top)
             if hasattr(self, "icon_label") and self.icon_label:
                 self.icon_label.config(image=self._tk_icon)
         except Exception:
@@ -348,9 +764,10 @@ class DownloadInfoDialog:
     def update_probed_size(self, size: int):
         self.probed_size = size
         self.is_probing = False
+        self._stop_shimmer()
         try:
             if hasattr(self, "lbl_size") and self.lbl_size and self.lbl_size.winfo_exists():
-                is_stream = any(d in self.url for d in ["youtube.com", "youtu.be", "tiktok.com", "vimeo.com"])
+                is_stream = self._is_stream_url(self.url_var.get().strip() or self.url)
                 if size > 0:
                     self.lbl_size.config(text=format_size_id(size))
                 elif is_stream:
@@ -364,7 +781,7 @@ class DownloadInfoDialog:
                 except Exception:
                     is_packed = False
                 if not is_packed:
-                    self.lbl_size.pack(pady=(2, 0))
+                    self.lbl_size.pack(side=tk.LEFT)
         except Exception:
             pass
 
@@ -386,15 +803,14 @@ class DownloadInfoDialog:
     def _on_cat_change(self, event=None):
         cat_disp = self.cat_var.get()
         self.category = get_canonical_category_key(cat_disp)
-        cur_file = os.path.basename(self.path_var.get())
+        cur_file = os.path.basename(self.path_var.get()) or self.title
         self.cat_folder = settings.get_category_path(self.category)
         new_path = os.path.join(self.cat_folder, cur_file)
         self.path_var.set(new_path)
         self._update_app_icon(cur_file)
         if hasattr(self, "cb_remember") and self.cb_remember:
             self.cb_remember.config(text=tr("dlg_info_remember", cat=cat_disp))
-        if hasattr(self, "lbl_sub_folder") and self.lbl_sub_folder:
-            self.lbl_sub_folder.config(text=self.cat_folder)
+            self.cb_remember.set_suffix(self.cat_folder)
         self.remember_var.set(False)
 
     def _on_browse(self):
@@ -404,20 +820,17 @@ class DownloadInfoDialog:
             initial_dir = os.path.expanduser("~/Downloads")
         initial_file = (os.path.basename(cur_path) if cur_path else self.title) or "download.bin"
 
-        # Temporarily release modal grab so Windows native folder picker is not blocked
         try:
             self.top.grab_release()
         except Exception:
             pass
 
-        # Folder picker: select destination folder for category directly (like IDM [...])
         chosen_dir = filedialog.askdirectory(
             parent=self.top,
             initialdir=initial_dir,
             title=tr("dlg_info_browse_title"),
         )
 
-        # Restore modal grab and lift to foreground
         try:
             self.top.grab_set()
             self.top.lift()
@@ -432,28 +845,62 @@ class DownloadInfoDialog:
             self.cat_folder = chosen_dir
             self.remember_var.set(True)
             self._update_app_icon(initial_file)
-            if hasattr(self, "lbl_sub_folder") and self.lbl_sub_folder:
-                self.lbl_sub_folder.config(text=chosen_dir)
+            if hasattr(self, "cb_remember") and self.cb_remember:
+                self.cb_remember.set_suffix(chosen_dir)
+
+    def _validate_before_finish(self) -> bool:
+        final_url = self.url_var.get().strip()
+        if not _is_valid_download_url(final_url):
+            self._url_box.set_error(True)
+            self._lbl_url_err.config(text=tr("dlg_info_err_url"))
+            self._lbl_url_err.pack(fill=tk.X, pady=(scale_px(4, scale=self._scale), 0))
+            self._fit_window_height()
+            self.url_entry.focus_set()
+            return False
+
+        final_path = self.path_var.get().strip()
+        if not _is_writable_destination(final_path):
+            self._path_box.set_error(True)
+            self._lbl_path_err.config(text=tr("dlg_info_err_path"))
+            self._lbl_path_err.pack(fill=tk.X, pady=(scale_px(4, scale=self._scale), 0))
+            self._fit_window_height()
+            self.path_entry.focus_set()
+            return False
+
+        return True
 
     def _on_start(self):
+        if not self._validate_before_finish():
+            return
         self.action = DialogAction.START
         self._finish()
 
     def _on_later(self):
+        if not self._validate_before_finish():
+            return
         self.action = DialogAction.LATER
         self._finish()
 
     def _on_cancel(self):
         self.action = DialogAction.CANCEL
+        self._stop_shimmer()
+        if self._timers:
+            self._timers.cancel_all()
         try:
             self.top.destroy()
         except Exception:
             pass
         if self.on_action:
             parts = settings.get_max_connections()
-            self.on_action(self.action, self.url, self.path_var.get().strip(), parts)
+            final_url = self.url_var.get().strip() or self.url
+            self.on_action(self.action, final_url, self.path_var.get().strip(), parts)
+
+    def close(self):
+        self._on_cancel()
 
     def _finish(self):
+        final_url = self.url_var.get().strip() or self.url
+        self.url = final_url
         final_path = self.path_var.get().strip()
         final_cat = self.cat_var.get()
         if final_path:
@@ -467,10 +914,16 @@ class DownloadInfoDialog:
             if self.remember_var.get():
                 settings.set_category_path(final_cat, target_dir)
 
-        self.top.destroy()
+        self._stop_shimmer()
+        if self._timers:
+            self._timers.cancel_all()
+        try:
+            self.top.destroy()
+        except Exception:
+            pass
         if self.on_action:
             parts = settings.get_max_connections()
-            self.on_action(self.action, self.url, final_path, parts)
+            self.on_action(self.action, final_url, final_path, parts)
 
 
 class DownloadProgressDialog:
