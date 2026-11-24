@@ -6945,6 +6945,15 @@ class IDMGUIApp:
             redraw_bg=True,
         )
         if not relayout_tree:
+            if not is_overlay:
+                self._sync_contextual_toolbar_spacing()
+                if hasattr(self, "header_frame"):
+                    try:
+                        self._update_header_layout(self.header_frame.winfo_width())
+                    except Exception:
+                        pass
+                self._refresh_right_glass(force=False)
+                self.root.update_idletasks()
             return
         if hasattr(self, "table_container"):
             tw = self.table_container.winfo_width()
@@ -6965,6 +6974,12 @@ class IDMGUIApp:
             else:
                 self.tree._responsive_fit_columns()
         self._sync_contextual_toolbar_spacing()
+        if hasattr(self, "header_frame"):
+            try:
+                self._update_header_layout(self.header_frame.winfo_width())
+            except Exception:
+                pass
+        self._refresh_right_glass(force=False)
         self.root.update_idletasks()
 
     def _cancel_details_animations(self, commit: bool = False):

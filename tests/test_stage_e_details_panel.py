@@ -636,18 +636,32 @@ def test_details_reopen_same_size_renders_fg_and_uses_dock_sync(monkeypatch):
                     break
                 time.sleep(0.01)
 
+        def _assert_right_cards_synced_immediately():
+            # Zero 30ms/35ms settle lag when dock_sync hides overlay canvas
+            st_w = app.stat_bar.winfo_width()
+            tbl_w = app.table_container.winfo_width()
+            assert app.stat_bar._redraw_debounce_id is None
+            assert app.table_container._redraw_debounce_id is None
+            assert app.stat_bar._fg_sig is not None and app.stat_bar._fg_sig[0] == st_w
+            st_box = app.stat_bar.bbox("card_bg")
+            tbl_box = app.table_container.bbox("card_bg")
+            assert st_box is not None and (st_w - 2) <= (st_box[2] - st_box[0]) <= (st_w + 1), f"stat_bar mismatch: w={st_w}, bbox={st_box}"
+            assert tbl_box is not None and (tbl_w - 2) <= (tbl_box[2] - tbl_box[0]) <= (tbl_w + 1), f"table_container mismatch: w={tbl_w}, bbox={tbl_box}"
+
         # 1st Open (Docked dock_sync)
         app.tree.selection_set(tid_q)
         _wait_settled(DETAILS_PANEL_WIDTH)
+        _assert_right_cards_synced_immediately()
         assert app._last_details_anim_stats.get("dock_sync") is True
         it = p._paint_state["items"]
         assert p.itemcget(it["hdr_lbl"], "state") == "normal"
         assert p.itemcget(it["hero_title"], "text") == "host_test.mp4"
         assert [p.itemcget(cid, "state") for cid in p.find_withtag("card_bg")] == ["normal"]
 
-        # Animated Close -> hides both det_fg and card_bg cleanly
+        # Animated Close -> hides both det_fg and card_bg cleanly AND resizes stat_bar/table_container cards immediately
         app.tree.selection_clear()
         _wait_settled(0)
+        _assert_right_cards_synced_immediately()
         assert p.cur_width == 0
         assert p.itemcget(it["hdr_lbl"], "state") == "hidden"
         assert [p.itemcget(cid, "state") for cid in p.find_withtag("card_bg")] == ["hidden"]
@@ -655,6 +669,7 @@ def test_details_reopen_same_size_renders_fg_and_uses_dock_sync(monkeypatch):
         # 2nd Open at exact same window dimensions (where _last_canvas_size matches previous size)
         app.tree.selection_set(tid_q)
         _wait_settled(DETAILS_PANEL_WIDTH)
+        _assert_right_cards_synced_immediately()
         assert p.cur_width == DETAILS_PANEL_WIDTH
         assert p.panel_alpha == pytest.approx(1.0)
         assert p.content_alpha == pytest.approx(1.0)
