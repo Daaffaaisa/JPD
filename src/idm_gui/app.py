@@ -4573,6 +4573,7 @@ class IDMGUIApp:
         self._last_search_query: str = ""
         self._setup_styles()
         self._build_menu()
+        self._bind_keyboard_shortcuts()
         self._build_statusbar()
         self._build_main_content()
         self._sync_contextual_toolbar()
@@ -5170,10 +5171,67 @@ class IDMGUIApp:
             except Exception:
                 pass
 
-        # Keyboard shortcuts
-        self.root.bind("<Control-n>", lambda e: self.open_add_url_dialog())
-        self.root.bind("<Control-N>", lambda e: self.open_add_url_dialog())
-        self.root.bind("<Delete>", lambda e: self.delete_selected())
+        # Legacy menu sync preserves clean state without re-binding global shortcuts repeatedly
+        return
+
+    def _is_text_input_focused(self, event=None) -> bool:
+        try:
+            if event is not None and event.widget is not None:
+                if event.widget.winfo_toplevel() is not self.root:
+                    return True
+            focus_w = self.root.focus_get()
+            if focus_w is not None and isinstance(focus_w, (tk.Entry, ttk.Entry, tk.Text)):
+                return True
+        except Exception:
+            pass
+        return False
+
+    def _on_shortcut_delete(self, event=None):
+        if self._is_text_input_focused(event):
+            return None
+        self.delete_selected(confirm=True)
+        return "break"
+
+    def _on_shortcut_escape(self, event=None):
+        try:
+            if event is not None and event.widget is not None:
+                if event.widget.winfo_toplevel() is not self.root:
+                    return None
+        except Exception:
+            pass
+        if self.tree.selection():
+            self.tree.selection_clear()
+            self._sync_contextual_toolbar()
+        return "break"
+
+    def _on_shortcut_select_all(self, event=None):
+        if self._is_text_input_focused(event):
+            return None
+        self.tree.select_all()
+        return "break"
+
+    def _on_shortcut_return(self, event=None):
+        if self._is_text_input_focused(event):
+            return None
+        try:
+            focus_w = self.root.focus_get()
+            if focus_w is not None and type(focus_w).__name__ in ("RoundedButton", "GlassButtonCanvas", "SidebarNavItem"):
+                return None
+        except Exception:
+            pass
+        if self.tree.selection():
+            self.on_double_click_item(event)
+            return "break"
+        return None
+
+    def _bind_keyboard_shortcuts(self):
+        self.root.bind("<Control-n>", lambda _e: self.open_add_url_dialog())
+        self.root.bind("<Control-N>", lambda _e: self.open_add_url_dialog())
+        self.root.bind("<Delete>", self._on_shortcut_delete)
+        self.root.bind("<Escape>", self._on_shortcut_escape)
+        self.root.bind("<Control-a>", self._on_shortcut_select_all)
+        self.root.bind("<Control-A>", self._on_shortcut_select_all)
+        self.root.bind("<Return>", self._on_shortcut_return)
 
     def _build_context_menu(self):
         if hasattr(self, "context_menu") and self.context_menu:
@@ -5513,6 +5571,7 @@ class IDMGUIApp:
         self.tree.column("speed", width=104, anchor=tk.E, minwidth=96)
 
         self.tree.bind("<Double-1>", self.on_double_click_item)
+        self.tree.bind("<Delete>", lambda _e: self.delete_selected(confirm=True), add="+")
 
         # Context Menu for Right-Click on rows
         self._build_context_menu()
@@ -6011,7 +6070,7 @@ class IDMGUIApp:
 
     def pause_task_by_id(self, task_id: str):
         task = self.queue.get_task(task_id)
-        if task:
+        if task and task.status in (TaskStatus.DOWNLOADING, TaskStatus.QUEUED):
             task.status = TaskStatus.PAUSED
         if task_id in self.stop_events:
             self.stop_events[task_id].set()
@@ -6029,7 +6088,7 @@ class IDMGUIApp:
 
     def resume_task_by_id(self, task_id: str):
         task = self.queue.get_task(task_id)
-        if task and task.status in (TaskStatus.PAUSED, TaskStatus.FAILED, TaskStatus.QUEUED):
+        if task and task.status in (TaskStatus.PAUSED, TaskStatus.FAILED, TaskStatus.QUEUED, TaskStatus.CANCELLED):
             if task_id in self.stop_events:
                 self.stop_events[task_id].clear()
             dlg = self.progress_dialogs.get(task_id)
@@ -6653,13 +6712,17 @@ class IDMGUIApp:
     def resume_selected(self):
         tids = self._get_selected_task_ids()
         for tid in tids:
-            self.resume_task_by_id(tid)
+            task = self.queue.get_task(tid)
+            if task and task.status in (TaskStatus.PAUSED, TaskStatus.FAILED, TaskStatus.CANCELLED):
+                self.resume_task_by_id(tid)
         self._sync_contextual_toolbar()
 
     def pause_selected(self):
         tids = self._get_selected_task_ids()
         for tid in tids:
-            self.pause_task_by_id(tid)
+            task = self.queue.get_task(tid)
+            if task and task.status in (TaskStatus.DOWNLOADING, TaskStatus.QUEUED):
+                self.pause_task_by_id(tid)
         self._sync_contextual_toolbar()
 
     def delete_selected(self, confirm: bool = True):

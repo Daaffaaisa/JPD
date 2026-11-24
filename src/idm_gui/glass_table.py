@@ -244,6 +244,7 @@ class GlassTableView(tk.Frame):
         self.viewport.bind("<End>", self._on_key_end, add="+")
         self.viewport.bind("<Control-a>", self._on_key_select_all, add="+")
         self.viewport.bind("<Control-A>", self._on_key_select_all, add="+")
+        self.viewport.bind("<Escape>", self._on_key_escape, add="+")
         self.viewport.bind("<Delete>", self._on_key_delete, add="+")
         self.viewport.bind("<Return>", self._on_key_return, add="+")
 
@@ -552,10 +553,23 @@ class GlassTableView(tk.Frame):
             self._trigger_custom_binding("<<TreeviewSelect>>", event)
         return "break"
 
+    def select_all(self):
+        self._selected_ids = set(self._items)
+        self._render_viewport()
+        self._trigger_custom_binding("<<TreeviewSelect>>", None)
+
     def _on_key_select_all(self, event):
         self._selected_ids = set(self._items)
         self._render_viewport()
         self._trigger_custom_binding("<<TreeviewSelect>>", event)
+        return "break"
+
+    def _on_key_escape(self, event):
+        if self._selected_ids:
+            self._selected_ids.clear()
+            self._anchor_id = None
+            self._render_viewport()
+            self._trigger_custom_binding("<<TreeviewSelect>>", event)
         return "break"
 
     def _on_key_delete(self, event):
