@@ -2759,6 +2759,52 @@ class _SidebarTransitionOverlay:
         self._fit_cache[ck] = res
         return res
 
+    def begin(
+        self,
+        mode: str,
+        start_sb_x: int,
+        start_sb_w: int,
+        start_fade: float,
+        start_compact: bool,
+        target_sb_w: int,
+        target_visible: bool,
+    ) -> bool:
+        app = self.app
+        cont = app.paned.container
+        cw = cont.winfo_width()
+        ch = cont.winfo_height()
+        if cw < 120 or ch < 80:
+            return False
+
+        retarget_ok = self.active and self.anim_dims == (cw, ch) and bool(self._snap)
+        self.mode = mode
+        if not retarget_ok:
+            self._capture_snapshot(cw, ch, target_sb_w, target_visible)
+        else:
+            self._retarget_cols(target_sb_w, target_visible)
+
+        self.cur_sb_x = int(start_sb_x)
+        self.cur_sb_w = int(start_sb_w)
+        self.cur_fade = float(start_fade)
+        self.cur_compact = bool(start_compact)
+        self.active = True
+
+        # Render frame 0 BEFORE placing/mapping canvas so no empty black frame can ever show
+        self.canvas.configure(width=cw, height=ch)
+        if not retarget_ok:
+            self.canvas.delete("all")
+            self._base_ids.clear()
+            self._rp_handles.clear()
+            self._sb_built_sig = None
+            self._sb_top_id = None
+            self._gap_sb_id = None
+            self._gap_left_id = None
+        self.render(self.cur_sb_x, self.cur_sb_w, self.cur_fade, self.cur_compact)
+        app.paned._manual_layout = True
+        self.canvas.place(x=0, y=0, width=cw, height=ch)
+        tk.Misc.lift(self.canvas)
+        return True
+
     def _retarget_cols(self, target_sb_w: int, target_visible: bool):
         snap = self._snap
         cw = snap["cw"]
@@ -7351,21 +7397,29 @@ class IDMGUIApp:
                 inner_c = target_compact
                 fade_v = 1.0 if mode == "visibility" else (start_fade + (1.0 - start_fade) * ease)
 
-            if t >= 1.0:
-                ov.render(target_sb_x, target_sb_w, 1.0, target_compact)
-                _drain_paint()
-                self._commit_sidebar_real_layout(show_sidebar=target_visible, target_w=target_sb_w)
+            try:
+                if t >= 1.0:
+                    ov.render(target_sb_x, target_sb_w, 1.0, target_compact)
+                    _drain_paint()
+                    self._commit_sidebar_real_layout(show_sidebar=target_visible, target_w=target_sb_w)
+                    tk.Misc.lift(ov.canvas)
+                    _drain_paint()
+                    ov.hide()
+                    self._end_slide_modes(redraw=False)
+                    _drain_paint()
+                    return
+
+                ov.render(cur_x, cur_w, fade_v, inner_c)
                 tk.Misc.lift(ov.canvas)
                 _drain_paint()
-                ov.hide()
-                self._end_slide_modes(redraw=False)
-                _drain_paint()
-                return
-
-            ov.render(cur_x, cur_w, fade_v, inner_c)
-            tk.Misc.lift(ov.canvas)
-            _drain_paint()
-            self._sidebar_anim_id = self.root.after(1, _step)
+                self._sidebar_anim_id = self.root.after(1, _step)
+            except Exception:
+                try:
+                    ov.hide()
+                    self._end_slide_modes(redraw=False)
+                    self._commit_sidebar_real_layout(show_sidebar=target_visible, target_w=target_sb_w)
+                except Exception:
+                    pass
 
         self._sidebar_anim_id = self.root.after(1, _step)
         return True
