@@ -367,3 +367,242 @@ def test_details_i18n_en_and_id_at_narrow_and_medium_widths():
         assert p.itemcget(it["hero_title"], "text") == "2 selected"
     finally:
         _close_app(root, app)
+
+
+def test_details_animation_time_based_duration_under_slow_frames(monkeypatch):
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    root, app, tmp_dir = _create_app("840x500+30+30", reduced_motion=False)
+    try:
+        ids = _seed_tasks(app, tmp_dir)
+        orig_slide = app._details_overlay.render_slide
+        calls = [0]
+
+        def slow_early_slide(cur_w: int, pa: float, ca: float):
+            calls[0] += 1
+            if calls[0] <= 2:
+                time.sleep(0.055)
+            return orig_slide(cur_w, pa, ca)
+
+        monkeypatch.setattr(app._details_overlay, "render_slide", slow_early_slide)
+        t0 = time.perf_counter()
+        app.tree.selection_set(ids["active"])
+        deadline = t0 + 1.0
+        while time.perf_counter() < deadline:
+            root.update()
+            if (
+                app._details_slide_after_id is None
+                and not app._details_overlay.active
+                and app.details_panel.cur_width == DETAILS_PANEL_WIDTH
+            ):
+                break
+            time.sleep(0.008)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        assert calls[0] >= 3
+        assert elapsed_ms <= 340.0, f"Time-based animation failed to catch up under slow frames ({elapsed_ms:.1f}ms)"
+        assert app.details_panel.cur_width == DETAILS_PANEL_WIDTH
+        assert app.details_panel.panel_alpha == pytest.approx(1.0)
+        assert app.details_panel.content_alpha == pytest.approx(1.0)
+        assert not app._details_overlay.active
+    finally:
+        _close_app(root, app)
+
+
+def test_details_bitmap_animation_zero_table_jump_before_vs_settled(monkeypatch):
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    root, app, tmp_dir = _create_app("1280x800+30+30", reduced_motion=False)
+    try:
+        ids = _seed_tasks(app, tmp_dir)
+        root.update()
+        w_closed = app.table_container.winfo_width()
+        sampled_open: list[int] = []
+        sampled_close: list[int] = []
+        phase = ["open"]
+        orig_slide = app._details_overlay.render_slide
+
+        def spy_slide(cur_w: int, pa: float, ca: float):
+            if phase[0] == "open":
+                sampled_open.append(app.table_container.winfo_width())
+            else:
+                sampled_close.append(app.table_container.winfo_width())
+            return orig_slide(cur_w, pa, ca)
+
+        monkeypatch.setattr(app._details_overlay, "render_slide", spy_slide)
+
+        # Open slide: table keeps closed width on every slide frame, then commits once
+        app.tree.selection_set(ids["active"])
+        deadline = time.perf_counter() + 1.2
+        while time.perf_counter() < deadline:
+            root.update()
+            if (
+                app._details_slide_after_id is None
+                and not app._details_overlay.active
+                and app.details_panel.cur_width == DETAILS_PANEL_WIDTH
+            ):
+                break
+            time.sleep(0.008)
+        assert sampled_open and all(w == w_closed for w in sampled_open), f"Table reflowed during open slide: {sampled_open}"
+        w_settled_open = app.table_container.winfo_width()
+        assert w_settled_open <= w_closed - DETAILS_PANEL_WIDTH
+        assert app.details_panel.winfo_width() == DETAILS_PANEL_WIDTH
+
+        # Close slide: table keeps open width on every slide frame, then expands back once
+        phase[0] = "close"
+        app.tree.selection_clear()
+        deadline = time.perf_counter() + 1.2
+        while time.perf_counter() < deadline:
+            root.update()
+            if (
+                app._details_slide_after_id is None
+                and not app._details_overlay.active
+                and app.details_panel.cur_width == 0
+            ):
+                break
+            time.sleep(0.008)
+        assert sampled_close and all(w == w_settled_open for w in sampled_close), f"Table reflowed during close slide: {sampled_close}"
+        assert app.table_container.winfo_width() == w_closed
+    finally:
+        _close_app(root, app)
+
+
+def test_details_mid_slide_interruptions_selection_resize_and_withdraw(monkeypatch):
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    root, app, tmp_dir = _create_app("1280x800+30+30", reduced_motion=False)
+    try:
+        ids = _seed_tasks(app, tmp_dir)
+        p = app.details_panel
+
+        # (a) Switch selection mid-slide open -> settles on new task without active overlay
+        app.tree.selection_set(ids["active"])
+        t0 = time.perf_counter()
+        while time.perf_counter() - t0 < 0.065:
+            root.update()
+            time.sleep(0.01)
+        app.tree.selection_set(ids["paused"])
+        deadline = time.perf_counter() + 1.2
+        while time.perf_counter() < deadline:
+            root.update()
+            if app._details_slide_after_id is None and app._details_xfade_after_id is None and not app._details_overlay.active:
+                break
+            time.sleep(0.01)
+        assert not app._details_overlay.active
+        assert p.cur_width == DETAILS_PANEL_WIDTH
+        assert p.get_snapshot()["task_id"] == ids["paused"]
+        panel_items_baseline = len(p.find_all())
+
+        # (b) Resize window mid-slide close -> settles cleanly in narrow viewport
+        app.tree.selection_clear()
+        t1 = time.perf_counter()
+        while time.perf_counter() - t1 < 0.045:
+            root.update()
+            time.sleep(0.01)
+        root.geometry("840x500+30+30")
+        deadline = time.perf_counter() + 1.8
+        while time.perf_counter() < deadline:
+            root.update()
+            if (
+                root.winfo_width() == 840
+                and not app._resize_overlay.active
+                and not getattr(root, "_window_resizing", False)
+                and app._details_slide_after_id is None
+                and not app._details_overlay.active
+            ):
+                break
+            time.sleep(0.012)
+        assert not app._details_overlay.active
+        assert p.cur_width == 0
+
+        # (c) Withdraw / minimize mid-slide open -> cancels overlay cleanly; deiconify restores settled panel
+        app.tree.selection_set(ids["completed"])
+        t2 = time.perf_counter()
+        while time.perf_counter() - t2 < 0.055:
+            root.update()
+            time.sleep(0.01)
+        root.withdraw()
+        for _ in range(5):
+            root.update()
+            time.sleep(0.01)
+        assert not app._details_overlay.active
+        root.deiconify()
+        root.state("normal")
+        deadline = time.perf_counter() + 1.2
+        while time.perf_counter() < deadline:
+            root.update()
+            if app._details_slide_after_id is None and not app._details_overlay.active and p.cur_width == DETAILS_PANEL_WIDTH:
+                break
+            time.sleep(0.01)
+        assert p.cur_width == DETAILS_PANEL_WIDTH
+        assert p.overlay_mode is True
+        assert not app._details_overlay.active
+        assert len(p.find_all()) == panel_items_baseline
+    finally:
+        _close_app(root, app)
+
+
+def test_details_wrap_memoization_and_paint_surface_fast_shift():
+    import tkinter.font as tkfont
+    from idm_gui.details_panel import build_details_snapshot, paint_details_surface, wrap_lines_to_width
+    from idm_gui.theme import FONT_CODE
+
+    root, app, tmp_dir = _create_app("1280x800+30+30")
+    try:
+        ids = _seed_tasks(app, tmp_dir)
+        # 1. wrap_lines_to_width cache + mutation isolation
+        f_code = tkfont.Font(root=root, font=FONT_CODE)
+        long_url = "https://cdn.example.org/releases/2026/nightly/archive-build-with-long-query?token=xyz1234567890"
+        first = wrap_lines_to_width(long_url, 220, f_code, max_lines=4)
+        first_copy = list(first)
+        first[0] = "MUTATED_LINE"
+
+        orig_measure = f_code.measure
+        measure_calls = [0]
+
+        def spy_measure(s):
+            measure_calls[0] += 1
+            return orig_measure(s)
+
+        f_code.measure = spy_measure  # type: ignore[method-assign]
+        second = wrap_lines_to_width(long_url, 220, f_code, max_lines=4)
+        assert second == first_copy
+        assert measure_calls[0] == 0
+
+        # 2. paint_details_surface fast path across horizontal ox + vertical ph shifts
+        c_fast = tk.Canvas(root, width=1280, height=800, highlightthickness=0)
+        c_cold = tk.Canvas(root, width=1280, height=800, highlightthickness=0)
+        st_fast: dict = {}
+        snap_single = build_details_snapshot(app, [app.queue.get_task(ids["active"])], lang="en")
+        snap_multi = build_details_snapshot(
+            app,
+            [app.queue.get_task(ids["active"]), app.queue.get_task(ids["paused"])],
+            lang="en",
+        )
+
+        # Warm first paint, then shift ox & ph within band, cross ultra_v (<315), then return
+        paint_details_surface(c_fast, st_fast, snap_single, ox=950, oy=16, pw=296, ph=580, dpi=96, overlay_mode=False)
+        t0 = time.perf_counter()
+        for idx in range(40):
+            ox_v = 950 - (idx % 12) * 18
+            ph_v = 430 + (idx % 10) * 18
+            b_fast = paint_details_surface(c_fast, st_fast, snap_single, ox=ox_v, oy=16, pw=296, ph=ph_v, dpi=96, overlay_mode=False)
+        per_call_ms = ((time.perf_counter() - t0) * 1000.0) / 40.0
+        assert per_call_ms < 1.0, f"Expected fast-shift paint_details_surface < 1.0 ms/call, got {per_call_ms:.3f} ms"
+
+        # Cross compact_v/ultra_v threshold and shift back, verify exact equality with cold full paint
+        paint_details_surface(c_fast, st_fast, snap_single, ox=520, oy=20, pw=296, ph=295, dpi=96, overlay_mode=True)
+        b_shifted = paint_details_surface(c_fast, st_fast, snap_single, ox=844, oy=16, pw=296, ph=512, dpi=96, overlay_mode=True)
+        st_cold: dict = {}
+        b_cold = paint_details_surface(c_cold, st_cold, snap_single, ox=844, oy=16, pw=296, ph=512, dpi=96, overlay_mode=True)
+        assert b_shifted == b_cold
+        for key in ("hdr_lbl", "hero_title", "src_box", "src_txt", "btn_primary", "btn_secondary", "btn_copy", "btn_close"):
+            assert c_fast.coords(st_fast["items"][key]) == c_cold.coords(st_cold["items"][key])
+        assert c_fast.itemcget(st_fast["items"]["src_txt"], "text") == c_cold.itemcget(st_cold["items"]["src_txt"], "text")
+
+        # Multi mode shift parity
+        paint_details_surface(c_fast, st_fast, snap_multi, ox=950, oy=16, pw=296, ph=580, dpi=96, overlay_mode=False)
+        bm_shifted = paint_details_surface(c_fast, st_fast, snap_multi, ox=780, oy=16, pw=296, ph=440, dpi=96, overlay_mode=False)
+        st_mcold: dict = {}
+        bm_cold = paint_details_surface(c_cold, st_mcold, snap_multi, ox=780, oy=16, pw=296, ph=440, dpi=96, overlay_mode=False)
+        assert bm_shifted == bm_cold
+        for key in ("hdr_lbl", "hero_title", "multi_hint", "btn_primary", "btn_secondary"):
+            assert c_fast.coords(st_fast["items"][key]) == c_cold.coords(st_mcold["items"][key])
+    finally:
+        _close_app(root, app)

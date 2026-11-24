@@ -40,6 +40,9 @@ DETAILS_CENTER_MIN_W = 420
 _TILE_PIL_CACHE: dict[tuple[str, int, Optional[int]], Any] = {}
 _BTN_PIL_CACHE: dict[tuple[Any, ...], Any] = {}
 _PIL_FONT_CACHE: dict[tuple[str, int, str, int], Any] = {}
+_PIL_FONT_KEY_BY_ID: dict[int, tuple[str, int, str, int]] = {}
+_FONT_MEASURE_CACHE: dict[tuple[Any, str], int] = {}
+_WRAP_CACHE: dict[tuple[str, int, Any, int], tuple[str, ...]] = {}
 
 
 def _hex_rgba(hx: str, a: int = 255) -> tuple[int, int, int, int]:
@@ -69,7 +72,9 @@ def _get_pil_font(family: str, pt: int, weight: str = "normal", dpi: int = 96) -
         f = ImageFont.load_default()
     if len(_PIL_FONT_CACHE) > 64:
         _PIL_FONT_CACHE.clear()
+        _PIL_FONT_KEY_BY_ID.clear()
     _PIL_FONT_CACHE[key] = f
+    _PIL_FONT_KEY_BY_ID[id(f)] = key
     return f
 
 
@@ -78,6 +83,7 @@ class _PilFontMeas:
 
     def __init__(self, pil_font: Any):
         self._f = pil_font
+        self._det_cache_key = ("pil", _PIL_FONT_KEY_BY_ID.get(id(pil_font), (getattr(pil_font, "path", id(pil_font)), getattr(pil_font, "size", 0))))
 
     def measure(self, s: str) -> int:
         try:
@@ -202,17 +208,55 @@ def get_large_ext_tile_pil(ext_label: str, size: int = 52, badge_count: Optional
     return out
 
 
+def _font_cache_key(font_obj: Any) -> Any:
+    ck = getattr(font_obj, "_det_cache_key", None)
+    if ck is not None:
+        return ck
+    if isinstance(font_obj, _PilFontMeas):
+        return font_obj._det_cache_key
+    if hasattr(font_obj, "actual"):
+        try:
+            act = font_obj.actual()
+            tk_obj = getattr(font_obj, "_tk", None) or getattr(font_obj, "tk", None)
+            scaling = round(float(tk_obj.call("tk", "scaling")), 3) if tk_obj is not None else 1.0
+            return ("tk", act.get("family"), act.get("size"), act.get("weight"), act.get("slant"), scaling)
+        except Exception:
+            pass
+    return None
+
+
+def _measure_text_cached(text: str, fk: Any, font_obj: Any) -> int:
+    if fk is not None:
+        mkey = (fk, text)
+        hit = _FONT_MEASURE_CACHE.get(mkey)
+        if hit is not None:
+            return hit
+    try:
+        val = int(font_obj.measure(text))
+    except Exception:
+        val = len(text) * 7
+    if fk is not None:
+        if len(_FONT_MEASURE_CACHE) > 4096:
+            _FONT_MEASURE_CACHE.clear()
+        _FONT_MEASURE_CACHE[mkey] = val
+    return val
+
+
 def wrap_lines_to_width(text: str, max_px: int, font_obj: Any, max_lines: int = 3) -> list[str]:
     """Wraps text cleanly on word boundaries, splitting long tokens char-by-char."""
     raw = (text or "").strip()
     if not raw or max_px <= 16 or max_lines <= 0:
         return [raw] if raw else [""]
 
+    fk = _font_cache_key(font_obj)
+    wkey = (raw, int(max_px), fk, int(max_lines)) if fk is not None else None
+    if wkey is not None:
+        cached = _WRAP_CACHE.get(wkey)
+        if cached is not None:
+            return list(cached)
+
     def _meas(s: str) -> int:
-        try:
-            return int(font_obj.measure(s))
-        except Exception:
-            return len(s) * 7
+        return _measure_text_cached(s, fk, font_obj)
 
     lines: list[str] = []
     cur = ""
@@ -245,7 +289,12 @@ def wrap_lines_to_width(text: str, max_px: int, font_obj: Any, max_lines: int = 
         while last and _meas(last + "…") > max_px:
             last = last[:-1]
         lines[-1] = (last + "…") if last else "…"
-    return lines or [""]
+    out = lines or [""]
+    if wkey is not None:
+        if len(_WRAP_CACHE) > 1024:
+            _WRAP_CACHE.clear()
+        _WRAP_CACHE[wkey] = tuple(out)
+    return out
 
 
 def build_details_snapshot(app: Any, tasks: list[Any], lang: str = "en") -> dict[str, Any]:
@@ -505,13 +554,64 @@ def _ensure_details_pool(canvas: tk.Canvas, state: dict[str, Any], tags: str):
     state.setdefault("fonts", {})
 
 
-def _get_font(canvas: tk.Canvas, state: dict[str, Any], spec: tuple[Any, ...]) -> tkfont.Font:
+def _get_font(canvas: tk.Canvas, state: dict[str, Any], spec: tuple[Any, ...], dpi: int = 96) -> tkfont.Font:
     fonts = state.setdefault("fonts", {})
-    f = fonts.get(spec)
+    key = (spec, int(dpi))
+    f = fonts.get(key)
     if f is None:
         f = tkfont.Font(root=canvas, font=spec)
-        fonts[spec] = f
+        f._det_cache_key = ("tks", id(canvas.tk), spec, int(dpi))  # type: ignore[attr-defined]
+        fonts[key] = f
     return f
+
+
+def _details_snap_sig(snap: dict[str, Any]) -> Any:
+    mode = snap.get("mode", "hidden")
+    if mode == "single":
+        return (
+            "single",
+            snap.get("task_id"),
+            snap.get("filename"),
+            snap.get("ext_label"),
+            snap.get("status_text"),
+            snap.get("status_color"),
+            round(float(snap.get("pct_frac", 0.0)), 4),
+            snap.get("progress_sub"),
+            snap.get("speed_text"),
+            snap.get("time_left_text"),
+            snap.get("size_text"),
+            snap.get("save_to_short"),
+            snap.get("source_url"),
+            snap.get("primary_mode"),
+            snap.get("hdr_title"),
+            snap.get("lbl_speed"),
+            snap.get("lbl_eta"),
+            snap.get("lbl_size"),
+            snap.get("lbl_save"),
+            snap.get("lbl_source"),
+            snap.get("lbl_pause"),
+            snap.get("lbl_resume"),
+            snap.get("lbl_folder"),
+            snap.get("lbl_copied"),
+        )
+    if mode == "multi":
+        return (
+            "multi",
+            snap.get("count"),
+            snap.get("title_text"),
+            snap.get("subtitle_text"),
+            snap.get("total_size_text"),
+            snap.get("downloaded_text"),
+            snap.get("primary_mode"),
+            snap.get("hdr_title"),
+            snap.get("lbl_total_size"),
+            snap.get("lbl_downloaded"),
+            snap.get("lbl_hint"),
+            snap.get("lbl_pause"),
+            snap.get("lbl_resume"),
+            snap.get("lbl_remove"),
+        )
+    return ("hidden",)
 
 
 def paint_details_surface(
@@ -538,12 +638,15 @@ def paint_details_surface(
 
     mode = snap.get("mode", "hidden")
     if mode == "hidden" or pw < 80 or ph < 120 or content_alpha <= 0.02:
-        for k, item in it.items():
-            if isinstance(item, list):
-                for sub in item:
-                    canvas.itemconfigure(sub, state="hidden")
-            else:
-                canvas.itemconfigure(item, state="hidden")
+        state["static_sig"] = None
+        if state.get("prev_visible", True):
+            for k, item in it.items():
+                if isinstance(item, list):
+                    for sub in item:
+                        canvas.itemconfigure(sub, state="hidden")
+                else:
+                    canvas.itemconfigure(item, state="hidden")
+            state["prev_visible"] = False
         return bounds
 
     a = max(0.0, min(1.0, float(content_alpha)))
@@ -554,6 +657,65 @@ def paint_details_surface(
     bot_pad = 10 if ultra_v else (12 if compact_v else 18)
     in_x = ox + pad_x
     in_w = max(40, pw - (pad_x * 2))
+
+    # Bottom button dimensions (pinned cleanly at footer bottom)
+    btn_h = 28 if ultra_v else (30 if compact_v else 34)
+    btn_y = (oy + ph) - bot_pad - btn_h
+
+    static_sig = (
+        tags,
+        int(pw),
+        ultra_v,
+        compact_v,
+        _details_snap_sig(snap),
+        int(dpi),
+        round(a, 3),
+        bool(overlay_mode),
+        bool(copied_active),
+        hover_btn,
+    )
+    if state.get("prev_visible") and state.get("static_sig") == static_sig:
+        dx = ox - state["prev_ox"]
+        dy = oy - state["prev_oy"]
+        if dx or dy:
+            canvas.move(tags, dx, dy)
+        btn_dy = btn_y - (state["prev_btn_y"] + dy)
+        if btn_dy:
+            canvas.move(it["btn_primary"], 0, btn_dy)
+            canvas.move(it["btn_secondary"], 0, btn_dy)
+            if mode == "single":
+                canvas.move(it["btn_copy"], 0, btn_dy)
+        if mode == "single":
+            url_y = oy + state["url_rel_y"]
+            box_max_bot = btn_y - (8 if ultra_v else (10 if compact_v else 14))
+            avail_box_h = max(26 if ultra_v else 32, box_max_bot - url_y)
+            code_line_h = 13 if compact_v else 15
+            pad_box_v = 10 if ultra_v else 14
+            max_url_lines = max(1, min(3 if ultra_v else 5, (avail_box_h - pad_box_v) // code_line_h))
+            if max_url_lines != state["prev_max_url_lines"]:
+                f_code = _get_font(canvas, state, FONT_CODE, dpi=dpi)
+                url_lines = wrap_lines_to_width(snap["source_url"], max(40, in_w - 20), f_code, max_lines=max_url_lines)
+                state["prev_max_url_lines"] = max_url_lines
+                state["prev_url_lines"] = url_lines
+                canvas.itemconfigure(it["src_txt"], text="\n".join(url_lines))
+            else:
+                url_lines = state["prev_url_lines"]
+            box_h = max(26 if ultra_v else 34, min(avail_box_h, len(url_lines) * code_line_h + (10 if ultra_v else 16)))
+            if box_h != state["prev_box_h"]:
+                box_pts = round_rectangle_points(in_x, url_y, in_x + in_w, url_y + box_h, RADIUS_SM)
+                canvas.coords(it["src_box"], *box_pts)
+                state["prev_box_h"] = box_h
+        for k, (rx0, ry0, rx1, ry1) in state["rel_bounds_top"].items():
+            bounds[k] = (ox + rx0, oy + ry0, ox + rx1, oy + ry1)
+        for k, (rx0, rx1) in state["rel_bounds_bot"].items():
+            bounds[k] = (ox + rx0, btn_y, ox + rx1, btn_y + btn_h)
+        state["prev_ox"] = ox
+        state["prev_oy"] = oy
+        state["prev_btn_y"] = btn_y
+        return bounds
+
+    rel_bounds_top: dict[str, tuple[int, int, int, int]] = {}
+    rel_bounds_bot: dict[str, tuple[int, int]] = {}
 
     # 1. Header ("DETAILS" + optional close X when overlay_mode)
     canvas.coords(it["hdr_lbl"], in_x, top_y)
@@ -573,14 +735,11 @@ def paint_details_surface(
         canvas.coords(it["btn_close"], cx1, cy1)
         canvas.itemconfigure(it["btn_close"], image=c_ph, state="normal")
         bounds["close"] = (cx1, cy1, cx1 + cb_sz, cy1 + cb_sz)
+        rel_bounds_top["close"] = (cx1 - ox, cy1 - oy, cx1 - ox + cb_sz, cy1 - oy + cb_sz)
     else:
         canvas.itemconfigure(it["btn_close"], state="hidden")
 
     cur_y = top_y + (18 if ultra_v else (20 if compact_v else 28))
-
-    # Bottom button dimensions (pinned cleanly at footer bottom)
-    btn_h = 28 if ultra_v else (30 if compact_v else 34)
-    btn_y = (oy + ph) - bot_pad - btn_h
 
     if mode == "single":
         tile_sz = 36 if ultra_v else (40 if compact_v else 52)
@@ -591,7 +750,7 @@ def paint_details_surface(
         tx = in_x + tile_sz + (10 if ultra_v else 12)
         t_avail_w = max(40, (in_x + in_w) - tx)
         f_name_spec = (FONT_DISPLAY, 10 if compact_v else 11, "bold")
-        f_name = _get_font(canvas, state, f_name_spec)
+        f_name = _get_font(canvas, state, f_name_spec, dpi=dpi)
         name_lines = wrap_lines_to_width(snap["filename"], t_avail_w, f_name, max_lines=2 if compact_v else 3)
         name_txt = "\n".join(name_lines)
         canvas.coords(it["hero_title"], tx, cur_y + 1)
@@ -644,8 +803,9 @@ def paint_details_surface(
         cur_y += (6 if ultra_v else (8 if compact_v else 14))
 
         # Key-value rows (Speed, Time left, Size, Save to)
-        f_lbl = _get_font(canvas, state, (FONT_FAMILY, 9))
-        f_val = _get_font(canvas, state, (FONT_DISPLAY, 9, "bold"))
+        f_lbl = _get_font(canvas, state, (FONT_FAMILY, 9), dpi=dpi)
+        f_lbl_key = _font_cache_key(f_lbl)
+        f_val = _get_font(canvas, state, (FONT_DISPLAY, 9, "bold"), dpi=dpi)
         kv_rows = [
             (snap["lbl_speed"], snap["speed_text"]),
             (snap["lbl_eta"], snap["time_left_text"]),
@@ -656,7 +816,7 @@ def paint_details_surface(
         for idx, (kl, kv) in enumerate(kv_rows):
             canvas.coords(it["kv_lbls"][idx], in_x, cur_y)
             canvas.itemconfigure(it["kv_lbls"][idx], text=kl, fill=_fade_hex(THEME["text_muted"], a), state="normal")
-            kl_w = int(f_lbl.measure(kl))
+            kl_w = _measure_text_cached(kl, f_lbl_key, f_lbl)
             val_max_w = max(40, in_w - kl_w - 12)
             disp_v = wrap_lines_to_width(kv, val_max_w, f_val, max_lines=1)[0]
             canvas.coords(it["kv_vals"][idx], in_x + in_w, cur_y)
@@ -686,14 +846,18 @@ def paint_details_surface(
             canvas.itemconfigure(it["copied_badge"], state="hidden")
 
         cur_y += (12 if ultra_v else (14 if compact_v else 18))
+        state["url_rel_y"] = cur_y - oy
         box_max_bot = btn_y - (8 if ultra_v else (10 if compact_v else 14))
         avail_box_h = max(26 if ultra_v else 32, box_max_bot - cur_y)
-        f_code = _get_font(canvas, state, FONT_CODE)
+        f_code = _get_font(canvas, state, FONT_CODE, dpi=dpi)
         code_line_h = 13 if compact_v else 15
         pad_box_v = 10 if ultra_v else 14
         max_url_lines = max(1, min(3 if ultra_v else 5, (avail_box_h - pad_box_v) // code_line_h))
         url_lines = wrap_lines_to_width(snap["source_url"], max(40, in_w - 20), f_code, max_lines=max_url_lines)
         box_h = max(26 if ultra_v else 34, min(avail_box_h, len(url_lines) * code_line_h + (10 if ultra_v else 16)))
+        state["prev_max_url_lines"] = max_url_lines
+        state["prev_url_lines"] = url_lines
+        state["prev_box_h"] = box_h
         box_pts = round_rectangle_points(in_x, cur_y, in_x + in_w, cur_y + box_h, RADIUS_SM)
         canvas.coords(it["src_box"], *box_pts)
         canvas.itemconfigure(
@@ -732,6 +896,7 @@ def paint_details_surface(
         canvas.itemconfigure(it["btn_primary"], image=p_ph, state="normal")
         if p_state != "disabled":
             bounds["primary"] = (in_x, btn_y, in_x + prim_w, btn_y + btn_h)
+            rel_bounds_bot["primary"] = (in_x - ox, in_x - ox + prim_w)
 
         sec_x = in_x + prim_w + gap
         s_ph = _get_faded_btn_photo(
@@ -740,6 +905,7 @@ def paint_details_surface(
         canvas.coords(it["btn_secondary"], sec_x, btn_y)
         canvas.itemconfigure(it["btn_secondary"], image=s_ph, state="normal")
         bounds["secondary"] = (sec_x, btn_y, sec_x + sec_w, btn_y + btn_h)
+        rel_bounds_bot["secondary"] = (sec_x - ox, sec_x - ox + sec_w)
 
         copy_x = sec_x + sec_w + gap
         copy_icon = "clear" if copied_active else "copy"
@@ -749,6 +915,7 @@ def paint_details_surface(
         canvas.coords(it["btn_copy"], copy_x, btn_y)
         canvas.itemconfigure(it["btn_copy"], image=cp_ph, state="normal")
         bounds["copy"] = (copy_x, btn_y, copy_x + copy_w, btn_y + btn_h)
+        rel_bounds_bot["copy"] = (copy_x - ox, copy_x - ox + copy_w)
 
     else:
         # Multi-select summary view
@@ -769,7 +936,7 @@ def paint_details_surface(
         canvas.itemconfigure(it["hero_dot"], state="hidden")
         sub_txt = snap.get("subtitle_text", "")
         if sub_txt:
-            f_stat = _get_font(canvas, state, (FONT_DISPLAY, 9))
+            f_stat = _get_font(canvas, state, (FONT_DISPLAY, 9), dpi=dpi)
             sub_fit = wrap_lines_to_width(sub_txt, max(40, (in_x + in_w) - tx), f_stat, max_lines=2)
             canvas.coords(it["hero_status"], tx, cur_y + 30)
             canvas.itemconfigure(
@@ -806,7 +973,7 @@ def paint_details_surface(
                 canvas.itemconfigure(it["kv_vals"][idx], state="hidden")
 
         cur_y += (4 if ultra_v else 6)
-        f_hint = _get_font(canvas, state, (FONT_FAMILY, 9))
+        f_hint = _get_font(canvas, state, (FONT_FAMILY, 9), dpi=dpi)
         hint_lines = wrap_lines_to_width(snap["lbl_hint"], in_w, f_hint, max_lines=2 if ultra_v else 3)
         canvas.coords(it["multi_hint"], in_x, cur_y)
         canvas.itemconfigure(
@@ -836,6 +1003,7 @@ def paint_details_surface(
         canvas.itemconfigure(it["btn_primary"], image=p_ph, state="normal")
         if p_state != "disabled":
             bounds["primary"] = (in_x, btn_y, in_x + prim_w, btn_y + btn_h)
+            rel_bounds_bot["primary"] = (in_x - ox, in_x - ox + prim_w)
 
         sec_x = in_x + prim_w + gap
         r_ph = _get_faded_btn_photo(
@@ -844,7 +1012,15 @@ def paint_details_surface(
         canvas.coords(it["btn_secondary"], sec_x, btn_y)
         canvas.itemconfigure(it["btn_secondary"], image=r_ph, state="normal")
         bounds["secondary"] = (sec_x, btn_y, sec_x + sec_w, btn_y + btn_h)
+        rel_bounds_bot["secondary"] = (sec_x - ox, sec_x - ox + sec_w)
 
+    state["static_sig"] = static_sig
+    state["prev_visible"] = True
+    state["prev_ox"] = ox
+    state["prev_oy"] = oy
+    state["prev_btn_y"] = btn_y
+    state["rel_bounds_top"] = rel_bounds_top
+    state["rel_bounds_bot"] = rel_bounds_bot
     return bounds
 
 
@@ -1392,6 +1568,7 @@ class LiquidGlassDetailsPanel(tk.Canvas):
     def refresh_surfaces(self, force: bool = False):
         self._panel_cache_key = None
         self._bg_alpha_key = None
+        self._paint_state.pop("static_sig", None)
         if force:
             self._paint_state.get("photos", {}).clear()
         self._redraw_bg(force=True)
