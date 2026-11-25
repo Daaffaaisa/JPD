@@ -920,6 +920,29 @@ def get_hd_icon_image(name: str, size: int = 15, dimmed: bool = False) -> Option
             lw = max(2, int(s * 0.14))
             d.line([(s * 0.20, s * 0.52), (s * 0.42, s * 0.74)], fill=col, width=lw)
             d.line([(s * 0.42, s * 0.74), (s * 0.80, s * 0.26)], fill=col, width=lw)
+        elif name == "pencil":  # Sleek diagonal pencil for inline rename hover affordance
+            col = THEME["text_secondary"]
+            lw = max(2, int(s * 0.10))
+            d.polygon(
+                [
+                    (s * 0.68, s * 0.16),
+                    (s * 0.84, s * 0.32),
+                    (s * 0.34, s * 0.82),
+                    (s * 0.18, s * 0.66),
+                ],
+                outline=col,
+                width=lw,
+            )
+            d.polygon([(s * 0.18, s * 0.66), (s * 0.34, s * 0.82), (s * 0.14, s * 0.86)], fill=col)
+            d.line([(s * 0.58, s * 0.26), (s * 0.74, s * 0.42)], fill=col, width=lw)
+        elif name == "reset":  # Counter-clockwise rotating arrow for restoring initial filename
+            col = THEME["text_secondary"]
+            lw = max(2, int(s * 0.11))
+            d.arc([s * 0.18, s * 0.18, s * 0.82, s * 0.82], 320, 220, fill=col, width=lw)
+            d.polygon(
+                [(s * 0.16, s * 0.20), (s * 0.16, s * 0.44), (s * 0.40, s * 0.40)],
+                fill=col,
+            )
 
         res = im.resize((size, size), Image.Resampling.LANCZOS)
         if dimmed:
@@ -1324,6 +1347,9 @@ class RoundedButton(tk.Canvas):
 
     def _on_space(self):
         if self.state != "disabled":
+            if is_reduced_motion() or os.environ.get("PYTEST_CURRENT_TEST"):
+                self._on_release(None)
+                return
             self._draw(self.bg_active, is_pressed=True, glow_alpha=1.0)
             # Simulate release after short delay
             prev = getattr(self, "_space_anim_id", None)

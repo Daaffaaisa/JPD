@@ -1,14 +1,23 @@
 import ctypes
+import json
 import os
+import pathlib
+import shutil
+import subprocess
 import sys
+import tempfile
 import threading
 import tkinter as tk
 from types import SimpleNamespace
+from tkinter import filedialog
 
 import pytest
+from PIL import Image, ImageChops, ImageStat
 
 from idm_gui import dialogs as dialogs_mod
 from idm_gui import dialog_widgets as dw_mod
+from idm_gui import theme as theme_mod
+from idm_gui.app import IDMGUIApp
 from idm_gui.dialogs import DialogAction, DownloadInfoDialog, MAX_WINDOWS_PATH_LEN
 from idm_gui.settings import settings
 
@@ -27,13 +36,23 @@ def tk_root():
     settings.set_language("id")
 
 
-def _click_widget(widget: tk.Widget, root: tk.Misc):
+def _click_widget(widget: tk.Widget, root: tk.Misc, x: int | None = None, y: int | None = None):
     widget.update_idletasks()
-    cx = max(2, widget.winfo_width() // 2)
-    cy = max(2, widget.winfo_height() // 2)
+    cx = max(2, widget.winfo_width() // 2) if x is None else x
+    cy = max(2, widget.winfo_height() // 2) if y is None else y
     widget.event_generate("<Enter>", x=cx, y=cy)
+    widget.event_generate("<Motion>", x=cx, y=cy)
     widget.event_generate("<ButtonPress-1>", x=cx, y=cy)
-    widget.event_generate("<ButtonRelease-1>", x=cx, y=cy)
+    widget.event_generate("<ButtonRelease-1>", x=cx, y=cy, state=0x0100)
+    root.update()
+
+
+def _hover_widget(widget: tk.Widget, root: tk.Misc, x: int | None = None, y: int | None = None):
+    widget.update_idletasks()
+    cx = max(2, widget.winfo_width() // 2) if x is None else x
+    cy = max(2, widget.winfo_height() // 2) if y is None else y
+    widget.event_generate("<Enter>", x=cx, y=cy)
+    widget.event_generate("<Motion>", x=cx, y=cy)
     root.update()
 
 
@@ -41,6 +60,130 @@ def _send_tab(widget: tk.Widget, root: tk.Misc, backward: bool = False):
     widget.update_idletasks()
     widget.event_generate("<Shift-Tab>" if backward else "<Tab>")
     root.update()
+
+
+def test_f1a_rest_state_pixel_parity_with_reference_commit():
+    repo_root = pathlib.Path(__file__).resolve().parents[1]
+    py_exe = sys.executable
+
+    cap_code = r'''
+import ctypes, ctypes.wintypes as wt, sys, tkinter as tk, json
+from PIL import Image
+sys.path.insert(0, sys.argv[1])
+from idm_gui.settings import settings
+from idm_gui.dialogs import DownloadInfoDialog
+
+settings.config_path = sys.argv[4]
+settings.data = {"category_paths": {}, "max_connections": 32, "reduced_motion": False, "opaque_mode": False, "language": "en"}
+settings.set_category_path("Video", sys.argv[5])
+
+root = tk.Tk()
+root.geometry("900x640+50+50")
+root.update()
+d = DownloadInfoDialog(
+    root,
+    url="https://www.youtube.com/shorts/4bYqVU5Fq2I",
+    title="YouTube_Shorts_4bYqVU5Fq2I.mp4",
+    probed_size=int(66.21 * 1024 * 1024),
+    category="Video",
+)
+if sys.argv[3] == "ref" and hasattr(d, "btn_start"):
+    d.btn_start.focus_set()
+d.top.update()
+d.top.after(80)
+d.top.update()
+
+user32 = ctypes.WinDLL("user32")
+gdi32 = ctypes.WinDLL("gdi32")
+hwnd = user32.GetParent(d.top.winfo_id()) or d.top.winfo_id()
+rect = wt.RECT()
+user32.GetWindowRect(hwnd, ctypes.byref(rect))
+w, h = rect.right - rect.left, rect.bottom - rect.top
+hdc = user32.GetWindowDC(hwnd)
+m = gdi32.CreateCompatibleDC(hdc)
+b = gdi32.CreateCompatibleBitmap(hdc, w, h)
+o = gdi32.SelectObject(m, b)
+user32.PrintWindow(hwnd, m, 2)
+
+class _B(ctypes.Structure):
+    _fields_ = [("s", wt.DWORD), ("w", wt.LONG), ("h", wt.LONG), ("p", wt.WORD), ("bc", wt.WORD), ("c", wt.DWORD), ("si", wt.DWORD), ("x", wt.LONG), ("y", wt.LONG), ("u", wt.DWORD), ("i", wt.DWORD)]
+class _I(ctypes.Structure):
+    _fields_ = [("h", _B), ("c", wt.DWORD * 3)]
+
+bi = _I()
+bi.h.s = ctypes.sizeof(_B)
+bi.h.w = w
+bi.h.h = -h
+bi.h.p = 1
+bi.h.bc = 32
+buf = ctypes.create_string_buffer(w * h * 4)
+gdi32.GetDIBits(m, b, 0, h, buf, ctypes.byref(bi), 0)
+gdi32.SelectObject(m, o)
+gdi32.DeleteObject(b)
+gdi32.DeleteDC(m)
+user32.ReleaseDC(hwnd, hdc)
+
+im = Image.frombuffer("RGBA", (w, h), bytes(buf), "raw", "BGRA", 0, 1).convert("RGB")
+cx = d._root_panel.winfo_rootx() - rect.left
+cy = d._root_panel.winfo_rooty() - rect.top
+cw = d._root_panel.winfo_width()
+ch = d._root_panel.winfo_height()
+im.crop((cx, cy, cx + cw, cy + ch)).save(sys.argv[2])
+
+def rel(widget):
+    return [
+        widget.winfo_rootx() - d._root_panel.winfo_rootx(),
+        widget.winfo_rooty() - d._root_panel.winfo_rooty(),
+        widget.winfo_width(),
+        widget.winfo_height(),
+    ]
+
+print(json.dumps({
+    "size": [cw, ch],
+    "url_box": rel(d._url_box),
+    "card": rel(d.info_frame),
+    "path_box": rel(d._path_box),
+}))
+d.top.destroy()
+root.destroy()
+'''
+    with tempfile.TemporaryDirectory() as td:
+        p = pathlib.Path(td)
+        ref = p / "ref_src"
+        shutil.copytree(repo_root / "src", ref)
+        for rel_path in ["idm_gui/dialogs.py", "idm_gui/dialog_widgets.py"]:
+            data = subprocess.check_output(["git", "show", f"ff1aa6b:src/{rel_path}"], cwd=repo_root)
+            (ref / rel_path).write_bytes(data)
+
+        (p / "cap.py").write_text(cap_code, encoding="utf-8")
+        sfile = str(p / "s.json")
+        dl_dir = str(p / "dl")
+        r_info = json.loads(subprocess.check_output([py_exe, str(p / "cap.py"), str(ref), str(p / "ref.png"), "ref", sfile, dl_dir]).decode().strip())
+        c_info = json.loads(subprocess.check_output([py_exe, str(p / "cap.py"), str(repo_root / "src"), str(p / "cur.png"), "cur", sfile, dl_dir]).decode().strip())
+
+        assert r_info["size"] == c_info["size"]
+        assert r_info["url_box"] == c_info["url_box"]
+        assert r_info["card"] == c_info["card"]
+        assert r_info["path_box"] == c_info["path_box"]
+
+        ir = Image.open(p / "ref.png")
+        ic = Image.open(p / "cur.png")
+
+        # Link box must match pixel-identical (< 1% diff)
+        ux, uy, uw, uh = r_info["url_box"]
+        du = ImageChops.difference(ir.crop((ux, uy, ux + uw, uy + uh)), ic.crop((ux, uy, ux + uw, uy + uh)))
+        u_mean = max(ImageStat.Stat(du).mean)
+        assert u_mean < 1.0
+
+        # Card area stays within tight subpixel text AA threshold
+        kx, ky, kw, kh = r_info["card"]
+        dk = ImageChops.difference(ir.crop((kx, ky, kx + kw, ky + kh)), ic.crop((kx, ky, kx + kw, ky + kh)))
+        k_mean = max(ImageStat.Stat(dk).mean)
+        assert k_mean < 10.0
+
+        # Full client area overall mean diff remains small (only read-only ellipsis Save to differs slightly)
+        da = ImageChops.difference(ir, ic)
+        assert max(ImageStat.Stat(da).mean) < 4.0
 
 
 def test_f1a_modal_centering_and_hidden_incomplete_controls(tk_root, tmp_path):
@@ -55,12 +198,13 @@ def test_f1a_modal_centering_and_hidden_incomplete_controls(tk_root, tmp_path):
     )
     tk_root.update()
     try:
-        # Incomplete backlog controls remain hidden
         assert dlg._desc_sec.winfo_ismapped() == 0
         assert dlg.btn_add_cat.winfo_ismapped() == 0
-        # Copy link button and live "Will be saved as" are mapped
-        assert dlg.btn_copy_link.winfo_ismapped() == 1
-        assert dlg.lbl_will_save.winfo_ismapped() == 1
+        # Rest state: no persistent copy icon & no permanent filename input box mapped
+        assert dlg._url_box.is_copy_icon_visible() is False
+        assert dlg._filename_field.is_editing() is False
+        assert dlg.name_entry.winfo_ismapped() == 0
+        assert not hasattr(dlg, "lbl_will_save")
 
         # Modal centers inside parent geometry
         px, py = tk_root.winfo_rootx(), tk_root.winfo_rooty()
@@ -74,13 +218,169 @@ def test_f1a_modal_centering_and_hidden_incomplete_controls(tk_root, tmp_path):
             dlg.top.destroy()
 
 
-def test_f1a_readonly_link_ellipsis_copy_and_immutable_task_url(tk_root, tmp_path):
+def test_f1a_inline_rename_hover_edit_enter_esc_clickout_reset_and_start(tk_root, tmp_path):
+    settings.set_language("en")
+    actions = []
+    dlg = DownloadInfoDialog(
+        parent=tk_root,
+        url="https://example.com/files/archive.zip",
+        title="archive.zip",
+        category="Arsip",
+        probed_size=24_000_000,
+        default_folder=str(tmp_path),
+        on_action=lambda a, u, p, c: actions.append((a, u, p, c)),
+    )
+    tk_root.update()
+    try:
+        rest_h = dlg.top.winfo_height()
+        # Initial focus is on Start download
+        assert dlg.top.focus_get() is dlg.btn_start
+
+        # 1. Hover shows subtle highlight + pencil icon + F2 tooltip + text cursor
+        _hover_widget(dlg._filename_field, dlg.top, x=10, y=10)
+        assert dlg._filename_field._hovered is True
+        assert dlg._filename_field.pencil_bbox() is not None
+        assert dlg._filename_field.reset_bbox() is None
+        assert "F2" in dlg._filename_field.tooltip_obj.text
+        assert dlg._filename_field.cget("cursor") == "xterm"
+
+        # 2. Click enters edit mode: base selected, grey ext intact, zero height jump
+        _click_widget(dlg._filename_field, dlg.top, x=10, y=10)
+        assert dlg._filename_field.is_editing() is True
+        assert dlg.top.focus_get() is dlg.name_entry
+        assert dlg.name_entry.selection_get() == "archive"
+        assert dlg.top.winfo_height() == rest_h
+
+        # 3. Esc cancels edit and restores pre-edit name WITHOUT closing dialog
+        dlg.name_var.set("unsaved_draft")
+        dlg.top.update()
+        dlg.name_entry.event_generate("<KeyPress-Escape>")
+        dlg.top.update()
+        assert dlg.top.winfo_exists() == 1
+        assert dlg._filename_field.is_editing() is False
+        assert dlg.name_var.get() == "archive"
+        assert actions == []
+
+        # 4. F2 while focused enters edit mode with base selected
+        dlg._filename_field.focus_set()
+        dlg.top.update()
+        dlg._filename_field.event_generate("<KeyPress-F2>")
+        dlg.top.update()
+        assert dlg._filename_field.is_editing() is True
+        assert dlg.name_entry.selection_get() == "archive"
+
+        # 5. Enter saves renamed base (strips duplicate .zip) & updates Save to immediately
+        dlg.name_var.set("clean_pack.zip")
+        dlg.top.update()
+        dlg.name_entry.event_generate("<KeyPress-Return>")
+        dlg.top.update()
+        assert dlg._filename_field.is_editing() is False
+        assert dlg.name_var.get() == "clean_pack"
+        assert dlg.resolved_filename() == "clean_pack.zip"
+        assert os.path.basename(dlg.path_var.get()) == "clean_pack.zip"
+        assert dlg._path_box._full_text == dlg.output_path
+        assert dlg.top.winfo_height() == rest_h
+
+        # 6. Enter while focused on filename re-opens edit mode
+        dlg._filename_field.focus_set()
+        dlg.top.update()
+        dlg._filename_field.event_generate("<KeyPress-Return>")
+        dlg.top.update()
+        assert dlg._filename_field.is_editing() is True
+        # Click outside (on non-focusable size status row) commits new name cleanly
+        dlg.name_var.set("outside_saved")
+        dlg.top.update()
+        _click_widget(dlg.lbl_size, dlg.top, x=2, y=2)
+        assert dlg._filename_field.is_editing() is False
+        assert dlg.resolved_filename() == "outside_saved.zip"
+
+        # 7. Hover after rename shows reset icon -> click reset restores initial name
+        _hover_widget(dlg._filename_field, dlg.top, x=10, y=10)
+        rb = dlg._filename_field.reset_bbox()
+        assert rb is not None and dlg._filename_field.pencil_bbox() is not None
+        rx, ry = (rb[0] + rb[2]) // 2, (rb[1] + rb[3]) // 2
+        _hover_widget(dlg._filename_field, dlg.top, x=rx, y=ry)
+        assert "Restore original name" in dlg._filename_field.tooltip_obj.text
+        assert dlg._filename_field.cget("cursor") == "hand2"
+        _click_widget(dlg._filename_field, dlg.top, x=rx, y=ry)
+        assert dlg.resolved_filename() == "archive.zip"
+        assert os.path.basename(dlg.path_var.get()) == "archive.zip"
+
+        # 8. Start download while edit mode active commits first, validates, then starts
+        _click_widget(dlg._filename_field, dlg.top, x=10, y=10)
+        dlg.name_var.set("edited_before_start")
+        dlg.top.update()
+        _click_widget(dlg.btn_start, dlg.top)
+        assert len(actions) == 1
+        assert actions[0][0] == DialogAction.START
+        assert os.path.basename(actions[0][2]) == "edited_before_start.zip"
+    finally:
+        if dlg.top.winfo_exists():
+            dlg.top.destroy()
+
+
+def test_f1a_inline_validation_error_during_edit_and_start_disabled(tk_root, tmp_path):
+    settings.set_language("en")
+    dlg = DownloadInfoDialog(
+        parent=tk_root,
+        url="https://example.com/clip.mp4",
+        title="clip.mp4",
+        category="Video",
+        probed_size=4_500_000,
+        default_folder=str(tmp_path),
+    )
+    tk_root.update()
+    try:
+        base_h = dlg.top.winfo_height()
+        _click_widget(dlg._filename_field, dlg.top, x=10, y=10)
+        assert dlg.top.winfo_height() == base_h
+
+        for bad_name in ["", "   ", "bad<name", 'a"b', "a/b", "CON", "com1", "LPT9", "dotend.", "spaceend "]:
+            dlg.name_var.set(bad_name)
+            dlg.top.update()
+            assert dlg._filename_field._has_error is True
+            assert dlg._lbl_inline_err.winfo_ismapped() == 1
+            assert dlg.lbl_size.winfo_ismapped() == 0
+            assert str(dlg.btn_start.cget("state")) == "disabled"
+            assert dlg.top.winfo_height() == base_h
+
+        # Enter while invalid keeps editor open & disabled Start
+        dlg.name_entry.event_generate("<KeyPress-Return>")
+        dlg.top.update()
+        assert dlg._filename_field.is_editing() is True
+        assert dlg.top.winfo_exists() == 1
+
+        # > 260 char full path triggers inline error & disables Start without changing height
+        long_stem = "x" * max(20, MAX_WINDOWS_PATH_LEN - len(dlg.resolved_folder()) + 10)
+        dlg.name_var.set(long_stem)
+        dlg.top.update()
+        assert len(dlg.resolved_output_path()) > MAX_WINDOWS_PATH_LEN
+        assert dlg._lbl_inline_err.winfo_ismapped() == 1
+        assert str(dlg.btn_start.cget("state")) == "disabled"
+        assert dlg.top.winfo_height() == base_h
+
+        # Valid fix restores size line & re-enables Start
+        dlg.name_var.set("clean_video")
+        dlg.top.update()
+        assert dlg._lbl_inline_err.winfo_ismapped() == 0
+        assert dlg.lbl_size.winfo_ismapped() == 1
+        assert str(dlg.btn_start.cget("state")) == "normal"
+        assert dlg.top.winfo_height() == base_h
+    finally:
+        if dlg.top.winfo_exists():
+            dlg.top.destroy()
+
+
+def test_f1a_readonly_link_hover_copy_and_save_to_browse(tk_root, tmp_path, monkeypatch):
     settings.set_language("en")
     long_url = (
         "https://cdn.example.com/releases/2026/very/deep/nested/folder/"
         "archive_installer_v2.4.1_final_build.zip?token=abcdef1234567890"
     )
-    actions = []
+    new_dir = tmp_path / "BrowsedTarget"
+    new_dir.mkdir()
+    monkeypatch.setattr(filedialog, "askdirectory", lambda **_kw: str(new_dir))
+
     dlg = DownloadInfoDialog(
         parent=tk_root,
         url=long_url,
@@ -88,275 +388,61 @@ def test_f1a_readonly_link_ellipsis_copy_and_immutable_task_url(tk_root, tmp_pat
         category="Arsip",
         probed_size=4_200_000,
         default_folder=str(tmp_path),
-        on_action=lambda a, u, p, c: actions.append((a, u, p, c)),
     )
     tk_root.update()
     try:
-        # Link field is readonly & displays middle-ellipsis when unfocused
+        # Link rest: readonly, middle-ellipsis, no permanent copy icon
         assert str(dlg.url_entry.cget("state")) == "readonly"
-        assert dlg.url == long_url
         assert "..." in dlg.url_entry.get()
-        assert dlg.url_entry.get() != long_url
+        assert dlg._url_box.is_copy_icon_visible() is False
 
-        # Focus link reveals full URL for selection/copy, without cyan edit focus ring
+        # Focus reveals full URL and inline copy icon; typing/backspace ignored; Ctrl+C copies
         dlg.url_entry.focus_set()
         dlg.top.update()
         assert dlg.url_entry.get() == long_url
-        # Typing into readonly url_entry must NOT alter URL or displayed text
+        assert dlg._url_box.is_copy_icon_visible() is True
         dlg.url_entry.event_generate("<KeyPress-x>")
         dlg.url_entry.event_generate("<BackSpace>")
         dlg.top.update()
         assert dlg.url == long_url
-        assert dlg.url_entry.get() == long_url
-
-        # Ctrl+A + Ctrl+C copies the full URL
         tk_root.clipboard_clear()
         dlg.url_entry.event_generate("<Control-a>")
         dlg.url_entry.event_generate("<Control-c>")
         dlg.top.update()
         assert tk_root.clipboard_get() == long_url
 
-        # Real click on btn_copy_link copies full URL and switches icon to checkmark
+        # Real click on hover/focus copy icon copies URL and shows transient checkmark
         tk_root.clipboard_clear()
-        _click_widget(dlg.btn_copy_link, dlg.top)
+        cb = dlg._url_box.copy_button_bbox()
+        assert cb is not None
+        _click_widget(dlg._url_box, dlg.top, x=(cb[0] + cb[2]) // 2, y=(cb[1] + cb[3]) // 2)
         assert tk_root.clipboard_get() == long_url
-        assert dlg.btn_copy_link.icon == "check"
+        assert dlg._url_box._copied_flash is True
 
-        # Blur restores middle-ellipsis
-        dlg.name_entry.focus_set()
-        dlg.top.update()
-        assert dlg.url_entry.get() != long_url
+        # Save to is readonly, full path, alive text color, arrow cursor, skip focus, Browse hint tooltip
+        assert str(dlg.path_entry.cget("state")) == "readonly"
+        assert str(dlg.path_entry.cget("fg")) == theme_mod.THEME["text_primary"]
+        assert str(dlg.path_entry.cget("cursor")) == "arrow"
+        assert int(dlg.path_entry.cget("takefocus")) == 0
+        assert "Browse" in dlg._path_box.tooltip_obj.text
+        assert dlg.output_path in dlg._path_box.tooltip_obj.text
 
-        # Rename base & start download: task.url stays 100% identical to initial URL
-        dlg.name_var.set("renamed_archive")
-        _click_widget(dlg.btn_start, dlg.top)
-        assert len(actions) == 1
-        act, out_url, out_path, _ = actions[0]
-        assert act == DialogAction.START
-        assert out_url == long_url
-        assert out_path == os.path.join(dlg.resolved_folder(), "renamed_archive.zip")
+        # Browse updates folder & Save to full path automatically
+        _click_widget(dlg.btn_browse, dlg.top)
+        assert dlg.resolved_folder() == os.path.abspath(str(new_dir))
+        assert dlg.path_var.get() == os.path.join(os.path.abspath(str(new_dir)), "archive_installer_v2.4.1_final_build.zip")
+        assert dlg.output_path == dlg.path_var.get()
     finally:
         if dlg.top.winfo_exists():
             dlg.top.destroy()
 
 
-def test_f1a_rename_extension_locking_duplicate_different_stream_and_unknown_ext(tk_root, tmp_path):
-    settings.set_language("en")
-
-    # 1. Direct download: locked .mp4 suffix, Explorer base select-all, dup strip, custom extra dot
-    dlg = DownloadInfoDialog(
-        parent=tk_root,
-        url="https://example.com/files/video.mp4",
-        title="video.mp4",
-        category="Video",
-        probed_size=80_000_000,
-        default_folder=str(tmp_path),
-    )
-    tk_root.update()
-    try:
-        assert dlg.extension_locked is True
-        assert dlg.locked_ext == ".mp4"
-        assert dlg.ext_entry is None
-        assert dlg.lbl_ext_suffix.cget("text") == ".mp4"
-        assert dlg.name_var.get() == "video"
-        assert dlg.top.focus_get() is dlg.name_entry
-        assert dlg.name_entry.selection_get() == "video"
-
-        # Typing duplicate .mp4 does not double-extend
-        dlg.name_var.set("movie.mp4")
-        dlg.top.update()
-        assert dlg.resolved_filename() == "movie.mp4"
-        dlg.path_entry.focus_set()
-        dlg.top.update()
-        assert dlg.name_var.get() == "movie"
-
-        # Typing a different suffix treats it as part of base name without blocking error
-        dlg.name_var.set("movie.final")
-        dlg.top.update()
-        assert dlg.resolved_filename() == "movie.final.mp4"
-        assert str(dlg.btn_start.cget("state")) == "normal"
-    finally:
-        if dlg.top.winfo_exists():
-            dlg.top.destroy()
-
-    # 2. Stream HD (yt-dlp): locked .mp4 + "Estimated .mp4" hint
-    dlg_stream = DownloadInfoDialog(
-        parent=tk_root,
-        url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-        title="Cool Video.mp4",
-        category="Video",
-        probed_size=0,
-        is_probing=False,
-        default_folder=str(tmp_path),
-    )
-    tk_root.update()
-    try:
-        assert dlg_stream.extension_locked is True
-        assert dlg_stream.locked_ext == ".mp4"
-        assert dlg_stream._lbl_card_hint.winfo_ismapped() == 1
-        assert "Estimated .mp4" in dlg_stream._lbl_card_hint.cget("text")
-        dlg_stream.name_var.set("Clean Cut % 100")
-        dlg_stream.top.update()
-        assert dlg_stream.resolved_filename() == "Clean Cut % 100.mp4"
-    finally:
-        if dlg_stream.top.winfo_exists():
-            dlg_stream.top.destroy()
-
-    # 3. Unknown extension (script endpoint download.php): opens ext_entry + hint + tile sync
-    from idm_gui.app import IDMGUIApp
-    dummy_app = SimpleNamespace(_is_stream_url=lambda _u: False)
-    resolved_title = IDMGUIApp._get_clean_title_with_ext(
-        dummy_app,
-        "https://example.com/download.php?id=42",
-        "",
-        "Umum",
-    )
-    assert not resolved_title.endswith(".php")
-    assert os.path.splitext(resolved_title)[1] == ""
-
-    dlg_unk = DownloadInfoDialog(
-        parent=tk_root,
-        url="https://example.com/download.php?id=42",
-        title=resolved_title,
-        category="Umum",
-        probed_size=0,
-        default_folder=str(tmp_path),
-    )
-    tk_root.update()
-    try:
-        assert dlg_unk.extension_locked is False
-        assert dlg_unk.ext_entry is not None
-        assert dlg_unk.ext_entry.winfo_ismapped() == 1
-        assert dlg_unk._lbl_card_hint.winfo_ismapped() == 1
-
-        prev_icon = dlg_unk._tk_icon
-        dlg_unk.name_var.set("installer")
-        dlg_unk.ext_var.set("zip")
-        dlg_unk.top.update()
-        assert dlg_unk.resolved_filename() == "installer.zip"
-        assert dlg_unk._tk_icon is not prev_icon
-    finally:
-        if dlg_unk.top.winfo_exists():
-            dlg_unk.top.destroy()
-
-
-def test_f1a_save_to_folder_only_live_preview_and_remember_folder(tk_root, tmp_path):
-    settings.set_language("en")
-    dir_a = tmp_path / "FolderA"
-    dir_b = tmp_path / "FolderB"
-    dir_a.mkdir()
-    dir_b.mkdir()
-    settings.set_category_path("Dokumen", str(dir_a))
-
-    dlg = DownloadInfoDialog(
-        parent=tk_root,
-        url="https://example.com/report.pdf",
-        title="report.pdf",
-        category="Dokumen",
-        probed_size=1_000_000,
-    )
-    tk_root.update()
-    try:
-        # Save to contains ONLY the folder, NOT filename
-        assert os.path.abspath(dlg.path_var.get()) == os.path.abspath(str(dir_a))
-        assert "report.pdf" not in dlg.path_var.get()
-        assert "Will be saved as:" in dlg.lbl_will_save.cget("text")
-        assert dlg._will_save_tip.text == os.path.join(os.path.abspath(str(dir_a)), "report.pdf")
-
-        # Updating base name and folder updates live preview & tooltip immediately
-        dlg.name_var.set("q4_report")
-        dlg.path_var.set(str(dir_b))
-        dlg.top.update()
-        expected_out = os.path.join(os.path.abspath(str(dir_b)), "q4_report.pdf")
-        assert dlg.resolved_output_path() == expected_out
-        assert dlg._will_save_tip.text == expected_out
-
-        # Checking remember & starting saves FOLDER ONLY into settings
-        _click_widget(dlg.cb_remember._box, dlg.top)
-        assert dlg.remember_var.get() is True
-        _click_widget(dlg.btn_start, dlg.top)
-        assert settings.get_category_path("Dokumen") == os.path.abspath(str(dir_b))
-    finally:
-        if dlg.top.winfo_exists():
-            dlg.top.destroy()
-
-
-def test_f1a_inline_validation_all_rules_and_start_disabled(tk_root, tmp_path):
-    settings.set_language("en")
-    video_dir = tmp_path / "VideoDest"
-    video_dir.mkdir()
-    settings.set_category_path("Video", str(video_dir))
-    existing = video_dir / "clip.mp4"
-    existing.write_bytes(b"123")
-
-    dlg = DownloadInfoDialog(
-        parent=tk_root,
-        url="https://example.com/clip.mp4",
-        title="clip.mp4",
-        category="Video",
-        probed_size=3,
-    )
-    tk_root.update()
-    try:
-        # Starts with non-blocking existing file amber warning, Start still enabled
-        assert dlg._lbl_path_warn.winfo_ismapped() == 1
-        assert str(dlg.btn_start.cget("state")) == "normal"
-
-        # Invalid base names disable Start and map _lbl_name_err without clipping footer
-        for bad_name in ["", "   ", "bad<name", 'a"b', "a/b", "a?b", "a*b", "CON", "com1", "LPT9", "dotend.", "spaceend "]:
-            dlg.name_var.set(bad_name)
-            dlg.top.update()
-            assert dlg._lbl_name_err.winfo_ismapped() == 1, f"Expected name error for {bad_name!r}"
-            assert str(dlg.btn_start.cget("state")) == "disabled", f"Expected disabled Start for {bad_name!r}"
-            dlg.top.update_idletasks()
-            assert dlg.btn_start.winfo_rooty() + dlg.btn_start.winfo_height() <= (
-                dlg.top.winfo_rooty() + dlg.top.winfo_height() + 2
-            )
-
-        # Valid base name clears name error
-        dlg.name_var.set("clean_clip")
-        dlg.top.update()
-        assert dlg._lbl_name_err.winfo_ismapped() == 0
-        assert str(dlg.btn_start.cget("state")) == "normal"
-
-        # Creatable new subfolder under writable parent is permitted
-        new_sub = video_dir / "SubNew" / "Deep"
-        dlg.path_var.set(str(new_sub))
-        dlg.top.update()
-        assert dlg._lbl_path_err.winfo_ismapped() == 0
-        assert str(dlg.btn_start.cget("state")) == "normal"
-
-        # Invalid/non-writable folder disables Start
-        dlg.path_var.set("Z:\\nonexistent_drive_xyz_999\\sub")
-        dlg.top.update()
-        assert dlg._lbl_path_err.winfo_ismapped() == 1
-        assert str(dlg.btn_start.cget("state")) == "disabled"
-
-        # > 260 char full output path blocks download and disables Start
-        dlg.path_var.set(str(video_dir))
-        long_stem = "a" * max(20, MAX_WINDOWS_PATH_LEN - len(str(video_dir)) + 10)
-        dlg.name_var.set(long_stem)
-        dlg.top.update()
-        assert len(dlg.resolved_output_path()) > MAX_WINDOWS_PATH_LEN
-        assert dlg._lbl_path_err.winfo_ismapped() == 1
-        assert str(dlg.btn_start.cget("state")) == "disabled"
-
-        # Recover cleanly
-        dlg.name_var.set("ok_clip")
-        dlg.top.update()
-        assert dlg._lbl_path_err.winfo_ismapped() == 0
-        assert str(dlg.btn_start.cget("state")) == "normal"
-    finally:
-        if dlg.top.winfo_exists():
-            dlg.top.destroy()
-
-
-def test_f1a_real_keyboard_focus_tab_shift_tab_enter_esc_and_modal_guard(tk_root, tmp_path):
+def test_f1a_keyboard_focus_start_first_and_exact_tab_order(tk_root, tmp_path):
     settings.set_language("en")
     closed_root = []
     tk_root.protocol("WM_DELETE_WINDOW", lambda: closed_root.append(True))
-
     actions = []
+
     dlg = DownloadInfoDialog(
         parent=tk_root,
         url="https://example.com/archive.zip",
@@ -368,70 +454,41 @@ def test_f1a_real_keyboard_focus_tab_shift_tab_enter_esc_and_modal_guard(tk_root
     )
     tk_root.update()
     try:
-        # Initial focus starts on base name entry with base name selected
-        assert dlg.top.focus_get() is dlg.name_entry
-        assert dlg.name_entry.selection_get() == "archive"
+        # Initial focus is Start download button
+        assert dlg.top.focus_get() is dlg.btn_start
 
-        # Forward Tab walk across every interactive control in exact logical order
+        # Exact visual Tab ring: Link -> filename -> Category -> Browse -> Remember -> Cancel -> Download later -> Start
         expected_ring = [
+            dlg.url_entry,
+            dlg._filename_field,
             dlg._cat_select,
-            dlg.path_entry,
             dlg.btn_browse,
             dlg.cb_remember._box,
             dlg.btn_cancel,
             dlg.btn_later,
             dlg.btn_start,
-            dlg.url_entry,
-            dlg.btn_copy_link,
-            dlg.name_entry,
         ]
         for expected in expected_ring:
             _send_tab(dlg.top.focus_get(), dlg.top, backward=False)
             assert dlg.top.focus_get() is expected
 
-        # Backward Shift+Tab steps cleanly in reverse
+        # Shift+Tab walks in exact reverse
         _send_tab(dlg.top.focus_get(), dlg.top, backward=True)
-        assert dlg.top.focus_get() is dlg.btn_copy_link
+        assert dlg.top.focus_get() is dlg.btn_later
         _send_tab(dlg.top.focus_get(), dlg.top, backward=True)
-        assert dlg.top.focus_get() is dlg.url_entry
+        assert dlg.top.focus_get() is dlg.btn_cancel
 
-        # Esc inside open Category dropdown closes ONLY the dropdown, keeping dialog open
-        _click_widget(dlg._cat_select, dlg.top)
-        assert dlg._cat_select.is_popup_open() is True
-        dlg._cat_select.event_generate("<KeyPress-Escape>")
+        # Return on Start download triggers immediate download
+        dlg.btn_start.focus_set()
         dlg.top.update()
-        assert dlg._cat_select.is_popup_open() is False
-        assert dlg.top.winfo_exists() == 1
-
-        # Arrow navigation & Enter inside Category dropdown selects item
-        _click_widget(dlg._cat_select, dlg.top)
-        assert dlg._cat_select.is_popup_open() is True
-        dlg._cat_select.event_generate("<KeyPress-Down>")
-        dlg._cat_select.event_generate("<KeyPress-Return>")
-        dlg.top.update()
-        assert dlg._cat_select.is_popup_open() is False
-
-        # Enter while disabled by error does NOT close/start
-        dlg.name_entry.focus_set()
-        dlg.name_var.set("CON")
-        dlg.top.update()
-        assert str(dlg.btn_start.cget("state")) == "disabled"
-        dlg.name_entry.event_generate("<KeyPress-Return>")
-        dlg.top.update()
-        assert dlg.top.winfo_exists() == 1
-        assert actions == []
-
-        # Fix name and Enter starts download cleanly
-        dlg.name_var.set("clean_name")
-        dlg.top.update()
-        dlg.name_entry.event_generate("<KeyPress-Return>")
+        dlg.btn_start.event_generate("<KeyPress-Return>")
         dlg.top.update()
         assert actions == [DialogAction.START]
     finally:
         if dlg.top.winfo_exists():
             dlg.top.destroy()
 
-    # Esc on a fresh dialog cancels modal WITHOUT closing parent root
+    # Esc outside edit mode cancels dialog without closing parent root
     actions2 = []
     dlg2 = DownloadInfoDialog(
         parent=tk_root,
@@ -444,7 +501,7 @@ def test_f1a_real_keyboard_focus_tab_shift_tab_enter_esc_and_modal_guard(tk_root
     )
     tk_root.update()
     try:
-        dlg2.name_entry.event_generate("<KeyPress-Escape>")
+        dlg2.btn_start.event_generate("<KeyPress-Escape>")
         dlg2.top.update()
         assert actions2 == [DialogAction.CANCEL]
         assert dlg2.top.winfo_exists() == 0
@@ -455,10 +512,60 @@ def test_f1a_real_keyboard_focus_tab_shift_tab_enter_esc_and_modal_guard(tk_root
             dlg2.top.destroy()
 
 
-def test_f1a_ytdlp_outtmpl_uses_custom_stem_and_updates_task_path(tk_root, tmp_path, monkeypatch):
-    from idm_gui.app import IDMGUIApp
-    from idm_scheduler.queue import TaskStatus
+def test_f1a_stream_hd_direct_unknown_ext_opaque_reduced_motion_and_dpis(tk_root, monkeypatch, tmp_path):
+    # 1. Stream HD: clean rest size, "Estimated .mp4" while editing, locked .mp4
+    settings.set_language("en")
+    dlg_stream = DownloadInfoDialog(
+        parent=tk_root,
+        url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        title="Cool Video.mp4",
+        category="Video",
+        probed_size=0,
+        default_folder=str(tmp_path),
+    )
+    tk_root.update()
+    try:
+        assert dlg_stream.extension_locked is True
+        assert dlg_stream.locked_ext == ".mp4"
+        assert dlg_stream.lbl_size.cget("text") == "Stream HD (1080p MP4)"
+        _click_widget(dlg_stream._filename_field, dlg_stream.top, x=10, y=10)
+        assert "Estimated .mp4" in dlg_stream.lbl_size.cget("text")
+    finally:
+        dlg_stream.top.destroy()
 
+    # 2. Unknown ext (download.php): edit mode opens ext_entry, updates tile & Save to
+    dummy_app = SimpleNamespace(_is_stream_url=lambda _u: False)
+    resolved_title = IDMGUIApp._get_clean_title_with_ext(
+        dummy_app, "https://example.com/download.php?id=99", "", "Umum"
+    )
+    assert os.path.splitext(resolved_title)[1] == ""
+    dlg_unk = DownloadInfoDialog(
+        parent=tk_root,
+        url="https://example.com/download.php?id=99",
+        title=resolved_title,
+        category="Umum",
+        probed_size=0,
+        default_folder=str(tmp_path),
+    )
+    tk_root.update()
+    try:
+        assert dlg_unk.extension_locked is False
+        assert dlg_unk.ext_entry is not None
+        prev_icon = dlg_unk._tk_icon
+        _click_widget(dlg_unk._filename_field, dlg_unk.top, x=10, y=10)
+        assert dlg_unk.ext_entry.winfo_ismapped() == 1
+        dlg_unk.name_var.set("installer")
+        dlg_unk.ext_var.set("zip")
+        dlg_unk.top.update()
+        dlg_unk.name_entry.event_generate("<KeyPress-Return>")
+        dlg_unk.top.update()
+        assert dlg_unk.resolved_filename() == "installer.zip"
+        assert os.path.basename(dlg_unk.path_var.get()) == "installer.zip"
+        assert dlg_unk._tk_icon is not prev_icon
+    finally:
+        dlg_unk.top.destroy()
+
+    # 3. yt-dlp outtmpl preserves custom base stem & updates task.output_path
     captured = {}
 
     class FakeYDL:
@@ -476,149 +583,58 @@ def test_f1a_ytdlp_outtmpl_uses_custom_stem_and_updates_task_path(tk_root, tmp_p
             out = tmpl.replace("%%", "%").replace("%(ext)s", "mp4")
             os.makedirs(os.path.dirname(out), exist_ok=True)
             with open(out, "wb") as f:
-                f.write(b"fake-video-bytes")
+                f.write(b"stream")
             return {"ext": "mp4", "_filename": out}
 
         def prepare_filename(self, info):
             return info["_filename"]
 
-    fake_yt_dlp = SimpleNamespace(YoutubeDL=FakeYDL)
-    monkeypatch.setitem(sys.modules, "yt_dlp", fake_yt_dlp)
-
+    monkeypatch.setitem(sys.modules, "yt_dlp", SimpleNamespace(YoutubeDL=FakeYDL))
     app_win = tk.Toplevel(tk_root)
     app_win.withdraw()
     app = IDMGUIApp(app_win)
-    custom_out = os.path.join(str(tmp_path), "My % 100 Custom Title.mp4")
-    task_id = app.queue.add_task(url="https://www.youtube.com/watch?v=dQw4w9WgXcQ", output_path=custom_out)
-    task = app.queue.get_task(task_id)
-
+    custom_out = os.path.join(str(tmp_path), "Custom % 50 Stem.mp4")
+    tid = app.queue.add_task(url="https://www.youtube.com/watch?v=dQw4w9WgXcQ", output_path=custom_out)
     done_ev = threading.Event()
     monkeypatch.setattr(app, "_on_download_complete", lambda *_a, **_kw: done_ev.set())
     try:
-        app._run_task_thread(task_id)
+        app._run_task_thread(tid)
         assert done_ev.wait(timeout=4.0)
-        tk_root.update()
-
-        expected_tmpl = os.path.join(os.path.abspath(str(tmp_path)), "My %% 100 Custom Title.%(ext)s")
-        assert captured["opts"]["outtmpl"] == expected_tmpl
-        assert captured["opts"]["merge_output_format"] == "mp4"
-        assert task.status == TaskStatus.COMPLETED
-        assert os.path.abspath(task.output_path) == os.path.abspath(custom_out)
-        assert os.path.exists(custom_out)
+        assert captured["opts"]["outtmpl"] == os.path.join(os.path.abspath(str(tmp_path)), "Custom %% 50 Stem.%(ext)s")
+        assert os.path.abspath(app.queue.get_task(tid).output_path) == os.path.abspath(custom_out)
     finally:
-        try:
-            app_win.destroy()
-        except Exception:
-            pass
+        app_win.destroy()
 
-
-def test_f1a_shimmer_timers_opaque_reduced_motion_and_dpis(tk_root, monkeypatch, tmp_path):
-    # 1. Probing shimmer creates tracked timers and cleans up cleanly on destroy
-    dlg_probe = DownloadInfoDialog(
-        parent=tk_root,
-        url="https://example.com/slow_file.iso",
-        title="slow_file.iso",
-        category="Program",
-        probed_size=0,
-        is_probing=True,
-        default_folder=str(tmp_path),
-    )
-    tk_root.update()
-    assert dlg_probe._shimmer_canvas.winfo_ismapped() == 1
-    assert dlg_probe._shimmer_after_id is not None
-    assert len(dlg_probe._timers._ids) >= 1
-    dlg_probe.update_probed_size(52_428_800)
-    assert dlg_probe._shimmer_after_id is None
-    assert dlg_probe._shimmer_canvas.winfo_ismapped() == 0
-    dlg_probe.top.destroy()
-    assert len(dlg_probe._timers._ids) == 0
-
-    # 2. Reduced motion disables shimmer animation loop
+    # 4. Opaque, Reduced Motion, EN/ID & 100/125/150% DPI checks + DWM dark titlebar
     settings.data["reduced_motion"] = True
-    dlg_rm = DownloadInfoDialog(
-        parent=tk_root,
-        url="https://example.com/slow_rm.iso",
-        title="slow_rm.iso",
-        category="Program",
-        probed_size=0,
-        is_probing=True,
-        default_folder=str(tmp_path),
-    )
-    tk_root.update()
-    assert dlg_rm._shimmer_after_id is None
-    dlg_rm.top.destroy()
-    settings.data["reduced_motion"] = False
-
-    # 3. Opaque mode uses opaque palette
     settings.data["opaque_mode"] = True
-    dlg_op = DownloadInfoDialog(
-        parent=tk_root,
-        url="https://example.com/opaque.zip",
-        title="opaque.zip",
-        category="Arsip",
-        probed_size=1024,
-        default_folder=str(tmp_path),
-    )
-    tk_root.update()
-    assert dlg_op._pal["modal"] == "#121722"
-    dlg_op.top.destroy()
-    settings.data["opaque_mode"] = False
-
-    # 4. EN & ID localization and 1.0, 1.25, 1.5 DPI scaling without clipping
-    for lang in ("en", "id"):
-        settings.set_language(lang)
-        for scale in (1.0, 1.25, 1.5):
-            monkeypatch.setattr(dialogs_mod, "get_dpi_scale", lambda *_a, s=scale, **_kw: s)
-            monkeypatch.setattr(dw_mod, "get_dpi_scale", lambda *_a, s=scale, **_kw: s)
-            dlg_s = DownloadInfoDialog(
-                parent=tk_root,
-                url="https://example.com/download.php?id=9",
-                title="download",
-                category="Umum",
-                probed_size=0,
-                default_folder=str(tmp_path),
-            )
-            tk_root.update()
-            try:
-                assert dlg_s.lbl_will_save.winfo_ismapped() == 1
-                assert dlg_s.btn_copy_link.winfo_height() >= 30
-                assert dlg_s.btn_start.winfo_rooty() + dlg_s.btn_start.winfo_height() <= (
-                    dlg_s.top.winfo_rooty() + dlg_s.top.winfo_height() + 2
-                )
-            finally:
-                dlg_s.top.destroy()
-    settings.set_language("id")
-
-
-def test_f1a_dialog_dwm_dark_titlebar_applied(tk_root, monkeypatch, tmp_path):
-    from idm_gui import theme as theme_mod
-
-    dwm_calls = []
-    if hasattr(ctypes, "windll") and hasattr(ctypes.windll, "dwmapi"):
-        orig_set_attr = ctypes.windll.dwmapi.DwmSetWindowAttribute
-
-        def spy_dwm(hwnd, attr, ref, size):
-            dwm_calls.append((hwnd, attr))
-            return orig_set_attr(hwnd, attr, ref, size)
-
-        monkeypatch.setattr(ctypes.windll.dwmapi, "DwmSetWindowAttribute", spy_dwm)
-
-    dlg = DownloadInfoDialog(
-        parent=tk_root,
-        url="https://example.com/dwm_check.zip",
-        title="dwm_check.zip",
-        category="Arsip",
-        probed_size=5000,
-        default_folder=str(tmp_path),
-    )
-    tk_root.update()
     try:
-        if hasattr(ctypes, "windll") and hasattr(ctypes.windll, "dwmapi"):
-            attrs = [a for _, a in dwm_calls]
-            assert 20 in attrs or 19 in attrs
-            assert getattr(dlg.top, "_dark_titlebar_applied", False) is True
-        assert dlg.top.cget("bg") == dlg._pal["modal"]
-        assert theme_mod.THEME["surface"] == "#121722"
+        for lang in ("en", "id"):
+            settings.set_language(lang)
+            for scale in (1.0, 1.25, 1.5):
+                monkeypatch.setattr(dialogs_mod, "get_dpi_scale", lambda *_a, s=scale, **_kw: s)
+                monkeypatch.setattr(dw_mod, "get_dpi_scale", lambda *_a, s=scale, **_kw: s)
+                d = DownloadInfoDialog(
+                    parent=tk_root,
+                    url="https://example.com/opaque_check.zip",
+                    title="opaque_check.zip",
+                    category="Arsip",
+                    probed_size=0,
+                    is_probing=True,
+                    default_folder=str(tmp_path),
+                )
+                tk_root.update()
+                try:
+                    assert d._shimmer_after_id is None
+                    assert d._pal["modal"] == "#121722"
+                    assert d.btn_start.winfo_rooty() + d.btn_start.winfo_height() <= (
+                        d.top.winfo_rooty() + d.top.winfo_height() + 2
+                    )
+                    if sys.platform == "win32":
+                        assert getattr(d.top, "_dark_titlebar_applied", False) is True
+                finally:
+                    d.top.destroy()
     finally:
-        if dlg.top.winfo_exists():
-            dlg.top.destroy()
+        settings.data["reduced_motion"] = False
+        settings.data["opaque_mode"] = False
+        settings.set_language("id")

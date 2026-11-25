@@ -178,6 +178,11 @@ STRINGS = {
         "dlg_info_err_name_trailing": "Nama berkas tidak boleh diakhiri titik atau spasi",
         "dlg_info_err_ext_invalid": "Ekstensi memuat karakter atau spasi tidak valid",
         "dlg_info_err_path_too_long": "Path lengkap melebihi batas 260 karakter ({length}/260)",
+        "dlg_info_err_name_reserved_short": "Nama sistem Windows tidak dapat digunakan",
+        "dlg_info_tip_rename": "Klik untuk ganti nama (F2)",
+        "dlg_info_tip_restore_name": "Kembalikan nama awal",
+        "dlg_info_saveto_browse_hint": "Folder diubah lewat tombol Telusuri",
+        "dlg_info_ext_hint_inline": "Ekstensi tak diketahui — mis. mp4, pdf, zip",
         # Options Dialog
         "dlg_opts_title": "Opsi Konfigurasi Just Press Download",
         "tab_general": "Umum",
@@ -475,6 +480,11 @@ STRINGS = {
         "dlg_info_err_name_trailing": "File name cannot end with a dot or space",
         "dlg_info_err_ext_invalid": "Extension contains invalid characters or spaces",
         "dlg_info_err_path_too_long": "Full path exceeds 260 characters ({length}/260)",
+        "dlg_info_err_name_reserved_short": "Reserved Windows name is not allowed",
+        "dlg_info_tip_rename": "Click to rename (F2)",
+        "dlg_info_tip_restore_name": "Restore original name",
+        "dlg_info_saveto_browse_hint": "Folder is changed via Browse",
+        "dlg_info_ext_hint_inline": "Unknown ext — enter e.g. mp4, pdf, zip",
         # Options Dialog
         "dlg_opts_title": "Just Press Download Configuration Options",
         "tab_general": "General",

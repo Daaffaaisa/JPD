@@ -21,7 +21,9 @@ from idm_gui.theme import (
     draw_round_rectangle,
     get_dpi_scale,
     get_hd_icon_image,
+    interpolate_color,
     is_opaque_mode,
+    is_reduced_motion,
     scale_px,
 )
 
@@ -451,8 +453,14 @@ class GlassInputBox(tk.Canvas):
 
 
 class GlassReadonlyField(tk.Canvas):
-    """Read-only selectable link box without cyan edit focus ring; reveals full URL on focus
-    for Ctrl+C and shows pixel-accurate middle-ellipsis + tooltip when unfocused.
+    """Read-only selectable box (Link or Save to) visually matching GlassInputBox in rest state.
+
+    - Reveals full text on focus for `Ctrl+C` (when `reveal_full_on_focus=True`) and uses
+      pixel-accurate `middle_ellipsis` otherwise.
+    - When `show_copy_on_hover=True` (Link), displays a subtle inline Copy icon on the right
+      ONLY during hover or focus, flashing a transient checkmark briefly upon click.
+    - When `takefocus=False` and `cursor="arrow"` (Save to), avoids dead/dimmed styling and
+      stays cleanly readable without a typing cursor.
     """
 
     def __init__(
@@ -463,6 +471,13 @@ class GlassReadonlyField(tk.Canvas):
         height: int = 38,
         radius: int = RADIUS_BTN,
         font: Any = FONT_BODY,
+        fg: Optional[str] = None,
+        cursor: str = "xterm",
+        takefocus: bool = True,
+        show_copy_on_hover: bool = True,
+        reveal_full_on_focus: bool = True,
+        tooltip: Optional[str] = None,
+        on_copy: Optional[Callable[[], None]] = None,
         parent_bg: Optional[str] = None,
     ):
         self._pal = modal_surface_palette()
@@ -471,9 +486,22 @@ class GlassReadonlyField(tk.Canvas):
         self._box_h = scale_px(height, scale=self._scale)
         self._radius = scale_px(radius, scale=self._scale)
         self._font = font
+        self._fg = fg or THEME["text_primary"]
         self._full_text = full_text or ""
         self._focused = False
+        self._hovered = False
+        self._copy_hovered = False
+        self._has_error = False
+        self._copied_flash = False
+        self._takefocus = bool(takefocus)
+        self._show_copy_on_hover = bool(show_copy_on_hover)
+        self._reveal_full_on_focus = bool(reveal_full_on_focus)
+        self._on_copy_cb = on_copy
+        self._copy_bbox: Optional[tuple[int, int, int, int]] = None
+        self._flash_after_id: Optional[str] = None
         self._icon_photo: Optional[Any] = None
+        self._copy_photo: Optional[Any] = None
+        self._check_photo: Optional[Any] = None
 
         super().__init__(
             parent,
@@ -490,7 +518,8 @@ class GlassReadonlyField(tk.Canvas):
             textvariable=self._disp_var,
             bg=self._pal["input"],
             readonlybackground=self._pal["input"],
-            fg=THEME["text_secondary"],
+            fg=self._fg,
+            disabledforeground=self._fg,
             selectbackground=THEME["selected_border"],
             selectforeground=THEME["text_primary"],
             relief=tk.FLAT,
@@ -498,20 +527,27 @@ class GlassReadonlyField(tk.Canvas):
             highlightthickness=0,
             font=font,
             state="readonly",
-            cursor="xterm",
-            takefocus=True,
+            cursor=cursor,
+            takefocus=self._takefocus,
         )
 
         self._pad_x = scale_px(12, scale=self._scale)
         self._icon_pad = scale_px(24, scale=self._scale) if icon_name else 0
-        if icon_name:
-            try:
-                from PIL import ImageTk
+        try:
+            from PIL import ImageTk
+            if icon_name:
                 im = get_hd_icon_image(icon_name, size=scale_px(15, scale=self._scale))
                 if im is not None:
                     self._icon_photo = ImageTk.PhotoImage(im, master=self)
-            except Exception:
-                self._icon_photo = None
+            if self._show_copy_on_hover:
+                im_cp = get_hd_icon_image("copy", size=scale_px(14, scale=self._scale))
+                if im_cp is not None:
+                    self._copy_photo = ImageTk.PhotoImage(im_cp, master=self)
+                im_ck = get_hd_icon_image("check", size=scale_px(14, scale=self._scale))
+                if im_ck is not None:
+                    self._check_photo = ImageTk.PhotoImage(im_ck, master=self)
+        except Exception:
+            pass
 
         self._entry_win = self.create_window(
             self._pad_x + self._icon_pad,
@@ -520,14 +556,97 @@ class GlassReadonlyField(tk.Canvas):
             anchor=tk.W,
             width=200,
         )
-        self.tooltip_obj = Tooltip(self.entry, self._full_text) if self._full_text else None
 
-        self.bind("<Configure>", lambda e: self._redraw(), add="+")
-        self.bind("<Button-1>", lambda e: self.entry.focus_set(), add="+")
-        self.entry.bind("<FocusIn>", lambda e: self._on_focus(True), add="+")
-        self.entry.bind("<FocusOut>", lambda e: self._on_focus(False), add="+")
-        self.entry.bind("<Control-a>", self._select_all, add="+")
-        self.entry.bind("<Control-A>", self._select_all, add="+")
+        base_tip = tooltip if tooltip is not None else self._full_text
+        self._base_tip = base_tip
+        self.tooltip_obj: Optional[Tooltip] = Tooltip(self.entry, base_tip) if base_tip else None
+        self._canvas_tip: Optional[Tooltip] = Tooltip(self, base_tip) if (base_tip or self._show_copy_on_hover) else None
+
+        self.bind("<Configure>", lambda _e: self._redraw(), add="+")
+        self.bind("<Button-1>", self._on_canvas_click, add="+")
+        self.bind("<Motion>", self._on_motion, add="+")
+        self.bind("<Enter>", lambda _e: self._set_hover(True), add="+")
+        self.bind("<Leave>", lambda _e: self._check_leave(), add="+")
+        self.entry.bind("<Enter>", lambda _e: self._set_hover(True), add="+")
+        self.entry.bind("<Leave>", lambda _e: self._check_leave(), add="+")
+        self.entry.bind("<FocusIn>", lambda _e: self._on_focus(True), add="+")
+        self.entry.bind("<FocusOut>", lambda _e: self._on_focus(False), add="+")
+        if self._takefocus:
+            self.entry.bind("<Control-a>", self._select_all, add="+")
+            self.entry.bind("<Control-A>", self._select_all, add="+")
+        self.bind("<Destroy>", self._on_destroy, add="+")
+
+    def _on_destroy(self, _e=None):
+        if self._flash_after_id:
+            try:
+                self.after_cancel(self._flash_after_id)
+            except Exception:
+                pass
+            self._flash_after_id = None
+
+    def set_text(self, text: str):
+        self._full_text = text or ""
+        if not self._base_tip_overridden():
+            self.set_tooltip(self._full_text)
+        self._redraw()
+
+    def _base_tip_overridden(self) -> bool:
+        return getattr(self, "_custom_tip_active", False)
+
+    def set_tooltip(self, text: str, custom: bool = False):
+        self._base_tip = text or ""
+        self._custom_tip_active = bool(custom)
+        if self.tooltip_obj:
+            self.tooltip_obj.set_text(self._base_tip)
+        elif self._base_tip:
+            self.tooltip_obj = Tooltip(self.entry, self._base_tip)
+        if self._canvas_tip and not self._copy_hovered:
+            self._canvas_tip.set_text(self._base_tip)
+
+    def set_error(self, has_error: bool):
+        self._has_error = bool(has_error)
+        self._redraw()
+
+    def is_copy_icon_visible(self) -> bool:
+        return self._copy_bbox is not None
+
+    def copy_button_bbox(self) -> Optional[tuple[int, int, int, int]]:
+        return self._copy_bbox
+
+    def trigger_copy(self):
+        try:
+            self.clipboard_clear()
+            self.clipboard_append(self._full_text)
+        except Exception:
+            pass
+        if self._on_copy_cb:
+            try:
+                self._on_copy_cb()
+            except Exception:
+                pass
+        if self._show_copy_on_hover:
+            self._copied_flash = True
+            if self._flash_after_id:
+                try:
+                    self.after_cancel(self._flash_after_id)
+                except Exception:
+                    pass
+            try:
+                self._flash_after_id = self.after(1100, self._clear_copied_flash)
+            except Exception:
+                self._flash_after_id = None
+            self._sync_copy_tooltip()
+            self._redraw()
+
+    def _clear_copied_flash(self):
+        self._flash_after_id = None
+        self._copied_flash = False
+        self._sync_copy_tooltip()
+        try:
+            if self.winfo_exists():
+                self._redraw()
+        except Exception:
+            pass
 
     def _select_all(self, _event=None):
         try:
@@ -545,12 +664,69 @@ class GlassReadonlyField(tk.Canvas):
         except Exception:
             pass
 
+    def _set_hover(self, val: bool):
+        val = bool(val)
+        if self._hovered != val:
+            self._hovered = val
+            if not val:
+                self._copy_hovered = False
+            self._redraw()
+
+    def _check_leave(self):
+        try:
+            px, py = self.winfo_pointerxy()
+            rx, ry = self.winfo_rootx(), self.winfo_rooty()
+            rw, rh = self.winfo_width(), self.winfo_height()
+            if rx <= px < rx + rw and ry <= py < ry + rh:
+                return
+        except Exception:
+            pass
+        self._set_hover(False)
+
+    def _sync_copy_tooltip(self):
+        if not self._canvas_tip:
+            return
+        if self._copy_hovered and self._show_copy_on_hover:
+            try:
+                from idm_gui.i18n import tr
+                txt = tr("dlg_info_copied") if self._copied_flash else tr("dlg_info_copy_link")
+            except Exception:
+                txt = "Copied!" if self._copied_flash else "Copy link"
+            self._canvas_tip.set_text(txt)
+        else:
+            self._canvas_tip.set_text(self._base_tip)
+
+    def _on_motion(self, event):
+        if not self._hovered:
+            self._hovered = True
+            self._redraw()
+        if not self._show_copy_on_hover or self._copy_bbox is None:
+            if self._copy_hovered:
+                self._copy_hovered = False
+                self.configure(cursor="arrow")
+                self._sync_copy_tooltip()
+                self._redraw()
+            return
+        x1, y1, x2, y2 = self._copy_bbox
+        over = (x1 <= event.x <= x2) and (y1 <= event.y <= y2)
+        if over != self._copy_hovered:
+            self._copy_hovered = over
+            self.configure(cursor="hand2" if over else "arrow")
+            self._sync_copy_tooltip()
+            self._redraw()
+
+    def _on_canvas_click(self, event):
+        if self._show_copy_on_hover and self._copy_bbox is not None:
+            x1, y1, x2, y2 = self._copy_bbox
+            if x1 <= event.x <= x2 and y1 <= event.y <= y2:
+                self.trigger_copy()
+                return "break"
+        if self._takefocus:
+            self.entry.focus_set()
+
     def _on_focus(self, val: bool):
         self._focused = bool(val)
-        if self._focused:
-            self._set_display_text(self._full_text)
-        else:
-            self._redraw()
+        self._redraw()
 
     def _redraw(self):
         cur_w = self.winfo_width()
@@ -558,8 +734,16 @@ class GlassReadonlyField(tk.Canvas):
         h = max(28, self._box_h)
         self.delete("chrome")
         r = min(self._radius, (h - 6) // 2)
-        # Read-only field uses subtle muted rim when focused (never cyan edit focus ring)
-        border_col = "#323d52" if self._focused else self._pal["input_border"]
+        if self._has_error:
+            border_col = THEME["danger"]
+            bw = 2
+        elif self._focused:
+            border_col = "#323d52"
+            bw = 1
+        else:
+            border_col = self._pal["input_border"]
+            bw = 1
+
         draw_round_rectangle(
             self,
             2,
@@ -569,19 +753,604 @@ class GlassReadonlyField(tk.Canvas):
             r=r,
             fill=self._pal["input"],
             outline=border_col,
-            width=1,
+            width=bw,
             tags="chrome",
         )
         if self._icon_photo is not None:
             ix = self._pad_x + scale_px(7, scale=self._scale)
             self.create_image(ix, h // 2, image=self._icon_photo, tags="chrome")
 
+        copy_visible = self._show_copy_on_hover and (self._hovered or self._focused or self._copied_flash)
+        copy_reserve = 0
+        if copy_visible:
+            btn_s = scale_px(22, scale=self._scale)
+            pad_r = scale_px(8, scale=self._scale)
+            bx2 = w - pad_r
+            bx1 = bx2 - btn_s
+            by1 = (h - btn_s) // 2
+            by2 = by1 + btn_s
+            self._copy_bbox = (bx1, by1, bx2, by2)
+            if self._copy_hovered or self._copied_flash:
+                draw_round_rectangle(
+                    self,
+                    bx1,
+                    by1,
+                    bx2,
+                    by2,
+                    r=scale_px(6, scale=self._scale),
+                    fill="#1a2434" if not self._copied_flash else "#132922",
+                    outline="#293952" if not self._copied_flash else "#245741",
+                    width=1,
+                    tags="chrome",
+                )
+            photo = self._check_photo if self._copied_flash else self._copy_photo
+            cx, cy = (bx1 + bx2) // 2, (by1 + by2) // 2
+            if photo is not None:
+                self.create_image(cx, cy, image=photo, tags="chrome")
+            else:
+                self.create_text(
+                    cx, cy,
+                    text="✓" if self._copied_flash else "⎘",
+                    fill=THEME["success"] if self._copied_flash else THEME["text_secondary"],
+                    font=FONT_SMALL,
+                    tags="chrome",
+                )
+            copy_reserve = btn_s + scale_px(6, scale=self._scale)
+        else:
+            self._copy_bbox = None
+
         entry_x = self._pad_x + self._icon_pad
-        entry_w = max(40, w - entry_x - self._pad_x)
+        entry_w = max(40, w - entry_x - self._pad_x - copy_reserve)
         self.coords(self._entry_win, entry_x, h // 2)
         self.itemconfigure(self._entry_win, width=entry_w)
-        if not self._focused:
-            self._set_display_text(middle_ellipsis(self._full_text, entry_w - 6, self._font, widget=self.entry))
+        if self._focused and self._reveal_full_on_focus:
+            self._set_display_text(self._full_text)
+        else:
+            self._set_display_text(middle_ellipsis(self._full_text, entry_w - 4, self._font, widget=self.entry))
+
+
+class InlineFilenameField(tk.Canvas):
+    """Rest-plain bold filename label that elevates cleanly into an underline-only inline rename
+    editor (hover highlight + pencil/reset icons, F2/Enter/Click to edit, Esc to revert) without
+    ever changing card row or dialog height.
+    """
+
+    def __init__(
+        self,
+        parent: tk.Widget,
+        name_var: tk.StringVar,
+        ext_var: tk.StringVar,
+        extension_locked: bool,
+        locked_ext: str,
+        display_filename_fn: Callable[[], str],
+        is_modified_fn: Callable[[], bool],
+        on_try_commit: Callable[[], bool],
+        on_commit: Callable[[], None],
+        on_cancel: Callable[[], None],
+        on_reset: Callable[[], None],
+        on_enter_edit: Optional[Callable[[], None]] = None,
+        parent_bg: str = "#151b28",
+    ):
+        self._scale = get_dpi_scale(parent)
+        self._bg = parent_bg
+        self._hover_bg = interpolate_color(self._bg, "#ffffff", 0.05)
+        self._row_h = scale_px(25, scale=self._scale)
+        self.name_var = name_var
+        self.ext_var = ext_var
+        self._extension_locked = bool(extension_locked)
+        self._locked_ext = locked_ext
+        self._display_fn = display_filename_fn
+        self._is_modified_fn = is_modified_fn
+        self._on_try_commit = on_try_commit
+        self._on_commit = on_commit
+        self._on_cancel = on_cancel
+        self._on_reset = on_reset
+        self._on_enter_edit = on_enter_edit
+
+        self._editing = False
+        self._hovered = False
+        self._focused = False
+        self._has_error = False
+        self._hover_target: Optional[str] = None
+        self._pencil_bbox: Optional[tuple[int, int, int, int]] = None
+        self._reset_bbox: Optional[tuple[int, int, int, int]] = None
+        self._pre_edit_base = name_var.get()
+        self._pre_edit_ext = ext_var.get()
+
+        super().__init__(
+            parent,
+            height=self._row_h,
+            bg=self._bg,
+            highlightthickness=0,
+            bd=0,
+            cursor="xterm",
+            takefocus=True,
+        )
+
+        self._pencil_photo: Optional[Any] = None
+        self._reset_photo: Optional[Any] = None
+        try:
+            from PIL import ImageTk
+            sz = scale_px(13, scale=self._scale)
+            im_p = get_hd_icon_image("pencil", size=sz)
+            if im_p is not None:
+                self._pencil_photo = ImageTk.PhotoImage(im_p, master=self)
+            im_r = get_hd_icon_image("reset", size=sz)
+            if im_r is not None:
+                self._reset_photo = ImageTk.PhotoImage(im_r, master=self)
+        except Exception:
+            pass
+
+        self.name_entry = tk.Entry(
+            self,
+            textvariable=self.name_var,
+            bg=self._bg,
+            fg=THEME["text_primary"],
+            insertbackground=THEME["accent_primary"],
+            selectbackground=THEME["selected_border"],
+            selectforeground=THEME["text_primary"],
+            relief=tk.FLAT,
+            bd=0,
+            highlightthickness=0,
+            font=FONT_HEADING,
+            takefocus=False,
+        )
+        self._name_win = self.create_window(0, self._row_h // 2 - 1, window=self.name_entry, anchor=tk.W, state="hidden")
+
+        self._suffix_lbl = tk.Label(
+            self,
+            text=self._locked_ext if self._extension_locked else ".",
+            bg=self._bg,
+            fg=THEME["text_muted"],
+            font=FONT_HEADING,
+            bd=0,
+            padx=0,
+            pady=0,
+        )
+        self._suffix_win = self.create_window(0, self._row_h // 2 - 1, window=self._suffix_lbl, anchor=tk.W, state="hidden")
+
+        self.ext_entry: Optional[tk.Entry] = None
+        self._ext_win: Optional[int] = None
+        if not self._extension_locked:
+            self.ext_entry = tk.Entry(
+                self,
+                textvariable=self.ext_var,
+                bg=self._bg,
+                fg=THEME["text_primary"],
+                insertbackground=THEME["accent_primary"],
+                selectbackground=THEME["selected_border"],
+                selectforeground=THEME["text_primary"],
+                relief=tk.FLAT,
+                bd=0,
+                highlightthickness=0,
+                font=FONT_HEADING,
+                takefocus=False,
+            )
+            self._ext_win = self.create_window(0, self._row_h // 2 - 1, window=self.ext_entry, anchor=tk.W, state="hidden")
+
+        self.tooltip_obj = Tooltip(self, self._display_fn())
+
+        # Rest / hover / keyboard bindings on Canvas
+        self.bind("<Configure>", lambda _e: self._redraw(), add="+")
+        self.bind("<Enter>", lambda _e: self._on_hover(True), add="+")
+        self.bind("<Motion>", self._on_motion, add="+")
+        self.bind("<Leave>", lambda _e: self._on_hover(False), add="+")
+        self.bind("<Button-1>", self._on_click, add="+")
+        self.bind("<Double-Button-1>", self._on_click, add="+")
+        self.bind("<FocusIn>", lambda _e: self._on_canvas_focus(True), add="+")
+        self.bind("<FocusOut>", lambda _e: self._on_canvas_focus(False), add="+")
+        self.bind("<F2>", lambda _e: self._key_enter_edit(), add="+")
+        self.bind("<Return>", lambda _e: self._key_enter_edit(), add="+")
+        self.bind("<KP_Enter>", lambda _e: self._key_enter_edit(), add="+")
+
+        # Edit-mode bindings inside embedded Entry widgets
+        for ent in [e for e in (self.name_entry, self.ext_entry) if e is not None]:
+            ent.bind("<Return>", self._on_entry_return, add="+")
+            ent.bind("<KP_Enter>", self._on_entry_return, add="+")
+            ent.bind("<Escape>", self._on_entry_escape, add="+")
+            ent.bind("<FocusOut>", self._on_entry_focus_out, add="+")
+
+        self.name_entry.bind("<Tab>", self._on_name_tab, add="+")
+        self.name_entry.bind("<Shift-Tab>", self._on_name_shift_tab, add="+")
+        if self.ext_entry is not None:
+            self.ext_entry.bind("<Tab>", self._on_ext_tab, add="+")
+            self.ext_entry.bind("<Shift-Tab>", self._on_ext_shift_tab, add="+")
+
+        self.name_var.trace_add("write", lambda *_: self._on_text_mutated())
+        self.ext_var.trace_add("write", lambda *_: self._on_text_mutated())
+        self._redraw()
+
+    def is_editing(self) -> bool:
+        return self._editing
+
+    def pencil_bbox(self) -> Optional[tuple[int, int, int, int]]:
+        return self._pencil_bbox
+
+    def reset_bbox(self) -> Optional[tuple[int, int, int, int]]:
+        return self._reset_bbox
+
+    def set_error(self, has_error: bool):
+        self._has_error = bool(has_error)
+        self._redraw()
+
+    def refresh(self):
+        self._sync_tooltip()
+        self._redraw()
+
+    def _on_text_mutated(self):
+        if self._editing:
+            self._redraw()
+        else:
+            self._sync_tooltip()
+            self._redraw()
+
+    def _sync_tooltip(self):
+        if self._hover_target == "reset":
+            try:
+                from idm_gui.i18n import tr
+                self.tooltip_obj.set_text(tr("dlg_info_tip_restore_name"))
+            except Exception:
+                self.tooltip_obj.set_text("Restore original name")
+        elif self._hovered or self._focused:
+            try:
+                from idm_gui.i18n import tr
+                self.tooltip_obj.set_text(tr("dlg_info_tip_rename"))
+            except Exception:
+                self.tooltip_obj.set_text("Click to rename (F2)")
+        else:
+            self.tooltip_obj.set_text(self._display_fn())
+
+    def _key_enter_edit(self):
+        self.enter_edit_mode()
+        return "break"
+
+    def _on_hover(self, val: bool):
+        if self._editing:
+            return
+        self._hovered = bool(val)
+        if not val:
+            self._hover_target = None
+            self.configure(cursor="xterm")
+        self._sync_tooltip()
+        self._redraw()
+
+    def _on_canvas_focus(self, val: bool):
+        self._focused = bool(val)
+        self._sync_tooltip()
+        self._redraw()
+
+    def _on_motion(self, event):
+        if self._editing:
+            return
+        need_redraw = False
+        if not self._hovered:
+            self._hovered = True
+            need_redraw = True
+        target = "body"
+        if self._reset_bbox is not None:
+            x1, y1, x2, y2 = self._reset_bbox
+            if x1 <= event.x <= x2 and y1 <= event.y <= y2:
+                target = "reset"
+        if target == "body" and self._pencil_bbox is not None:
+            x1, y1, x2, y2 = self._pencil_bbox
+            if x1 <= event.x <= x2 and y1 <= event.y <= y2:
+                target = "pencil"
+        if target != self._hover_target:
+            self._hover_target = target
+            self.configure(cursor="hand2" if target == "reset" else "xterm")
+            need_redraw = True
+        if need_redraw:
+            self._sync_tooltip()
+            self._redraw()
+
+    def _on_click(self, event):
+        if self._editing:
+            return
+        if self._reset_bbox is not None and self._is_modified_fn():
+            x1, y1, x2, y2 = self._reset_bbox
+            if x1 <= event.x <= x2 and y1 <= event.y <= y2:
+                self._on_reset()
+                self._hovered = True
+                self._sync_tooltip()
+                self._redraw()
+                return "break"
+        self.enter_edit_mode()
+        return "break"
+
+    def _select_base_range(self):
+        try:
+            if self._editing and self.name_entry.winfo_exists():
+                self.name_entry.select_range(0, tk.END)
+                self.name_entry.icursor(tk.END)
+        except Exception:
+            pass
+
+    def enter_edit_mode(self):
+        if self._editing:
+            self.name_entry.focus_set()
+            self._select_base_range()
+            return
+        self._editing = True
+        self._hovered = False
+        self._hover_target = None
+        self._pencil_bbox = None
+        self._reset_bbox = None
+        self._pre_edit_base = self.name_var.get()
+        self._pre_edit_ext = self.ext_var.get()
+
+        self.configure(takefocus=False)
+        self.name_entry.configure(takefocus=True)
+        if self.ext_entry is not None:
+            self.ext_entry.configure(takefocus=True)
+
+        self.itemconfigure(self._name_win, state="normal")
+        self.itemconfigure(self._suffix_win, state="normal")
+        if self._ext_win is not None:
+            self.itemconfigure(self._ext_win, state="normal")
+
+        self._redraw()
+        if self._on_enter_edit:
+            try:
+                self._on_enter_edit()
+            except Exception:
+                pass
+        try:
+            self.name_entry.focus_set()
+            self._select_base_range()
+            self.after_idle(self._select_base_range)
+        except Exception:
+            pass
+
+    def commit_edit(self, restore_focus: bool = False):
+        if not self._editing:
+            return
+        self._editing = False
+        self.name_entry.configure(takefocus=False)
+        if self.ext_entry is not None:
+            self.ext_entry.configure(takefocus=False)
+        self.configure(takefocus=True)
+
+        self.itemconfigure(self._name_win, state="hidden")
+        self.itemconfigure(self._suffix_win, state="hidden")
+        if self._ext_win is not None:
+            self.itemconfigure(self._ext_win, state="hidden")
+
+        self._on_commit()
+        if restore_focus:
+            try:
+                self.focus_set()
+            except Exception:
+                pass
+        else:
+            try:
+                f = self.winfo_toplevel().focus_get()
+                if f is self.name_entry or (self.ext_entry is not None and f is self.ext_entry):
+                    self.winfo_toplevel().focus_set()
+            except Exception:
+                pass
+        self._sync_tooltip()
+        self._redraw()
+
+    def cancel_edit(self, restore_focus: bool = True):
+        if not self._editing:
+            return
+        self._editing = False
+        self.name_entry.configure(takefocus=False)
+        if self.ext_entry is not None:
+            self.ext_entry.configure(takefocus=False)
+        self.configure(takefocus=True)
+
+        self.itemconfigure(self._name_win, state="hidden")
+        self.itemconfigure(self._suffix_win, state="hidden")
+        if self._ext_win is not None:
+            self.itemconfigure(self._ext_win, state="hidden")
+
+        self.name_var.set(self._pre_edit_base)
+        self.ext_var.set(self._pre_edit_ext)
+        self._on_cancel()
+        if restore_focus:
+            try:
+                self.focus_set()
+            except Exception:
+                pass
+        self._sync_tooltip()
+        self._redraw()
+
+    def _on_entry_return(self, _event=None):
+        if self._on_try_commit():
+            self.commit_edit(restore_focus=True)
+        return "break"
+
+    def _on_entry_escape(self, _event=None):
+        self.cancel_edit(restore_focus=True)
+        return "break"
+
+    def _on_entry_focus_out(self, _event=None):
+        # Defer one idle tick so Tab between name_entry <-> ext_entry does not close edit prematurely
+        try:
+            self.after_idle(self._check_focus_left_editor)
+        except Exception:
+            pass
+
+    def _check_focus_left_editor(self):
+        if not self._editing:
+            return
+        try:
+            f = self.winfo_toplevel().focus_get()
+        except Exception:
+            f = None
+        if f is self.name_entry or (self.ext_entry is not None and f is self.ext_entry):
+            return
+        self.commit_edit(restore_focus=False)
+
+    def _on_name_tab(self, _event=None):
+        if not self._extension_locked and self.ext_entry is not None:
+            self.ext_entry.focus_set()
+            self.ext_entry.select_range(0, tk.END)
+            return "break"
+        self.commit_edit(restore_focus=True)
+        try:
+            nxt = self.tk_focusNext()
+            if nxt is not None:
+                nxt.focus_set()
+        except Exception:
+            pass
+        return "break"
+
+    def _on_name_shift_tab(self, _event=None):
+        self.commit_edit(restore_focus=True)
+        try:
+            prev = self.tk_focusPrev()
+            if prev is not None:
+                prev.focus_set()
+        except Exception:
+            pass
+        return "break"
+
+    def _on_ext_tab(self, _event=None):
+        self.commit_edit(restore_focus=True)
+        try:
+            nxt = self.tk_focusNext()
+            if nxt is not None:
+                nxt.focus_set()
+        except Exception:
+            pass
+        return "break"
+
+    def _on_ext_shift_tab(self, _event=None):
+        self.name_entry.focus_set()
+        self._select_base_range()
+        return "break"
+
+    def _redraw(self):
+        try:
+            s = self._scale
+            cur_w = self.winfo_width()
+            w = max(120, cur_w if cur_w > 12 else scale_px(320, scale=s))
+            h = self._row_h
+            self.delete("inline_chrome")
+
+            f_head = tkfont.Font(root=self, font=FONT_HEADING)
+            y_mid = h // 2 - 1
+
+            if self._editing:
+                self._pencil_bbox = None
+                self._reset_bbox = None
+                ul_col = THEME["danger"] if self._has_error else THEME["focus_ring"]
+                cur_base = self.name_var.get()
+                text_px = f_head.measure(cur_base or "a") + scale_px(10, scale=s)
+                if self._extension_locked:
+                    suf_w = f_head.measure(self._locked_ext) + scale_px(4, scale=s)
+                    max_base_w = max(scale_px(56, scale=s), w - suf_w - scale_px(6, scale=s))
+                    entry_w = min(max_base_w, max(scale_px(56, scale=s), text_px))
+                    self.coords(self._name_win, 0, y_mid)
+                    self.itemconfigure(self._name_win, width=entry_w)
+                    self.coords(self._suffix_win, entry_w + scale_px(2, scale=s), y_mid)
+                    self.create_line(0, h - 2, entry_w + 2, h - 2, fill=ul_col, width=2, tags="inline_chrome")
+                else:
+                    dot_w = scale_px(8, scale=s)
+                    ext_w = scale_px(54, scale=s)
+                    gap = scale_px(4, scale=s)
+                    max_base_w = max(scale_px(56, scale=s), w - dot_w - ext_w - gap - scale_px(6, scale=s))
+                    entry_w = min(max_base_w, max(scale_px(56, scale=s), text_px))
+                    dot_x = entry_w + scale_px(2, scale=s)
+                    ext_x = dot_x + dot_w
+                    self.coords(self._name_win, 0, y_mid)
+                    self.itemconfigure(self._name_win, width=entry_w)
+                    self.coords(self._suffix_win, dot_x, y_mid)
+                    if self._ext_win is not None:
+                        self.coords(self._ext_win, ext_x, y_mid)
+                        self.itemconfigure(self._ext_win, width=ext_w)
+                    self.create_line(0, h - 2, entry_w + 2, h - 2, fill=ul_col, width=2, tags="inline_chrome")
+                    self.create_line(ext_x, h - 2, ext_x + ext_w, h - 2, fill=ul_col, width=2, tags="inline_chrome")
+                return
+
+            # Rest / Hover / Keyboard-focus rendering (no permanent box!)
+            full_name = self._display_fn()
+            show_icons = self._hovered
+            modified = self._is_modified_fn()
+            icon_s = scale_px(18, scale=s)
+            icon_gap = scale_px(4, scale=s)
+            icons_total = 0
+            if show_icons:
+                icons_total = scale_px(8, scale=s) + icon_s + (icon_s + icon_gap if modified else 0)
+
+            pad_x = scale_px(6, scale=s) if (show_icons or self._focused) else 1
+            avail_text_w = max(40, w - pad_x * 2 - icons_total - 4)
+            disp = middle_ellipsis(full_name, avail_text_w, f_head, widget=self)
+            txt_w = f_head.measure(disp)
+
+            if self._focused:
+                pill_w = min(w - 2, max(scale_px(80, scale=s), pad_x * 2 + txt_w + icons_total + 4))
+                draw_round_rectangle(
+                    self, 1, 1, pill_w, h - 2,
+                    r=scale_px(6, scale=s),
+                    fill=self._hover_bg if show_icons else "",
+                    outline=THEME["focus_ring"],
+                    width=2,
+                    tags="inline_chrome",
+                )
+            elif show_icons:
+                pill_w = min(w - 2, max(scale_px(80, scale=s), pad_x * 2 + txt_w + icons_total + 4))
+                draw_round_rectangle(
+                    self, 0, 1, pill_w, h - 2,
+                    r=scale_px(6, scale=s),
+                    fill=self._hover_bg,
+                    outline="",
+                    width=0,
+                    tags="inline_chrome",
+                )
+
+            if self._has_error and not self._focused:
+                line_w = min(w - 2, txt_w + pad_x)
+                self.create_line(pad_x, h - 2, max(pad_x + 20, line_w), h - 2, fill=THEME["danger"], width=2, tags="inline_chrome")
+
+            self.create_text(
+                pad_x,
+                h // 2,
+                text=disp,
+                fill=THEME["danger"] if self._has_error else THEME["text_primary"],
+                font=FONT_HEADING,
+                anchor=tk.W,
+                tags="inline_chrome",
+            )
+
+            if show_icons:
+                cur_x = pad_x + txt_w + scale_px(8, scale=s)
+                if cur_x + (icon_s * (2 if modified else 1)) > w - 2:
+                    cur_x = max(pad_x + txt_w + 4, w - icons_total)
+                if modified:
+                    rx1, ry1, rx2, ry2 = cur_x, (h - icon_s) // 2, cur_x + icon_s, (h + icon_s) // 2
+                    self._reset_bbox = (rx1, ry1, rx2, ry2)
+                    if self._hover_target == "reset":
+                        draw_round_rectangle(
+                            self, rx1, ry1, rx2, ry2, r=scale_px(5, scale=s),
+                            fill="#2b3446", outline="", width=0, tags="inline_chrome",
+                        )
+                    if self._reset_photo is not None:
+                        self.create_image((rx1 + rx2) // 2, h // 2, image=self._reset_photo, tags="inline_chrome")
+                    else:
+                        self.create_text((rx1 + rx2) // 2, h // 2, text="↺", fill=THEME["text_secondary"], font=FONT_SMALL, tags="inline_chrome")
+                    cur_x = rx2 + icon_gap
+                else:
+                    self._reset_bbox = None
+
+                px1, py1, px2, py2 = cur_x, (h - icon_s) // 2, cur_x + icon_s, (h + icon_s) // 2
+                self._pencil_bbox = (px1, py1, px2, py2)
+                if self._hover_target == "pencil":
+                    draw_round_rectangle(
+                        self, px1, py1, px2, py2, r=scale_px(5, scale=s),
+                        fill="#2b3446", outline="", width=0, tags="inline_chrome",
+                    )
+                if self._pencil_photo is not None:
+                    self.create_image((px1 + px2) // 2, h // 2, image=self._pencil_photo, tags="inline_chrome")
+                else:
+                    self.create_text((px1 + px2) // 2, h // 2, text="✎", fill=THEME["text_secondary"], font=FONT_SMALL, tags="inline_chrome")
+            else:
+                self._pencil_bbox = None
+                self._reset_bbox = None
+        except Exception:
+            pass
 
 
 class _ComboboxCompatProxy:
