@@ -85,6 +85,19 @@ def _is_writable_destination(path_str: str) -> bool:
         return False
 
 
+def _derive_filename_from_url(url: str) -> str:
+    try:
+        parsed = urllib.parse.urlparse((url or "").strip())
+        raw = urllib.parse.unquote(os.path.basename(parsed.path or ""))
+        clean = raw.strip().strip("\\/")
+        if not clean:
+            return ""
+        _, ext = os.path.splitext(clean)
+        return clean if ext else ""
+    except Exception:
+        return ""
+
+
 class DownloadInfoDialog:
     """Liquid Glass 'New download' modal dialog matching the Stage F-1 redesign."""
 
@@ -120,6 +133,8 @@ class DownloadInfoDialog:
         self._shimmer_after_id: Optional[str] = None
         self._shimmer_phase: float = 0.0
         self._desc_expanded: bool = False
+        self._last_auto_title: str = self.title
+        self._syncing_url_path: bool = False
         self._tk_icon: Optional[Any] = None
         self._chev_r_photo: Optional[Any] = None
         self._chev_d_photo: Optional[Any] = None
@@ -147,7 +162,7 @@ class DownloadInfoDialog:
         s = self._scale
 
         win_w = scale_px(568, scale=s)
-        win_h = scale_px(444, scale=s)
+        win_h = scale_px(406, scale=s)
         min_w = scale_px(540, scale=s)
         min_h = scale_px(290, scale=s)
 
@@ -240,6 +255,19 @@ class DownloadInfoDialog:
                 if self._lbl_url_err.winfo_ismapped():
                     self._lbl_url_err.pack_forget()
                     self._fit_window_height()
+                derived = _derive_filename_from_url(cur)
+                if derived and not self._syncing_url_path:
+                    cur_p = self.path_var.get().strip()
+                    cur_base = os.path.basename(cur_p) if cur_p else self.title
+                    if cur_base == self._last_auto_title and derived != self._last_auto_title:
+                        cur_dir = os.path.dirname(os.path.abspath(cur_p)) if cur_p else self.cat_folder
+                        self.title = derived
+                        self._last_auto_title = derived
+                        self._syncing_url_path = True
+                        try:
+                            self.path_var.set(os.path.join(cur_dir, derived))
+                        finally:
+                            self._syncing_url_path = False
             self._sync_connection_badge()
 
         self.url_var.trace_add("write", _on_url_trace)
@@ -337,13 +365,15 @@ class DownloadInfoDialog:
             textvariable=self.cat_var,
             values=display_categories,
             on_select=self._on_cat_change,
-            width=232,
+            width=252,
             height=38,
             parent_bg=bg,
         )
         self._cat_select.pack(side=tk.LEFT)
         self.cat_cb = self._cat_select.compat_proxy()
 
+        # Hidden in UI until persistent custom categories are implemented (see docs/BACKLOG.md);
+        # kept instantiated with takefocus=False to preserve internal hooks & avoid orphan Tab stop.
         self.btn_add_cat = create_modern_button(
             cat_row,
             text="+",
@@ -356,7 +386,7 @@ class DownloadInfoDialog:
             radius=scale_px(RADIUS_BTN, scale=s),
             tooltip=tr("dlg_info_tip_add_cat"),
         )
-        self.btn_add_cat.pack(side=tk.LEFT, padx=(scale_px(8, scale=s), 0))
+        self.btn_add_cat.configure(takefocus=False)
 
         # 4. Save to Input + Browse Button
         sec_save = tk.Frame(self._root_panel, bg=bg)
@@ -407,7 +437,7 @@ class DownloadInfoDialog:
             suffix_text=self.cat_folder,
             parent_bg=bg,
         )
-        self.cb_remember.grid(row=row_idx, column=0, sticky=tk.EW, padx=pad_x, pady=(0, scale_px(10, scale=s)))
+        self.cb_remember.grid(row=row_idx, column=0, sticky=tk.EW, padx=pad_x, pady=(0, scale_px(18, scale=s)))
         row_idx += 1
 
         def _on_path_var_trace(*_args):
@@ -416,11 +446,9 @@ class DownloadInfoDialog:
         self.path_var.trace_add("write", _on_path_var_trace)
         self._sync_path_feedback()
 
-        # 6. Expandable Description Disclosure (Collapsed by default)
+        # 6. Description Disclosure kept in code but NOT gridded/displayed in UI until
+        # DownloadTask/DetailsPanel store descriptions (see docs/BACKLOG.md).
         self._desc_sec = tk.Frame(self._root_panel, bg=bg)
-        self._desc_sec.grid(row=row_idx, column=0, sticky=tk.EW, padx=pad_x, pady=(0, scale_px(14, scale=s)))
-        row_idx += 1
-
         self._desc_toggle = tk.Canvas(
             self._desc_sec,
             height=scale_px(26, scale=s),
@@ -428,7 +456,7 @@ class DownloadInfoDialog:
             highlightthickness=0,
             bd=0,
             cursor="hand2",
-            takefocus=True,
+            takefocus=False,
         )
         self._desc_toggle.pack(fill=tk.X)
         self._load_disclosure_icons()
@@ -451,6 +479,7 @@ class DownloadInfoDialog:
         )
         self._desc_box.pack(fill=tk.X, pady=(scale_px(6, scale=s), 0))
         self.desc_entry = self._desc_box.entry
+        self.desc_entry.configure(takefocus=False)
 
         # 7. Hairline Divider + Footer Action Bar (btn_frame strictly after info_frame row)
         tk.Frame(self._root_panel, bg=self._pal["divider"], height=1).grid(row=row_idx, column=0, sticky=tk.EW)
@@ -476,20 +505,12 @@ class DownloadInfoDialog:
         )
         self.btn_cancel.pack(side=tk.LEFT)
 
-        self.btn_start = create_modern_button(
-            self.btn_frame,
-            tr("dlg_info_start_download"),
-            self._on_start,
-            kind="primary",
-            height=scale_px(38, scale=s),
-            padx=scale_px(18, scale=s),
-            pady=0,
-            radius=scale_px(RADIUS_BTN, scale=s),
-        )
-        self.btn_start.pack(side=tk.RIGHT, padx=(scale_px(8, scale=s), 0))
+        right_btns = tk.Frame(self.btn_frame, bg=footer_bg)
+        right_btns.pack(side=tk.RIGHT)
 
+        # Created left-to-right (btn_later then btn_start) so Tab order matches visual order
         self.btn_later = create_modern_button(
-            self.btn_frame,
+            right_btns,
             tr("dlg_info_download_later"),
             self._on_later,
             kind="secondary",
@@ -498,7 +519,19 @@ class DownloadInfoDialog:
             pady=0,
             radius=scale_px(RADIUS_BTN, scale=s),
         )
-        self.btn_later.pack(side=tk.RIGHT)
+        self.btn_later.pack(side=tk.LEFT)
+
+        self.btn_start = create_modern_button(
+            right_btns,
+            tr("dlg_info_start_download"),
+            self._on_start,
+            kind="primary",
+            height=scale_px(38, scale=s),
+            padx=scale_px(18, scale=s),
+            pady=0,
+            radius=scale_px(RADIUS_BTN, scale=s),
+        )
+        self.btn_start.pack(side=tk.LEFT, padx=(scale_px(8, scale=s), 0))
 
         # Ensure full content height never clips at 125% / 150% DPI or long ID strings
         self.top.update_idletasks()
@@ -522,7 +555,6 @@ class DownloadInfoDialog:
             ),
         )
 
-        self.btn_start.focus_set()
         try:
             self.top.deiconify()
             self.top.lift()
@@ -530,6 +562,11 @@ class DownloadInfoDialog:
             if self._timers:
                 self._timers.schedule(500, self._release_topmost)
             self.top.focus_force()
+        except Exception:
+            pass
+        # Focus starts on Link input field AFTER deiconify/focus_force so Toplevel never steals it
+        try:
+            self.url_entry.focus_set()
         except Exception:
             pass
 
@@ -608,7 +645,7 @@ class DownloadInfoDialog:
             self.top.update_idletasks()
             s = getattr(self, "_scale", 1.0)
             cur_w = max(self.top.winfo_width(), self._root_panel.winfo_reqwidth(), scale_px(568, scale=s))
-            req_h = max(scale_px(444, scale=s), self._root_panel.winfo_reqheight() + 2)
+            req_h = max(scale_px(406, scale=s), self._root_panel.winfo_reqheight() + 2)
             max_h = max(320, self.top.winfo_screenheight() - 60)
             self.top.geometry(f"{cur_w}x{min(req_h, max_h)}")
         except Exception:

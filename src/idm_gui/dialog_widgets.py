@@ -495,6 +495,9 @@ class GlassSelectBox(tk.Canvas):
         self._hovered = False
         self._popup: Optional[tk.Frame] = None
         self._popup_hover_idx: int = -1
+        self._popup_rows: list[tk.Label] = []
+        self._popup_canvas: Optional[tk.Canvas] = None
+        self._popup_row_h: int = scale_px(32, scale=self._scale)
         self._outside_bind_id: Optional[str] = None
         self._chevron_photo: Optional[Any] = None
 
@@ -524,10 +527,11 @@ class GlassSelectBox(tk.Canvas):
         self.bind("<Button-1>", lambda e: self._toggle_popup(), add="+")
         self.bind("<FocusIn>", lambda e: self._set_focus(True), add="+")
         self.bind("<FocusOut>", lambda e: self._set_focus(False), add="+")
-        self.bind("<space>", lambda e: self._toggle_popup(), add="+")
-        self.bind("<Return>", lambda e: self._toggle_popup(), add="+")
-        self.bind("<Down>", lambda e: self._step_selection(1), add="+")
-        self.bind("<Up>", lambda e: self._step_selection(-1), add="+")
+        self.bind("<space>", self._on_key_activate, add="+")
+        self.bind("<Return>", self._on_key_activate, add="+")
+        self.bind("<Down>", lambda e: self._on_arrow(1), add="+")
+        self.bind("<Up>", lambda e: self._on_arrow(-1), add="+")
+        self.bind("<Escape>", self._on_key_escape, add="+")
         self.bind("<Destroy>", lambda e: self.close_popup(), add="+")
         self._redraw()
 
@@ -550,6 +554,55 @@ class GlassSelectBox(tk.Canvas):
     def _set_focus(self, val: bool):
         self._focused = bool(val)
         self._redraw()
+
+    def _highlight_popup_row(self, idx: int):
+        if not self._popup_rows or not self.values:
+            return
+        idx = max(0, min(len(self.values) - 1, idx))
+        self._popup_hover_idx = idx
+        cur_val = self.var.get()
+        for i, row in enumerate(self._popup_rows):
+            val = self.values[i]
+            is_cur = val == cur_val
+            if i == idx:
+                row.configure(bg=self._pal["pill_bg"], fg=THEME["accent_primary"], font=FONT_HEADING)
+            elif is_cur:
+                row.configure(bg=self._pal["popup_hover"], fg=THEME["accent_primary"], font=FONT_HEADING)
+            else:
+                row.configure(bg=self._pal["popup_bg"], fg=THEME["text_primary"], font=FONT_BODY)
+        if self._popup_canvas is not None and len(self.values) > 6:
+            try:
+                frac = idx / max(1, len(self.values) - 1)
+                self._popup_canvas.yview_moveto(max(0.0, min(1.0, frac * 0.65)))
+            except Exception:
+                pass
+
+    def _on_key_activate(self, _event=None):
+        self.focus_set()
+        if self._popup is not None and 0 <= self._popup_hover_idx < len(self.values):
+            self._choose_value(self.values[self._popup_hover_idx])
+        else:
+            self._open_popup()
+        return "break"
+
+    def _on_key_escape(self, _event=None):
+        if self._popup is not None:
+            self.close_popup()
+            self.focus_set()
+            return "break"
+        return None
+
+    def _on_arrow(self, delta: int):
+        if not self.values:
+            return "break"
+        if self._popup is None:
+            self._open_popup()
+            cur_idx = self._popup_hover_idx if self._popup_hover_idx >= 0 else 0
+            self._highlight_popup_row(max(0, min(len(self.values) - 1, cur_idx + delta)))
+        else:
+            cur_idx = self._popup_hover_idx if self._popup_hover_idx >= 0 else 0
+            self._highlight_popup_row(max(0, min(len(self.values) - 1, cur_idx + delta)))
+        return "break"
 
     def _step_selection(self, delta: int):
         if not self.values:
@@ -595,6 +648,7 @@ class GlassSelectBox(tk.Canvas):
             return
 
         row_h = scale_px(32, scale=self._scale)
+        self._popup_row_h = row_h
         max_h = 6 * row_h + scale_px(10, scale=self._scale)
 
         popup = tk.Frame(
@@ -606,12 +660,19 @@ class GlassSelectBox(tk.Canvas):
         )
         inner = tk.Canvas(popup, bg=self._pal["popup_bg"], highlightthickness=0, bd=0)
         inner.pack(fill=tk.BOTH, expand=True)
+        self._popup_canvas = inner
 
         list_frame = tk.Frame(inner, bg=self._pal["popup_bg"], pady=scale_px(4, scale=self._scale))
         inner.create_window(0, 0, window=list_frame, anchor=tk.NW, width=pw - 2)
 
         cur_val = self.var.get()
-        for val in self.values:
+        try:
+            self._popup_hover_idx = self.values.index(cur_val)
+        except ValueError:
+            self._popup_hover_idx = 0
+        self._popup_rows = []
+
+        for idx, val in enumerate(self.values):
             selected = val == cur_val
             row = tk.Label(
                 list_frame,
@@ -625,9 +686,9 @@ class GlassSelectBox(tk.Canvas):
                 cursor="hand2",
             )
             row.pack(fill=tk.X, padx=scale_px(4, scale=self._scale), pady=1)
-            row.bind("<Enter>", lambda e, w=row, s=selected: w.configure(bg=self._pal["popup_hover"] if not s else self._pal["pill_bg"]), add="+")
-            row.bind("<Leave>", lambda e, w=row, s=selected: w.configure(bg=self._pal["pill_bg"] if s else self._pal["popup_bg"]), add="+")
+            row.bind("<Enter>", lambda e, i=idx: self._highlight_popup_row(i), add="+")
             row.bind("<Button-1>", lambda e, v=val: self._choose_value(v), add="+")
+            self._popup_rows.append(row)
 
         list_frame.update_idletasks()
         actual_h = list_frame.winfo_reqheight() + 4
@@ -638,8 +699,15 @@ class GlassSelectBox(tk.Canvas):
         popup.place(x=rx, y=ry, width=pw, height=ph)
         popup.tkraise()
         self._popup = popup
+        self._highlight_popup_row(self._popup_hover_idx)
 
         inner.configure(scrollregion=(0, 0, pw, max(ph, list_frame.winfo_reqheight())))
+        for w in (popup, inner, list_frame):
+            w.bind("<Down>", lambda e: self._on_arrow(1), add="+")
+            w.bind("<Up>", lambda e: self._on_arrow(-1), add="+")
+            w.bind("<Return>", self._on_key_activate, add="+")
+            w.bind("<space>", self._on_key_activate, add="+")
+            w.bind("<Escape>", self._on_key_escape, add="+")
         if actual_h > max_h:
             def _on_wheel(ev):
                 delta = -1 if ev.delta > 0 else 1
@@ -674,6 +742,9 @@ class GlassSelectBox(tk.Canvas):
             except Exception:
                 pass
             self._popup = None
+        self._popup_rows = []
+        self._popup_canvas = None
+        self._popup_hover_idx = -1
 
     def _redraw(self):
         w = max(80, self.winfo_width() if self.winfo_width() > 10 else self._box_w)

@@ -5796,6 +5796,7 @@ class IDMGUIApp:
                 task.total_bytes = probed_size
 
             def on_dialog_action(action: DialogAction, final_url: str, final_path: str, chosen_parts: int):
+                task.url = final_url
                 task.output_path = final_path
                 if action == DialogAction.START:
                     prog_dlg = DownloadProgressDialog(
@@ -6060,6 +6061,21 @@ class IDMGUIApp:
             pass
 
     def _on_close(self):
+        try:
+            cur_grab = self.root.grab_current()
+            if cur_grab is not None and cur_grab.winfo_exists():
+                grab_top = cur_grab.winfo_toplevel()
+                if grab_top is not self.root and grab_top.winfo_exists():
+                    prev_focus = self.root.focus_get()
+                    grab_top.deiconify()
+                    grab_top.lift()
+                    if prev_focus is not None and prev_focus.winfo_exists() and prev_focus.winfo_toplevel() is grab_top:
+                        prev_focus.focus_set()
+                    else:
+                        grab_top.focus_force()
+                    return
+        except Exception:
+            pass
         if self.settings.get_close_to_tray():
             self.minimize_to_tray()
         else:
