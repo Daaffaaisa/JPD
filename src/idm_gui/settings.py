@@ -181,6 +181,13 @@ class SettingsManager:
         self.data["autoclose_progress"] = bool(val)
         self._save()
 
+    def get_show_complete_dialog(self) -> bool:
+        return bool(self.data.get("show_complete_dialog", True))
+
+    def set_show_complete_dialog(self, val: bool) -> None:
+        self.data["show_complete_dialog"] = bool(val)
+        self._save()
+
     def get_reduced_motion(self) -> bool:
         return bool(self.data.get("reduced_motion", False))
 

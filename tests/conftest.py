@@ -74,6 +74,7 @@ def isolate_test_settings(monkeypatch, tmp_path):
         "play_sound_on_complete": False,
         "confirm_on_delete": True,
         "autoclose_progress": False,
+        "show_complete_dialog": True,
         "monitor_clipboard": True,
         "reduced_motion": False,
         "opaque_mode": False,

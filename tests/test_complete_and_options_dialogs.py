@@ -3,6 +3,8 @@ import pytest
 import tkinter as tk
 from unittest.mock import MagicMock
 from idm_gui.dialogs import DownloadCompleteDialog, OptionsDialog
+from idm_gui.dialog_widgets import modal_surface_palette
+from idm_gui.i18n import settings
 from idm_gui.theme import THEME
 
 
@@ -15,6 +17,7 @@ def tk_root():
 
 
 def test_download_complete_dialog_modern_ui(tk_root):
+    settings.set_language("id")
     dlg = DownloadCompleteDialog(
         parent=tk_root,
         title="Sample_Video_4K.mp4",
@@ -23,14 +26,14 @@ def test_download_complete_dialog_modern_ui(tk_root):
     )
 
     assert dlg.top is not None
-    assert dlg.top.cget("bg") == THEME["surface"]
+    assert dlg.top.cget("bg") == modal_surface_palette()["modal"]
     assert hasattr(dlg, "btn_open")
     assert hasattr(dlg, "btn_folder")
     assert hasattr(dlg, "btn_done")
 
-    # Verify buttons have rounded modern callbacks and labels
-    assert dlg.btn_open.cget("text") == "Buka Berkas"
-    assert dlg.btn_folder.cget("text") == "Buka Folder"
+    # Verify buttons have rounded modern callbacks and localized labels
+    assert dlg.btn_open.cget("text") == "Buka berkas"
+    assert dlg.btn_folder.cget("text") == "Buka folder"
     assert dlg.btn_done.cget("text") == "Selesai"
 
     dlg.close()

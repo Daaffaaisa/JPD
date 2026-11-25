@@ -1347,6 +1347,9 @@ class RoundedButton(tk.Canvas):
 
     def _on_space(self):
         if self.state != "disabled":
+            guard = getattr(self, "_keyboard_guard", None)
+            if guard is not None and guard():
+                return
             if is_reduced_motion() or os.environ.get("PYTEST_CURRENT_TEST"):
                 self._on_release(None)
                 return

@@ -5542,6 +5542,11 @@ class IDMGUIApp:
         self._details_xfade_after_id: Optional[str] = None
         self._details_xfade_target_snap: dict[str, Any] = {"mode": "hidden", "sel_sig": ()}
         self._details_xfade_swapped: bool = False
+        self._complete_dialog: Optional[DownloadCompleteDialog] = None
+        self._complete_queue: list[dict[str, Any]] = []
+        self._complete_wait_after_id: Optional[str] = None
+        self._minimized_to_tray: bool = False
+        self._blocking_modal_depth: int = 0
 
         # Start loopback server for Browser Extension communication
         self.server = LocalDownloadServer(
@@ -5940,6 +5945,7 @@ class IDMGUIApp:
         """Restores and brings main window to front."""
         def _restore():
             try:
+                self._minimized_to_tray = False
                 self.root.deiconify()
                 self.root.lift()
                 self.root.focus_force()
@@ -5950,6 +5956,14 @@ class IDMGUIApp:
                 self.root.after(25, lambda: apply_dark_titlebar(self.root))
                 self._sync_contextual_toolbar()
                 self._schedule_tick_ui(10)
+                dlg = self._complete_dialog
+                if dlg is not None and hasattr(dlg, "top") and dlg.top.winfo_exists():
+                    try:
+                        dlg.top.transient(self.root)
+                        dlg.top.lift()
+                    except Exception:
+                        pass
+                self._pump_complete_queue()
             except Exception:
                 pass
         self.root.after(0, _restore)
@@ -5957,6 +5971,7 @@ class IDMGUIApp:
     def minimize_to_tray(self):
         """Minimizes main window to system tray and reclaims unused working set memory."""
         try:
+            self._minimized_to_tray = True
             self._cancel_resize_settle()
             ov_res = getattr(self, "_resize_overlay", None)
             if ov_res is not None and ov_res.active:
@@ -5969,6 +5984,16 @@ class IDMGUIApp:
                 pass
             if hasattr(self, "tree") and hasattr(self.tree, "set_resizing"):
                 self.tree.set_resizing(False, resume_shimmer=False)
+            # Keep an already-open DownloadCompleteDialog visible independently instead of hiding with owner
+            dlg = self._complete_dialog
+            if dlg is not None and hasattr(dlg, "top") and dlg.top.winfo_exists():
+                try:
+                    dlg.top.transient("")
+                    dlg.top.deiconify()
+                    dlg.top.lift()
+                    apply_dark_titlebar(dlg.top)
+                except Exception:
+                    pass
             self.root.withdraw()
             if hasattr(self, "tray_icon") and self.tray_icon and hasattr(self.tray_icon, "notify"):
                 try:
@@ -6042,6 +6067,20 @@ class IDMGUIApp:
             except Exception:
                 pass
             self._tick_ui_id = None
+        c_wait = getattr(self, "_complete_wait_after_id", None)
+        if c_wait is not None:
+            try:
+                self.root.after_cancel(c_wait)
+            except Exception:
+                pass
+            self._complete_wait_after_id = None
+        self._complete_queue.clear()
+        if getattr(self, "_complete_dialog", None) is not None:
+            try:
+                self._complete_dialog.close()
+            except Exception:
+                pass
+            self._complete_dialog = None
         # Stop all running tasks
         for event in list(self.stop_events.values()):
             try:
@@ -7571,6 +7610,12 @@ class IDMGUIApp:
             self.stop_events[task_id].set()
         self.queue.delete_task(task_id)
         self._cleanup_task_tracking(task_id)
+        self._complete_queue = [it for it in self._complete_queue if it.get("task_id") != task_id]
+        if getattr(self, "_complete_dialog", None) is not None:
+            try:
+                self._complete_dialog.remove_task(task_id)
+            except Exception:
+                pass
         if self.tree.exists(task_id):
             self.tree.delete(task_id)
         if task and task.output_path:
@@ -7895,6 +7940,107 @@ class IDMGUIApp:
         self.active_threads[task_id] = th
         th.start()
 
+    def _is_blocking_modal_open(self) -> bool:
+        if getattr(self, "_blocking_modal_depth", 0) > 0:
+            return True
+        complete_top = getattr(getattr(self, "_complete_dialog", None), "top", None)
+        try:
+            cur_grab = self.root.grab_current()
+            if cur_grab is not None and cur_grab.winfo_exists():
+                grab_top = cur_grab.winfo_toplevel()
+                if grab_top is not self.root and grab_top is not complete_top and grab_top.winfo_exists():
+                    return True
+        except Exception:
+            pass
+        progress_tops = {
+            getattr(pd, "top", None)
+            for pd in getattr(self, "progress_dialogs", {}).values()
+            if getattr(pd, "top", None) is not None
+        }
+        try:
+            for w in self.root.winfo_children():
+                if not isinstance(w, tk.Toplevel) or not w.winfo_exists():
+                    continue
+                if w is complete_top or w in progress_tops:
+                    continue
+                try:
+                    if w.wm_overrideredirect():
+                        continue
+                    if w.state() != "withdrawn":
+                        return True
+                except Exception:
+                    continue
+        except Exception:
+            pass
+        return False
+
+    def _on_complete_dialog_closed(self):
+        self._complete_dialog = None
+        if self._complete_queue:
+            self._schedule_complete_pump(40)
+
+    def _schedule_complete_pump(self, delay_ms: int = 200):
+        if self._complete_wait_after_id is not None:
+            try:
+                self.root.after_cancel(self._complete_wait_after_id)
+            except Exception:
+                pass
+            self._complete_wait_after_id = None
+        try:
+            if self.root.winfo_exists():
+                self._complete_wait_after_id = self.root.after(max(10, int(delay_ms)), self._pump_complete_queue)
+        except Exception:
+            pass
+
+    def _pump_complete_queue(self):
+        if self._complete_wait_after_id is not None:
+            self._complete_wait_after_id = None
+        try:
+            if not self.root.winfo_exists():
+                return
+        except Exception:
+            return
+
+        # Filter out any completed tasks that were removed before dialog presentation
+        self._complete_queue = [
+            it for it in self._complete_queue
+            if it.get("task_id") is None or self.queue.get_task(it["task_id"]) is not None
+        ]
+
+        dlg = getattr(self, "_complete_dialog", None)
+        if dlg is not None:
+            dlg_top = getattr(dlg, "top", None)
+            if dlg_top is not None and dlg_top.winfo_exists():
+                for item in self._complete_queue:
+                    dlg.enqueue_item(item)
+                self._complete_queue.clear()
+                return
+            self._complete_dialog = None
+
+        if not self._complete_queue:
+            return
+        if not self.settings.get_show_complete_dialog():
+            self._complete_queue.clear()
+            return
+        if self._is_blocking_modal_open() or getattr(self, "_minimized_to_tray", False):
+            self._schedule_complete_pump(200)
+            return
+
+        batch = list(self._complete_queue)
+        self._complete_queue.clear()
+        first = batch[0]
+        created = DownloadCompleteDialog(
+            parent=self.root,
+            title=first["title"],
+            output_path=first["output_path"],
+            total_bytes=first["total_bytes"],
+            task_id=first.get("task_id"),
+            items=batch,
+            on_close=self._on_complete_dialog_closed,
+        )
+        if created is not None and hasattr(created, "top"):
+            self._complete_dialog = created
+
     def _on_download_complete(self, task: DownloadTask, progress_dlg: Optional[DownloadProgressDialog] = None):
         def show_complete():
             self._sync_contextual_toolbar()
@@ -7905,7 +8051,7 @@ class IDMGUIApp:
                     pass
             fname = os.path.basename(task.output_path)
 
-            # Play sound alert if enabled in Options
+            # Play sound alert if enabled in Options (even when complete dialog is disabled)
             if self.settings.get_play_sound_on_complete():
                 try:
                     import winsound
@@ -7913,19 +8059,25 @@ class IDMGUIApp:
                 except Exception:
                     pass
 
-            # Notify system tray if running
+            # Notify system tray if running (even when complete dialog is disabled)
             if hasattr(self, "tray_icon") and self.tray_icon and hasattr(self.tray_icon, "notify"):
                 try:
                     self.tray_icon.notify(tr("tray_notify_complete", fname=fname), "Just Press Download")
                 except Exception:
                     pass
 
-            DownloadCompleteDialog(
-                parent=self.root,
-                title=fname,
-                output_path=task.output_path,
-                total_bytes=task.total_bytes,
-            )
+            if self.settings.get_show_complete_dialog():
+                if not any(it.get("task_id") == task.task_id for it in self._complete_queue):
+                    self._complete_queue.append(
+                        {
+                            "task_id": task.task_id,
+                            "title": fname,
+                            "output_path": task.output_path,
+                            "total_bytes": task.total_bytes,
+                        }
+                    )
+                self._pump_complete_queue()
+
             self._cleanup_task_tracking(task.task_id)
             try:
                 if self.root.state() == "withdrawn":
@@ -8196,7 +8348,12 @@ class IDMGUIApp:
         if should_confirm:
             count = len(tids)
             msg = tr("confirm_delete_msg", count=count) if count > 1 else tr("confirm_delete_single")
-            if not messagebox.askyesno(tr("confirm_delete_title"), msg, parent=self.root):
+            self._blocking_modal_depth += 1
+            try:
+                confirmed = messagebox.askyesno(tr("confirm_delete_title"), msg, parent=self.root)
+            finally:
+                self._blocking_modal_depth = max(0, self._blocking_modal_depth - 1)
+            if not confirmed:
                 return
         for tid in tids:
             self.delete_task_by_id(tid)
@@ -8254,7 +8411,12 @@ class IDMGUIApp:
         should_confirm = confirm and len(completed) > 1 and self.settings.get_confirm_on_delete()
         if should_confirm:
             msg = tr("confirm_clear_finished_msg", count=len(completed))
-            if not messagebox.askyesno(tr("confirm_clear_finished_title"), msg, parent=self.root):
+            self._blocking_modal_depth += 1
+            try:
+                confirmed = messagebox.askyesno(tr("confirm_clear_finished_title"), msg, parent=self.root)
+            finally:
+                self._blocking_modal_depth = max(0, self._blocking_modal_depth - 1)
+            if not confirmed:
                 return
         for task in completed:
             self.delete_task_by_id(task.task_id)
@@ -8289,11 +8451,15 @@ class IDMGUIApp:
             return
         if self.settings.get_confirm_on_delete():
             fname = os.path.basename(task.output_path)
-            ans = messagebox.askyesno(
-                tr("confirm_delete_file_title"),
-                tr("confirm_delete_file_msg", fname=fname),
-                parent=self.root,
-            )
+            self._blocking_modal_depth += 1
+            try:
+                ans = messagebox.askyesno(
+                    tr("confirm_delete_file_title"),
+                    tr("confirm_delete_file_msg", fname=fname),
+                    parent=self.root,
+                )
+            finally:
+                self._blocking_modal_depth = max(0, self._blocking_modal_depth - 1)
             if not ans:
                 return
         p = task.output_path

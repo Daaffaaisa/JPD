@@ -71,7 +71,9 @@ def test_download_complete_dialog_ui(tk_root):
     assert hasattr(dlg, "btn_open")
     assert hasattr(dlg, "btn_folder")
     assert hasattr(dlg, "btn_done")
-    assert dlg.btn_open.cget("text") == "Buka Berkas"
+    assert dlg.btn_open.cget("text") == "Buka berkas"
+    assert dlg.btn_folder.cget("text") == "Buka folder"
+    assert dlg.btn_done.cget("text") == "Selesai"
     dlg.close()
 
 

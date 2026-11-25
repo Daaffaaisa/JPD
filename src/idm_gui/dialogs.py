@@ -18,6 +18,7 @@ from idm_gui.i18n import (
 )
 from idm_gui.theme import (
     THEME,
+    Tooltip,
     FONT_DISPLAY,
     FONT_TITLE,
     FONT_HEADING,
@@ -1810,8 +1811,25 @@ class DownloadProgressDialog:
             pass
 
 
+def _nearest_existing_folder(path: str) -> Optional[str]:
+    if not path:
+        return None
+    try:
+        cur = os.path.dirname(os.path.abspath(path))
+        while cur and not os.path.isdir(cur):
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                return None
+            cur = parent
+        return cur if cur and os.path.isdir(cur) else None
+    except Exception:
+        return None
+
+
 class DownloadCompleteDialog:
-    """Pop-up modal shown when download finishes, offering Buka, Buka Folder, and Selesai."""
+    """Liquid Glass completion modal with non-stealing focus, 500ms input guard,
+    sequential '1 of N' queue, missing-file handling, and persistent 'Don't show again'.
+    """
 
     def __init__(
         self,
@@ -1819,110 +1837,441 @@ class DownloadCompleteDialog:
         title: str,
         output_path: str,
         total_bytes: int = 0,
+        task_id: Optional[str] = None,
+        items: Optional[list[dict[str, Any]]] = None,
+        on_close: Optional[Callable[[], None]] = None,
+        input_guard_sec: float = 0.50,
     ):
         self.parent = parent
-        self.title = title
-        self.output_path = output_path
-        self.total_bytes = total_bytes
+        self._items: list[dict[str, Any]] = (
+            [dict(x) for x in items]
+            if items
+            else [{"task_id": task_id, "title": title, "output_path": output_path, "total_bytes": total_bytes}]
+        )
+        self._cur_idx: int = 0
+        self.on_close = on_close
+        self._input_guard_sec = max(0.0, float(input_guard_sec))
+        self._shown_monotonic: float = time.monotonic()
+        self._closing: bool = False
+        self._timers: Optional[ModalAfterTracker] = None
+        self._tk_icon: Optional[Any] = None
+        self._check_photo: Optional[Any] = None
 
+        self._sync_current_attrs()
         self._build_ui()
 
-    def _build_ui(self):
-        self.top = tk.Toplevel(self.parent)
-        apply_window_icon(self.top)
-        self.top.title(tr("complete_title"))
-        self.top.geometry("560x260")
-        self.top.minsize(500, 230)
-        self.top.resizable(True, False)
-        self.top.configure(bg=THEME["surface"])
+    def _sync_current_attrs(self):
+        cur = self._items[self._cur_idx]
+        self.task_id = cur.get("task_id")
+        self.title = str(cur.get("title") or os.path.basename(str(cur.get("output_path") or "")) or "download")
+        self.output_path = str(cur.get("output_path") or "")
+        self.total_bytes = int(cur.get("total_bytes") or 0)
 
-        self.top.update_idletasks()
+    def _is_input_guarded(self) -> bool:
+        return (time.monotonic() - self._shown_monotonic) < self._input_guard_sec
+
+    def _build_ui(self):
         try:
-            screen_w = self.top.winfo_screenwidth()
-            screen_h = self.top.winfo_screenheight()
-            x = max(0, (screen_w - 560) // 2)
-            y = max(0, (screen_h - 260) // 2)
-            self.top.geometry(f"560x260+{x}+{y}")
-            self.top.deiconify()
-            self.top.lift()
-            self.top.attributes("-topmost", True)
-            self.top.after(500, lambda: self.top.attributes("-topmost", False))
-            self.top.focus_force()
+            setup_global_ttk_theme()
         except Exception:
             pass
 
-        BG = THEME["surface"]
-        FG = THEME["text_primary"]
-        CARD_BG = THEME["surface_alt"]
-        BORDER = THEME["border"]
+        self._pal = modal_surface_palette()
+        bg = self._pal["modal"]
+        card_bg = self._pal["card"]
+        footer_bg = self._pal["footer"]
+        fg = THEME["text_primary"]
+        fg_sec = THEME["text_secondary"]
+        fg_muted = THEME["text_muted"]
 
-        content = tk.Frame(self.top, bg=BG, padx=16, pady=16)
-        content.pack(fill=tk.BOTH, expand=True)
+        self.top = tk.Toplevel(self.parent)
+        apply_window_icon(self.top)
+        self._timers = ModalAfterTracker(self.top)
+        self._scale = get_dpi_scale(self.top)
+        s = self._scale
 
-        hdr_frame = tk.Frame(content, bg=BG)
-        hdr_frame.pack(fill=tk.X, pady=(0, 12))
+        win_w = scale_px(568, scale=s)
+        win_h = scale_px(286, scale=s)
+        min_w = scale_px(520, scale=s)
+        min_h = scale_px(254, scale=s)
 
-        chk_canvas = tk.Canvas(hdr_frame, width=34, height=34, bg=BG, highlightthickness=0)
-        chk_canvas.pack(side=tk.LEFT, padx=(0, 10))
-        # Outer soft glow ring
-        chk_canvas.create_oval(1, 1, 33, 33, fill="", outline="#10b981", width=1)
-        # Inner emerald check circle
-        chk_canvas.create_oval(3, 3, 31, 31, fill=THEME["success"], outline="")
-        chk_canvas.create_line([10, 17, 15, 22, 24, 12], fill="#ffffff", width=2)
+        self.top.title(tr("complete_title"))
+        self.top.geometry(f"{win_w}x{win_h}")
+        self.top.minsize(min_w, min_h)
+        self.top.resizable(True, False)
+        self.top.configure(bg=bg)
+        try:
+            if self.parent is not None and self.parent.winfo_exists() and self.parent.winfo_viewable():
+                self.top.transient(self.parent)
+        except Exception:
+            pass
+        self.top.protocol("WM_DELETE_WINDOW", self.close)
+
+        self._root_panel = tk.Frame(self.top, bg=bg, bd=0, highlightthickness=0)
+        self._root_panel.pack(fill=tk.BOTH, expand=True)
+        self._root_panel.columnconfigure(0, weight=1)
+
+        pad_x = scale_px(22, scale=s)
+
+        # 1. Hero Header: Emerald Check Badge + Title/Subtitle + Optional Queue Pill
+        hdr = tk.Frame(self._root_panel, bg=bg)
+        hdr.grid(row=0, column=0, sticky=tk.EW, padx=pad_x, pady=(scale_px(18, scale=s), scale_px(14, scale=s)))
+        hdr.columnconfigure(1, weight=1)
+
+        badge_sz = scale_px(44, scale=s)
+        self._chk_canvas = tk.Canvas(hdr, width=badge_sz, height=badge_sz, bg=bg, highlightthickness=0, bd=0)
+        self._chk_canvas.grid(row=0, column=0, rowspan=2, padx=(0, scale_px(14, scale=s)), sticky=tk.W)
+        self._draw_check_badge(badge_sz)
 
         tk.Label(
-            hdr_frame,
+            hdr,
             text=tr("complete_header"),
-            bg=BG,
-            fg=THEME["text_primary"],
-            font=("Segoe UI", 12, "bold"),
-        ).pack(side=tk.LEFT, anchor=tk.CENTER)
+            bg=bg,
+            fg=fg,
+            font=FONT_TITLE,
+            anchor=tk.W,
+        ).grid(row=0, column=1, sticky=tk.SW)
 
-        det_box = tk.Frame(content, bg=CARD_BG, relief=tk.SOLID, bd=1, padx=14, pady=10)
-        det_box.pack(fill=tk.X, pady=(0, 14))
+        tk.Label(
+            hdr,
+            text=tr("complete_subtitle"),
+            bg=bg,
+            fg=fg_sec,
+            font=FONT_BODY,
+            anchor=tk.W,
+        ).grid(row=1, column=1, sticky=tk.NW, pady=(scale_px(2, scale=s), 0))
 
-        tk.Label(det_box, text=f"{tr('col_name')}: {self.title}", bg=CARD_BG, fg=FG, font=("Segoe UI", 9, "bold"), anchor=tk.W).pack(fill=tk.X)
-        tk.Label(det_box, text=f"{tr('col_size')}: {format_size_id(self.total_bytes)}", bg=CARD_BG, fg=THEME["text_secondary"], font=("Segoe UI", 8), anchor=tk.W).pack(fill=tk.X, pady=(2, 0))
-        tk.Label(det_box, text=f"{tr('tab_save_to')}: {self.output_path}", bg=CARD_BG, fg=THEME["text_tertiary"], font=("Segoe UI", 8), anchor=tk.W).pack(fill=tk.X, pady=(2, 0))
+        self._queue_badge = GlassPillBadge(
+            hdr,
+            text=tr("complete_queue_badge", current=1, total=max(1, len(self._items))),
+            icon_name=None,
+            parent_bg=bg,
+        )
+        if len(self._items) > 1:
+            self._queue_badge.grid(row=0, column=2, rowspan=2, sticky=tk.NE, padx=(scale_px(10, scale=s), 0))
 
-        btn_box = tk.Frame(content, bg=BG)
-        btn_box.pack(fill=tk.X)
+        # 2. Frosted File Summary Card
+        self.info_frame = GlassCardBox(
+            self._root_panel,
+            padx=14,
+            pady=12,
+            radius=12,
+            parent_bg=bg,
+        )
+        self.info_frame.grid(row=1, column=0, sticky=tk.EW, padx=pad_x, pady=(0, scale_px(16, scale=s)))
+        card_body = self.info_frame.body
+        card_body.columnconfigure(1, weight=1)
 
-        self.btn_open = create_modern_button(btn_box, tr("complete_open_file"), self._on_open, kind="primary", padx=14, pady=4, radius=7)
-        self.btn_open.pack(side=tk.RIGHT, padx=4)
-        self.btn_open.focus_set()
+        self.icon_label = tk.Label(card_body, bg=card_bg, bd=0)
+        self.icon_label.grid(row=0, column=0, rowspan=2, padx=(0, scale_px(12, scale=s)), sticky=tk.NW, pady=(scale_px(2, scale=s), 0))
 
-        self.btn_folder = create_modern_button(btn_box, tr("complete_open_folder"), self._on_open_folder, kind="secondary", padx=12, pady=4, radius=7)
-        self.btn_folder.pack(side=tk.RIGHT, padx=4)
+        self._meta_wrap = tk.Frame(card_body, bg=card_bg)
+        self._meta_wrap.grid(row=0, column=1, rowspan=2, sticky=tk.EW)
+        self._meta_wrap.columnconfigure(0, weight=1)
 
-        self.btn_done = create_modern_button(btn_box, tr("complete_done"), self.close, kind="secondary", padx=12, pady=4, radius=7)
-        self.btn_done.pack(side=tk.RIGHT, padx=4)
+        self.lbl_name = tk.Label(self._meta_wrap, text=self.title, bg=card_bg, fg=fg, font=FONT_HEADING, anchor=tk.W)
+        self.lbl_name.pack(fill=tk.X)
+        self._name_tip = Tooltip(self.lbl_name, self.title)
 
-        self.top.bind("<Return>", lambda e: self._on_open())
-        self.top.bind("<Escape>", lambda e: self.close())
+        self.lbl_size = tk.Label(self._meta_wrap, text=format_size_id(self.total_bytes), bg=card_bg, fg=fg_sec, font=FONT_SMALL, anchor=tk.W)
+        self.lbl_size.pack(fill=tk.X, pady=(scale_px(2, scale=s), 0))
+
+        self.lbl_path = tk.Label(self._meta_wrap, text=self.output_path, bg=card_bg, fg=fg_muted, font=FONT_SMALL, anchor=tk.W)
+        self.lbl_path.pack(fill=tk.X, pady=(scale_px(2, scale=s), 0))
+        self._path_tip = Tooltip(self.lbl_path, self.output_path)
+
+        self.lbl_file_status = tk.Label(
+            self._meta_wrap,
+            text="",
+            bg=card_bg,
+            fg=THEME["danger"],
+            font=FONT_SMALL,
+            anchor=tk.W,
+        )
+        self._meta_wrap.bind("<Configure>", lambda _e: self._fit_card_labels(), add="+")
+
+        # 3. Hairline Divider + Footer Action Bar
+        tk.Frame(self._root_panel, bg=self._pal["divider"], height=1).grid(row=2, column=0, sticky=tk.EW)
+
+        self.btn_frame = tk.Frame(self._root_panel, bg=footer_bg, padx=pad_x, pady=scale_px(14, scale=s))
+        self.btn_frame.grid(row=3, column=0, sticky=tk.EW)
+
+        self.dont_show_var = tk.BooleanVar(master=self.top, value=False)
+        self.cb_dont_show = GlassCheckBox(
+            self.btn_frame,
+            text=tr("complete_dont_show"),
+            variable=self.dont_show_var,
+            parent_bg=footer_bg,
+        )
+        self.cb_dont_show.pack(side=tk.LEFT, anchor=tk.CENTER)
+
+        right_btns = tk.Frame(self.btn_frame, bg=footer_bg)
+        right_btns.pack(side=tk.RIGHT)
+
+        # Packed left-to-right so Tab traversal matches visual order: Don't show -> Done/Next -> Open folder -> Open file
+        done_label = tr("complete_next") if len(self._items) > 1 else tr("complete_done")
+        self.btn_done = create_modern_button(
+            right_btns,
+            done_label,
+            self._on_done_or_next,
+            kind="secondary",
+            height=scale_px(38, scale=s),
+            padx=scale_px(14, scale=s),
+            pady=0,
+            radius=scale_px(RADIUS_BTN, scale=s),
+        )
+        self.btn_done.pack(side=tk.LEFT)
+
+        self.btn_folder = create_modern_button(
+            right_btns,
+            tr("complete_open_folder"),
+            self._on_open_folder,
+            kind="secondary",
+            icon="folder",
+            height=scale_px(38, scale=s),
+            padx=scale_px(14, scale=s),
+            pady=0,
+            radius=scale_px(RADIUS_BTN, scale=s),
+        )
+        self.btn_folder.pack(side=tk.LEFT, padx=(scale_px(8, scale=s), 0))
+
+        self.btn_open = create_modern_button(
+            right_btns,
+            tr("complete_open_file"),
+            self._on_open,
+            kind="primary",
+            height=scale_px(38, scale=s),
+            padx=scale_px(16, scale=s),
+            pady=0,
+            radius=scale_px(RADIUS_BTN, scale=s),
+        )
+        self.btn_open.pack(side=tk.LEFT, padx=(scale_px(8, scale=s), 0))
+
+        # Apply 500ms keyboard guard to all footer buttons to prevent accidental key activation on pop-up
+        for b in (self.btn_done, self.btn_folder, self.btn_open):
+            b._keyboard_guard = self._is_input_guarded
+
+        self._render_current_item(reset_guard=True)
+
+        self.top.update_idletasks()
+        req_w = max(win_w, self._root_panel.winfo_reqwidth() + 4)
+        req_h = max(win_h, self._root_panel.winfo_reqheight() + 2)
+        self.top.minsize(max(min_w, req_w - scale_px(30, scale=s)), max(min_h, req_h - scale_px(20, scale=s)))
+        center_modal_on_parent(self.top, self.parent, req_w, req_h)
+
+        bind_modal_keyboard_focus_navigation(
+            self.top,
+            on_default_enter=self._on_default_enter,
+            on_escape=self.close,
+            explicit_enter_widgets=(self.cb_dont_show, self.btn_done, self.btn_folder, self.btn_open),
+        )
+        self.top.bind("<space>", self._on_top_space_guard, add="+")
+
+        # Non-focus-stealing presentation: NO focus_force(), NO grab_set(), NO permanent topmost
+        try:
+            self.top.deiconify()
+            self.top.lift()
+            self._shown_monotonic = time.monotonic()
+        except Exception:
+            pass
+        try:
+            if str(self.btn_open.cget("state")) != "disabled":
+                self.btn_open.focus_set()
+            else:
+                self.btn_folder.focus_set()
+        except Exception:
+            pass
+
+    def _draw_check_badge(self, size: int):
+        c = self._chk_canvas
+        c.delete("all")
+        fill_col = "#132924" if not is_opaque_mode() else "#152d27"
+        ring_col = "#245c4b"
+        c.create_oval(2, 2, size - 2, size - 2, fill=fill_col, outline=ring_col, width=1.5)
+        try:
+            from PIL import ImageTk
+            from idm_gui.theme import get_hd_icon_image
+            im = get_hd_icon_image("check", size=max(14, int(size * 0.44)))
+            if im is not None:
+                self._check_photo = ImageTk.PhotoImage(im, master=c)
+                c.create_image(size // 2, size // 2, image=self._check_photo)
+                return
+        except Exception:
+            pass
+        p = size
+        c.create_line([p * 0.30, p * 0.52, p * 0.44, p * 0.66, p * 0.72, p * 0.34], fill=THEME["success"], width=2)
+
+    def _update_app_icon(self, filename: str):
+        try:
+            from PIL import Image, ImageTk
+            ext = extract_ext_label(filename, "")
+            tile_sz = scale_px(44, scale=getattr(self, "_scale", 1.0))
+            tile_pil = get_large_ext_tile_pil(ext, size=tile_sz)
+            bg_hex = self._pal["card"].lstrip("#")
+            bg_rgb = (int(bg_hex[0:2], 16), int(bg_hex[2:4], 16), int(bg_hex[4:6], 16))
+            flat = Image.new("RGB", tile_pil.size, bg_rgb)
+            flat.paste(tile_pil, mask=tile_pil.getchannel("A"))
+            self._tk_icon = ImageTk.PhotoImage(flat, master=self.top)
+            if hasattr(self, "icon_label") and self.icon_label:
+                self.icon_label.config(image=self._tk_icon)
+        except Exception:
+            pass
+
+    def _fit_card_labels(self):
+        try:
+            if not self._meta_wrap.winfo_exists():
+                return
+            w = max(200, self._meta_wrap.winfo_width() - 6)
+            self.lbl_name.config(text=middle_ellipsis(self.title, w, FONT_HEADING, widget=self.lbl_name))
+            self.lbl_path.config(text=middle_ellipsis(self.output_path, w, FONT_SMALL, widget=self.lbl_path))
+        except Exception:
+            pass
+
+    def _fit_window_height(self):
+        try:
+            if not self.top.winfo_exists():
+                return
+            self.top.update_idletasks()
+            s = getattr(self, "_scale", 1.0)
+            cur_w = max(self.top.winfo_width(), self._root_panel.winfo_reqwidth() + 4, scale_px(568, scale=s))
+            req_h = max(scale_px(286, scale=s), self._root_panel.winfo_reqheight() + 2)
+            max_h = max(260, self.top.winfo_screenheight() - 60)
+            self.top.geometry(f"{cur_w}x{min(req_h, max_h)}")
+        except Exception:
+            pass
+
+    def _sync_queue_controls(self):
+        total = len(self._items)
+        has_next = (self._cur_idx + 1) < total
+        if hasattr(self, "_queue_badge"):
+            if total > 1:
+                self._queue_badge.config(text=tr("complete_queue_badge", current=self._cur_idx + 1, total=total))
+                if not self._queue_badge.winfo_ismapped():
+                    self._queue_badge.grid(row=0, column=2, rowspan=2, sticky=tk.NE, padx=(scale_px(10, scale=self._scale), 0))
+            else:
+                if self._queue_badge.winfo_ismapped():
+                    self._queue_badge.grid_forget()
+        if hasattr(self, "btn_done"):
+            self.btn_done.config(text=tr("complete_next") if has_next else tr("complete_done"))
+
+    def _sync_file_existence_state(self) -> bool:
+        exists = bool(self.output_path and os.path.exists(self.output_path))
+        if exists:
+            if self.lbl_file_status.winfo_ismapped():
+                self.lbl_file_status.pack_forget()
+            self.btn_open.config(state="normal")
+        else:
+            self.lbl_file_status.config(text=tr("complete_file_missing"))
+            if not self.lbl_file_status.winfo_ismapped():
+                self.lbl_file_status.pack(fill=tk.X, pady=(scale_px(3, scale=self._scale), 0))
+            self.btn_open.config(state="disabled")
+        self._fit_window_height()
+        return exists
+
+    def _render_current_item(self, reset_guard: bool = True):
+        self._sync_current_attrs()
+        self._update_app_icon(self.title)
+        self.lbl_size.config(text=format_size_id(self.total_bytes))
+        self._name_tip.set_text(self.title)
+        self._path_tip.set_text(self.output_path)
+        self._fit_card_labels()
+        self._sync_queue_controls()
+        exists = self._sync_file_existence_state()
+        if reset_guard:
+            self._shown_monotonic = time.monotonic()
+        if not exists:
+            try:
+                if self.top.focus_get() is self.btn_open:
+                    self.btn_folder.focus_set()
+            except Exception:
+                pass
+
+    def enqueue_item(self, item: dict[str, Any]):
+        tid = item.get("task_id")
+        if tid is not None and any(it.get("task_id") == tid for it in self._items):
+            return
+        self._items.append(dict(item))
+        self._sync_queue_controls()
+
+    def remove_task(self, task_id: str):
+        if not task_id:
+            return
+        remaining_after = [it for it in self._items[self._cur_idx + 1 :] if it.get("task_id") != task_id]
+        cur_matches = self._items[self._cur_idx].get("task_id") == task_id
+        if not cur_matches and len(remaining_after) == len(self._items) - self._cur_idx - 1:
+            return
+        prefix = self._items[: self._cur_idx]
+        if cur_matches:
+            if remaining_after:
+                self._items = prefix + remaining_after
+                self._render_current_item(reset_guard=True)
+            else:
+                self.close()
+        else:
+            self._items = prefix + [self._items[self._cur_idx]] + remaining_after
+            self._sync_queue_controls()
+
+    def _on_top_space_guard(self, _event=None):
+        if self._is_input_guarded():
+            return "break"
+        return None
+
+    def _on_default_enter(self):
+        if self._is_input_guarded():
+            return
+        if str(self.btn_open.cget("state")) != "disabled":
+            self._on_open()
+
+    def _on_done_or_next(self):
+        if self._cur_idx + 1 < len(self._items):
+            self._cur_idx += 1
+            self._render_current_item(reset_guard=True)
+            return
+        self.close()
 
     def _on_open(self):
+        if not self._sync_file_existence_state():
+            try:
+                self.btn_folder.focus_set()
+            except Exception:
+                pass
+            return
         try:
-            if os.path.exists(self.output_path):
-                os.startfile(self.output_path)
+            os.startfile(self.output_path)
         except Exception:
             pass
         self.close()
 
     def _on_open_folder(self):
-        try:
-            folder = os.path.dirname(os.path.abspath(self.output_path))
-            if os.path.exists(folder):
+        folder = _nearest_existing_folder(self.output_path)
+        if folder:
+            try:
                 os.startfile(folder)
-        except Exception:
-            pass
+            except Exception:
+                pass
         self.close()
 
     def close(self):
+        if getattr(self, "_closing", False):
+            return
+        self._closing = True
         try:
-            self.top.destroy()
+            if hasattr(self, "dont_show_var") and self.dont_show_var.get():
+                settings.set_show_complete_dialog(False)
         except Exception:
             pass
+        if self._timers:
+            self._timers.cancel_all()
+        try:
+            if self.top.winfo_exists():
+                self.top.destroy()
+        except Exception:
+            pass
+        if self.on_close:
+            try:
+                self.on_close()
+            except Exception:
+                pass
 
 
 class OptionsDialog:
@@ -2143,6 +2492,20 @@ class OptionsDialog:
             tab_general,
             text=tr("chk_autoclose_progress"),
             variable=self.cb_autoclose_progress_var,
+            bg=BG,
+            fg=FG,
+            selectcolor=ENTRY_BG,
+            activebackground=BG,
+            activeforeground=FG,
+            font=("Segoe UI", 9),
+            takefocus=True,
+        ).pack(anchor=tk.W, pady=2)
+
+        self.cb_show_complete_var = tk.BooleanVar(value=self.sm.get_show_complete_dialog())
+        tk.Checkbutton(
+            tab_general,
+            text=tr("chk_show_complete_dialog"),
+            variable=self.cb_show_complete_var,
             bg=BG,
             fg=FG,
             selectcolor=ENTRY_BG,
@@ -2392,6 +2755,7 @@ class OptionsDialog:
             self.sm.set_play_sound_on_complete(bool(self.cb_sound_var.get()))
             self.sm.set_confirm_on_delete(bool(self.cb_confirm_del_var.get()))
             self.sm.set_autoclose_progress(bool(self.cb_autoclose_progress_var.get()))
+            self.sm.set_show_complete_dialog(bool(self.cb_show_complete_var.get()))
             self.sm.data["monitor_clipboard"] = bool(self.cb_clipboard_var.get())
             self.sm.data["reduced_motion"] = bool(self.cb_reduced_motion_var.get())
             self.sm.data["opaque_mode"] = bool(self.cb_opaque_mode_var.get())

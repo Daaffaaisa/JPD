@@ -1881,7 +1881,9 @@ class GlassPillBadge(tk.Canvas):
             tw = len(self._text) * 7
         px = scale_px(12, scale=self._scale)
         icon_gap = scale_px(17, scale=self._scale) if self._icon_photo is not None else 0
-        w = max(scale_px(70, scale=self._scale), tw + px * 2 + icon_gap)
+        content_w = tw + icon_gap
+        min_w = scale_px(70 if self._icon_photo is not None else 54, scale=self._scale)
+        w = max(min_w, content_w + px * 2)
         h = self._h
         super().config(width=w, height=h)
         try:
@@ -1905,9 +1907,9 @@ class GlassPillBadge(tk.Canvas):
             self.create_image(0, 0, image=self._pill_photo, anchor=tk.NW)
         except Exception:
             draw_round_rectangle(self, 1, 1, w - 2, h - 2, r=max(4, (h - 2) // 2), fill=self._fill, outline=self._border, width=1)
-        tx = px
+        tx = max(px, (w - content_w) // 2)
         if self._icon_photo is not None:
-            self.create_image(px + scale_px(5, scale=self._scale), h // 2, image=self._icon_photo)
+            self.create_image(tx + scale_px(5, scale=self._scale), h // 2, image=self._icon_photo)
             tx += icon_gap
         self.create_text(tx, h // 2, text=self._text, fill=self._fg, font=FONT_SMALL, anchor=tk.W)
 

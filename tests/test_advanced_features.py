@@ -4,6 +4,7 @@ import tkinter as tk
 import pytest
 
 from idm_gui.dialogs import DownloadCompleteDialog, OptionsDialog, DownloadProgressDialog
+from idm_gui.dialog_widgets import modal_surface_palette
 from idm_gui.theme import THEME
 from idm_core.engine import DownloadEngine
 
@@ -26,8 +27,8 @@ def test_download_complete_dialog_modern_theme(tk_root):
         output_path="C:/Downloads/Sample_Video.mp4",
         total_bytes=1024 * 1024 * 25,
     )
-    # Check background color is surface dark
-    assert dlg.top.cget("bg") == THEME["surface"]
+    # Check background color matches Stage F-1 Liquid Glass surface token
+    assert dlg.top.cget("bg") == modal_surface_palette()["modal"]
     assert hasattr(dlg, "btn_open")
     assert hasattr(dlg, "btn_folder")
     assert hasattr(dlg, "btn_done")
