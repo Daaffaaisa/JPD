@@ -28,6 +28,7 @@ from idm_gui.theme import (
     RADIUS_BTN,
     RADIUS_ROW,
     apply_dark_titlebar,
+    bind_dark_titlebar_lifecycle,
     create_modern_button,
     dialog_font,
     draw_round_rectangle,
@@ -41,11 +42,14 @@ from idm_gui.theme import (
     apply_window_icon,
 )
 from idm_gui.dialog_widgets import (
+    ConnectionTableViewport,
     GlassCardBox,
     GlassCheckBox,
+    GlassGradientProgressBar,
     GlassInputBox,
     GlassPillBadge,
     GlassReadonlyField,
+    GlassSegmentedTabButton,
     GlassSelectBox,
     InlineFilenameField,
     ModalAfterTracker,
@@ -1337,8 +1341,16 @@ class AddUrlDialog:
         self._on_cancel()
 
 
+def _format_source_display(url: str) -> str:
+    """Formats download source without scheme prefix for compact header subtitle."""
+    raw = str(url or "").strip()
+    if "://" in raw:
+        raw = raw.split("://", 1)[1]
+    return raw
+
+
 class DownloadProgressDialog:
-    """Replicates the active IDM download progress window (with tabs, ETA, speed, and thread segments)."""
+    """Liquid Glass active download progress window (Stage F-1c)."""
 
     def __init__(
         self,
@@ -1352,22 +1364,30 @@ class DownloadProgressDialog:
         on_cancel: Optional[Callable[[str], None]] = None,
         on_resume: Optional[Callable[[str], None]] = None,
         on_speed_limit_change: Optional[Callable[[int], None]] = None,
+        resume_supported: Optional[bool] = None,
+        preview_demo: bool = False,
     ):
         self.parent = parent
         self.task_id = task_id
         self.url = url
         self.output_path = output_path
         self.total_bytes = total_bytes
-        self.parts = parts
+        self.parts = max(1, int(parts or 1))
         self.on_pause = on_pause
         self.on_cancel = on_cancel
         self.on_resume = on_resume
         self.on_speed_limit_change = on_speed_limit_change
+        self.resume_supported = resume_supported
+        self.preview_demo = bool(preview_demo)
 
         self.filename = os.path.basename(output_path) or "download.bin"
+        folder_raw = os.path.dirname(output_path) or output_path
+        self.folder_display = folder_raw.rstrip("\\/") if len(folder_raw) > 3 else folder_raw
         self.show_details = True
         self.start_time = time.time()
         self.active_tab = 1
+        self._expanded_h: int = 670
+        self._collapsed_h: int = 406
 
         self.speed_limit_enabled_var = tk.BooleanVar(master=self.parent, value=False)
         self.speed_limit_val_var = tk.StringVar(master=self.parent, value="512")
@@ -1375,7 +1395,32 @@ class DownloadProgressDialog:
         self.cb_shutdown_var = tk.BooleanVar(master=self.parent, value=False)
         self.cb_disconnect_var = tk.BooleanVar(master=self.parent, value=False)
 
+        self._ext_tile_photo: Optional[Any] = None
         self._build_ui()
+
+    def _status_pill_tokens(self, state_key: str) -> tuple[str, str, str]:
+        """Returns (fill_hex, border_hex, fg_hex) calibrated to Liquid Glass modal surfaces."""
+        if is_opaque_mode():
+            mapping = {
+                "receiving": ("#122736", "#285d74", THEME["accent_primary"]),
+                "paused": ("#292014", "#6b4f21", THEME["warning"]),
+                "failed": ("#2a161c", "#6f2e3a", THEME["danger"]),
+                "completed": ("#132a24", "#27624d", THEME["success"]),
+                "checking": ("#292014", "#6b4f21", THEME["warning"]),
+                "yes": ("#132a24", "#27624d", THEME["success"]),
+                "no": ("#2a161c", "#6f2e3a", THEME["danger"]),
+            }
+        else:
+            mapping = {
+                "receiving": ("#162b37", "#2b5f74", THEME["accent_primary"]),
+                "paused": ("#261f16", "#6a4d22", THEME["warning"]),
+                "failed": ("#28171e", "#6c313b", THEME["danger"]),
+                "completed": ("#162d2e", "#28614e", THEME["success"]),
+                "checking": ("#261f16", "#6a4d22", THEME["warning"]),
+                "yes": ("#162d2e", "#28614e", THEME["success"]),
+                "no": ("#28171e", "#6c313b", THEME["danger"]),
+            }
+        return mapping.get(state_key, mapping["receiving"])
 
     def _build_ui(self):
         try:
@@ -1383,319 +1428,561 @@ class DownloadProgressDialog:
         except Exception:
             pass
 
+        self._pal = modal_surface_palette()
+        bg = self._pal["modal"]
+        footer_bg = self._pal["footer"]
+        fg = THEME["text_primary"]
+        fg_sec = THEME["text_secondary"]
+        fg_muted = THEME["text_muted"]
+
         self.top = tk.Toplevel(self.parent)
         self.top.withdraw()
-        self.top.configure(bg=THEME["surface"])
+        self.top.configure(bg=bg)
         apply_window_icon(self.top)
-        apply_dark_titlebar(self.top, caption_color=THEME["surface"], border_color=THEME["surface"], text_color=THEME["text_primary"])
-        self.top.title(f"0% {self.filename}")
-        self.top.geometry("600x480")
-        self.top.minsize(540, 420)
-        self.top.protocol("WM_DELETE_WINDOW", self._on_cancel_click)
+        apply_dark_titlebar(self.top, caption_color=bg, border_color=bg, text_color=fg)
+        bind_dark_titlebar_lifecycle(self.top)
+        self._timers = ModalAfterTracker(self.top)
+        self._scale = get_dpi_scale(self.top)
+        s = self._scale
 
-        # Center on screen and bring to front
-        self.top.update_idletasks()
+        win_w = scale_px(620, scale=s)
+        self._expanded_h = scale_px(672, scale=s)
+        self._collapsed_h = scale_px(406, scale=s)
+
+        init_pct = 38 if self.preview_demo else 0
+        self.top.title(f"{init_pct}% \u00b7 {self.filename}")
+        self.top.geometry(f"{win_w}x{self._expanded_h}")
+        self.top.minsize(scale_px(560, scale=s), scale_px(360, scale=s))
+        self.top.resizable(True, False)
         try:
-            screen_w = self.top.winfo_screenwidth()
-            screen_h = self.top.winfo_screenheight()
-            x = max(0, (screen_w - 600) // 2)
-            y = max(0, (screen_h - 480) // 2)
-            self.top.geometry(f"600x480+{x}+{y}")
-            self.top.deiconify()
-            self.top.lift()
-            self.top.attributes("-topmost", True)
-            self.top.after(500, lambda: self.top.attributes("-topmost", False))
-            self.top.focus_force()
+            if self.parent is not None and self.parent.winfo_exists() and self.parent.winfo_viewable():
+                self.top.transient(self.parent)
+        except Exception:
+            pass
+        self.top.protocol("WM_DELETE_WINDOW", self.close)
+
+        self._root_panel = tk.Frame(self.top, bg=bg, bd=0, highlightthickness=0)
+        self._root_panel.pack(fill=tk.BOTH, expand=True)
+        self._root_panel.columnconfigure(0, weight=1)
+        self._root_panel.rowconfigure(0, weight=1)
+
+        pad_x = scale_px(22, scale=s)
+        self._body_wrap = tk.Frame(self._root_panel, bg=bg, bd=0, highlightthickness=0, padx=pad_x)
+        self._body_wrap.grid(row=0, column=0, sticky=tk.NSEW)
+        self._body_wrap.columnconfigure(0, weight=1)
+        self._body_wrap.rowconfigure(4, weight=1)
+
+        # Fonts calibrated to mockup
+        self._title_font = dialog_font(15, weight="bold", display=True, scale=s)
+        self._source_font = dialog_font(12, scale=s)
+        self._pct_font = dialog_font(34, weight="bold", display=True, scale=s)
+        self._sub_font = dialog_font(13, scale=s)
+        self._metric_lbl_font = dialog_font(11, semibold=True, scale=s)
+        self._metric_val_font = dialog_font(17, weight="bold", display=True, scale=s)
+        self._tab_font = dialog_font(13, semibold=True, scale=s)
+        self._row_font = dialog_font(12, scale=s)
+        self._hint_font = dialog_font(12, scale=s)
+        self._btn_font = dialog_font(13, semibold=True, scale=s)
+        self._pill_font = dialog_font(12, semibold=True, scale=s)
+
+        # 1. File Header Row (44px ext tile + filename/source + Receiving data pill)
+        hdr = tk.Frame(self._body_wrap, bg=bg, bd=0, highlightthickness=0)
+        hdr.grid(row=0, column=0, sticky=tk.EW, pady=(scale_px(20, scale=s), scale_px(15, scale=s)))
+        hdr.columnconfigure(1, weight=1)
+
+        tile_sz = scale_px(44, scale=s)
+        self._tile_label = tk.Label(hdr, bg=bg, bd=0, padx=0, pady=0)
+        self._tile_label.grid(row=0, column=0, rowspan=2, padx=(0, scale_px(14, scale=s)), sticky=tk.NW)
+        try:
+            from PIL import ImageTk
+            tile_im = get_large_ext_tile_pil(extract_ext_label(self.filename), size=tile_sz)
+            if tile_im is not None:
+                self._ext_tile_photo = ImageTk.PhotoImage(tile_im, master=self.top)
+                self._tile_label.config(image=self._ext_tile_photo)
         except Exception:
             pass
 
-        BG = THEME["surface"]
-        FG = THEME["text_primary"]
-        CARD_BG = THEME["surface_alt"]
-        BORDER = THEME["border"]
+        self._hdr_meta = tk.Frame(hdr, bg=bg, bd=0, highlightthickness=0)
+        self._hdr_meta.grid(row=0, column=1, rowspan=2, sticky=tk.EW, padx=(0, scale_px(12, scale=s)))
+        self._hdr_meta.columnconfigure(0, weight=1)
 
-        # Tab Header Row
-        tab_frame = tk.Frame(self.top, bg=THEME["surface_alt"], padx=6, pady=4)
-        tab_frame.pack(fill=tk.X)
-
-        self.lbl_tab1 = tk.Label(
-            tab_frame,
-            text=tr("prog_tab_status"),
-            bg=THEME["surface"],
-            fg=FG,
-            font=("Segoe UI", 9, "bold"),
-            padx=10,
-            pady=4,
-            relief=tk.SOLID,
-            bd=1,
-            cursor="hand2",
+        self.lbl_filename = tk.Label(
+            self._hdr_meta,
+            text=self.filename,
+            bg=bg,
+            fg=fg,
+            font=self._title_font,
+            anchor=tk.W,
+            padx=0,
+            pady=0,
+            bd=0,
         )
-        self.lbl_tab1.pack(side=tk.LEFT, padx=2)
-        self.lbl_tab1.bind("<Button-1>", lambda e: self._switch_tab(1))
+        self.lbl_filename.pack(fill=tk.X, pady=(scale_px(2, scale=s), 0))
+        self._name_tip = Tooltip(self.lbl_filename, self.filename)
 
-        self.lbl_tab2 = tk.Label(
-            tab_frame,
-            text=tr("prog_tab_limiter"),
-            bg=THEME["surface_alt"],
-            fg=THEME["text_secondary"],
-            font=("Segoe UI", 9),
-            padx=10,
-            pady=4,
-            cursor="hand2",
+        source_str = _format_source_display(self.url)
+        self.lbl_source = tk.Label(
+            self._hdr_meta,
+            text=source_str,
+            bg=bg,
+            fg=fg_muted,
+            font=self._source_font,
+            anchor=tk.W,
+            padx=0,
+            pady=0,
+            bd=0,
         )
-        self.lbl_tab2.pack(side=tk.LEFT, padx=2)
-        self.lbl_tab2.bind("<Button-1>", lambda e: self._switch_tab(2))
+        self.lbl_source.pack(fill=tk.X, pady=(scale_px(3, scale=s), 0))
+        self._source_tip = Tooltip(self.lbl_source, self.url)
+        self._hdr_meta.bind("<Configure>", lambda _e: self._fit_header_texts(), add="+")
 
-        self.lbl_tab3 = tk.Label(
-            tab_frame,
-            text=tr("prog_tab_options"),
-            bg=THEME["surface_alt"],
-            fg=THEME["text_secondary"],
-            font=("Segoe UI", 9),
-            padx=10,
-            pady=4,
-            cursor="hand2",
+        st_fill, st_bd, st_fg = self._status_pill_tokens("receiving")
+        self.status_badge = GlassPillBadge(
+            hdr,
+            text=tr("prog_status_receiving"),
+            fill_hex=st_fill,
+            border_hex=st_bd,
+            fg_hex=st_fg,
+            parent_bg=bg,
+            height_px=26,
+            font=self._pill_font,
+            padx_px=14,
+            min_w_px=84,
         )
-        self.lbl_tab3.pack(side=tk.LEFT, padx=2)
-        self.lbl_tab3.bind("<Button-1>", lambda e: self._switch_tab(3))
+        self.status_badge.grid(row=0, column=2, rowspan=2, sticky=tk.E)
+        self.lbl_status = self.status_badge
 
-        # Main Container for Tabs
-        self.tab_container = tk.Frame(self.top, bg=BG)
-        self.tab_container.pack(fill=tk.BOTH, expand=True)
+        # 2. Percentage Hero + "X of Y" + 8px Gradient Pill Progress Bar
+        hero = tk.Frame(self._body_wrap, bg=bg, bd=0, highlightthickness=0)
+        hero.grid(row=1, column=0, sticky=tk.EW, pady=(0, scale_px(16, scale=s)))
+        hero.columnconfigure(0, weight=1)
 
-        self.tab1_frame = tk.Frame(self.tab_container, bg=BG, padx=14, pady=10)
-        self.tab1_frame.pack(fill=tk.BOTH, expand=True)
+        top_hero = tk.Frame(hero, bg=bg, bd=0, highlightthickness=0)
+        top_hero.grid(row=0, column=0, sticky=tk.EW, pady=(0, scale_px(10, scale=s)))
+        top_hero.columnconfigure(0, weight=1)
 
-        # Tab 2: Pembatas Kecepatan Frame
-        self.tab2_frame = tk.Frame(self.tab_container, bg=BG, padx=16, pady=16)
-        t2_card = tk.Frame(self.tab2_frame, bg=CARD_BG, relief=tk.SOLID, bd=1, padx=14, pady=14)
-        t2_card.pack(fill=tk.X, pady=(0, 14))
-
-        cb_enable_limit = tk.Checkbutton(
-            t2_card,
-            text=tr("prog_limiter_enable"),
-            variable=self.speed_limit_enabled_var,
-            command=self._apply_speed_limit,
-            bg=CARD_BG,
-            fg=FG,
-            selectcolor=THEME["input_bg"],
-            activebackground=CARD_BG,
-            activeforeground=FG,
-            font=("Segoe UI", 10, "bold"),
+        pct_str = "38%" if self.preview_demo else "0%"
+        self.lbl_pct = tk.Label(
+            top_hero,
+            text=pct_str,
+            bg=bg,
+            fg=fg,
+            font=self._pct_font,
+            anchor=tk.W,
+            padx=0,
+            pady=0,
+            bd=0,
         )
-        cb_enable_limit.pack(anchor=tk.W, pady=(0, 10))
+        self.lbl_pct.grid(row=0, column=0, sticky=tk.SW)
 
-        rate_box = tk.Frame(t2_card, bg=CARD_BG)
-        rate_box.pack(fill=tk.X, pady=(0, 10))
-
-        tk.Label(rate_box, text=tr("prog_limiter_max"), bg=CARD_BG, fg=THEME["text_secondary"], font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=(0, 8))
-        self.entry_speed_limit = tk.Entry(
-            rate_box,
-            textvariable=self.speed_limit_val_var,
-            bg=THEME["input_bg"],
-            fg=FG,
-            insertbackground=FG,
-            relief=tk.SOLID,
-            bd=1,
-            width=10,
-            font=("Segoe UI", 9, "bold"),
+        if self.preview_demo:
+            dl_text = tr("prog_of_total", dl="361.3 KB", tot="950.67 KB")
+        elif self.total_bytes > 0:
+            dl_text = tr("prog_of_total", dl="0 B", tot=format_size_id(self.total_bytes))
+        else:
+            dl_text = "0 B"
+        self.lbl_downloaded = tk.Label(
+            top_hero,
+            text=dl_text,
+            bg=bg,
+            fg=fg_muted,
+            font=self._sub_font,
+            anchor=tk.E,
+            padx=0,
+            pady=0,
+            bd=0,
         )
-        self.entry_speed_limit.pack(side=tk.LEFT, padx=(0, 6))
-        self.entry_speed_limit.bind("<KeyRelease>", lambda e: self._apply_speed_limit())
-        tk.Label(rate_box, text=tr("prog_unit_kbs"), bg=CARD_BG, fg=FG, font=("Segoe UI", 9)).pack(side=tk.LEFT)
+        self.lbl_downloaded.grid(row=0, column=1, sticky=tk.SE, pady=(0, scale_px(6, scale=s)))
+        self.lbl_file_size = self.lbl_downloaded
 
-        # Presets
-        tk.Label(t2_card, text=tr("prog_limiter_presets"), bg=CARD_BG, fg=THEME["text_secondary"], font=("Segoe UI", 8)).pack(anchor=tk.W, pady=(0, 4))
-        presets_row = tk.Frame(t2_card, bg=CARD_BG)
-        presets_row.pack(fill=tk.X, pady=(0, 10))
-        for preset_kb, label_text in [(256, "256 KB/s"), (512, "512 KB/s"), (1024, "1 MB/s"), (2048, "2 MB/s"), (5120, "5 MB/s")]:
-            btn = create_modern_button(presets_row, label_text, lambda kb=preset_kb: self._set_speed_preset(kb), kind="secondary", padx=8, pady=2, radius=6)
-            btn.pack(side=tk.LEFT, padx=3)
+        self.progress_bar = GlassGradientProgressBar(hero, height_px=8, parent_bg=bg)
+        self.progress_bar.grid(row=1, column=0, sticky=tk.EW)
+        self.progress_canvas = self.progress_bar
+        self.progress_bar.set_progress(0.38 if self.preview_demo else 0.0)
 
-        self.lbl_speed_limit_status = tk.Label(
-            self.tab2_frame,
-            text=tr("prog_limiter_status_off"),
-            bg=BG,
-            fg=THEME["text_secondary"],
-            font=("Segoe UI", 8, "italic"),
-        )
-        self.lbl_speed_limit_status.pack(anchor=tk.W, pady=(4, 0))
+        # 3. Three Equal Metric Cards (SPEED | TIME LEFT | CONNECTIONS)
+        metrics_row = tk.Frame(self._body_wrap, bg=bg, bd=0, highlightthickness=0)
+        metrics_row.grid(row=2, column=0, sticky=tk.EW, pady=(0, scale_px(16, scale=s)))
+        metrics_row.columnconfigure(0, weight=1, uniform="mcard")
+        metrics_row.columnconfigure(1, minsize=scale_px(10, scale=s))
+        metrics_row.columnconfigure(2, weight=1, uniform="mcard")
+        metrics_row.columnconfigure(3, minsize=scale_px(10, scale=s))
+        metrics_row.columnconfigure(4, weight=1, uniform="mcard")
 
-        # Tab 3: Opsi saat selesai Frame
-        self.tab3_frame = tk.Frame(self.tab_container, bg=BG, padx=16, pady=16)
-        t3_card = tk.Frame(self.tab3_frame, bg=CARD_BG, relief=tk.SOLID, bd=1, padx=14, pady=14)
-        t3_card.pack(fill=tk.X, pady=(0, 14))
-
-        tk.Label(t3_card, text=tr("prog_auto_actions"), bg=CARD_BG, fg=FG, font=("Segoe UI", 10, "bold")).pack(anchor=tk.W, pady=(0, 8))
-
-        tk.Checkbutton(
-            t3_card,
-            text=tr("prog_auto_close"),
-            variable=self.cb_auto_close_var,
-            bg=CARD_BG,
-            fg=FG,
-            selectcolor=THEME["input_bg"],
-            activebackground=CARD_BG,
-            activeforeground=FG,
-            font=("Segoe UI", 9),
-        ).pack(anchor=tk.W, pady=3)
-
-        tk.Checkbutton(
-            t3_card,
-            text=tr("prog_disconnect"),
-            variable=self.cb_disconnect_var,
-            bg=CARD_BG,
-            fg=FG,
-            selectcolor=THEME["input_bg"],
-            activebackground=CARD_BG,
-            activeforeground=FG,
-            font=("Segoe UI", 9),
-        ).pack(anchor=tk.W, pady=3)
-
-        tk.Checkbutton(
-            t3_card,
-            text=tr("prog_shutdown"),
-            variable=self.cb_shutdown_var,
-            bg=CARD_BG,
-            fg=FG,
-            selectcolor=THEME["input_bg"],
-            activebackground=CARD_BG,
-            activeforeground=FG,
-            font=("Segoe UI", 9),
-        ).pack(anchor=tk.W, pady=3)
-
-        tk.Label(
-            self.tab3_frame,
-            text=tr("prog_note_safe_shutdown"),
-            bg=BG,
-            fg=THEME["text_tertiary"],
-            font=("Segoe UI", 8, "italic"),
-        ).pack(anchor=tk.W, pady=(4, 0))
-
-        # Build Tab 1 Content (Status Unduhan)
-        content_frame = self.tab1_frame
-
-        # Info Box (bordered dark card)
-        info_box = tk.Frame(content_frame, bg=CARD_BG, relief=tk.SOLID, bd=1, padx=12, pady=10)
-        info_box.pack(fill=tk.X, pady=(0, 10))
-
-        def add_info_row(row, label_text, default_val):
-            tk.Label(info_box, text=label_text, bg=CARD_BG, fg=THEME["text_secondary"], font=("Segoe UI", 8), anchor=tk.W).grid(
-                row=row, column=0, sticky=tk.W, pady=1
+        def _make_metric_card(col: int, caption: str, val_text: str) -> tk.Label:
+            card = GlassCardBox(
+                metrics_row,
+                padx=14,
+                pady=11,
+                radius=12,
+                parent_bg=bg,
+                width=184,
+                fixed_height=68,
             )
-            val_lbl = tk.Label(info_box, text=default_val, bg=CARD_BG, fg=FG, font=("Segoe UI", 8, "bold"), anchor=tk.W)
-            val_lbl.grid(row=row, column=1, sticky=tk.W, padx=(10, 0), pady=1)
+            card.grid(row=0, column=col, sticky=tk.EW)
+            cbg = self._pal["card"]
+            tk.Label(
+                card.body,
+                text=caption,
+                bg=cbg,
+                fg=fg_muted,
+                font=self._metric_lbl_font,
+                anchor=tk.W,
+                padx=0,
+                pady=0,
+                bd=0,
+            ).pack(fill=tk.X)
+            val_lbl = tk.Label(
+                card.body,
+                text=val_text,
+                bg=cbg,
+                fg=fg,
+                font=self._metric_val_font,
+                anchor=tk.W,
+                padx=0,
+                pady=0,
+                bd=0,
+            )
+            val_lbl.pack(fill=tk.X, pady=(scale_px(4, scale=s), 0))
             return val_lbl
 
-        disp_url = self.url if len(self.url) < 65 else self.url[:62] + "..."
-        add_info_row(0, tr("prog_url"), disp_url)
-        self.lbl_status = add_info_row(1, tr("prog_status"), tr("prog_receiving"))
-        self.lbl_file_size = add_info_row(2, tr("prog_file_size"), format_size_id(self.total_bytes))
-        self.lbl_downloaded = add_info_row(3, tr("prog_downloaded"), "0 B ( 0 % )")
-        self.lbl_speed = add_info_row(4, tr("prog_transfer_rate"), f"0 B/{tr('prog_sec_unit')}")
-        self.lbl_eta = add_info_row(5, tr("prog_time_left"), tr("prog_calculating"))
-        add_info_row(6, tr("prog_resume_cap"), tr("prog_yes"))
+        self.lbl_speed = _make_metric_card(0, tr("prog_metric_speed"), "412 KB/s" if self.preview_demo else f"0 B/{tr('prog_sec_unit')}")
+        self.lbl_eta = _make_metric_card(2, tr("prog_metric_eta"), "~2 s" if self.preview_demo else tr("prog_calculating"))
+        self.lbl_connections = _make_metric_card(4, tr("prog_metric_conns"), "32" if self.preview_demo else str(self.parts))
 
-        info_box.columnconfigure(1, weight=1)
+        # 4. Segmented Tab Bar (Status | Speed limit | When done)
+        tab_bar = tk.Frame(self._body_wrap, bg=bg, bd=0, highlightthickness=0)
+        tab_bar.grid(row=3, column=0, sticky=tk.EW, pady=(0, scale_px(16, scale=s)))
 
-        # Main Progress Bar
-        bar_frame = tk.Frame(content_frame, bg=BG)
-        bar_frame.pack(fill=tk.X, pady=(0, 8))
+        self.lbl_tab1 = GlassSegmentedTabButton(tab_bar, tr("prog_pill_tab_status"), lambda: self._switch_tab(1), active=True, parent_bg=bg, font=self._tab_font)
+        self.lbl_tab1.pack(side=tk.LEFT, padx=(0, scale_px(4, scale=s)))
+        self.lbl_tab2 = GlassSegmentedTabButton(tab_bar, tr("prog_pill_tab_limiter"), lambda: self._switch_tab(2), active=False, parent_bg=bg, font=self._tab_font)
+        self.lbl_tab2.pack(side=tk.LEFT, padx=(0, scale_px(4, scale=s)))
+        self.lbl_tab3 = GlassSegmentedTabButton(tab_bar, tr("prog_pill_tab_options"), lambda: self._switch_tab(3), active=False, parent_bg=bg, font=self._tab_font)
+        self.lbl_tab3.pack(side=tk.LEFT)
 
-        self.progress_canvas = tk.Canvas(
-            bar_frame,
-            height=20,
-            bg=THEME["input_bg"],
-            highlightthickness=1,
-            highlightbackground=BORDER,
-        )
-        self.progress_canvas.pack(fill=tk.X)
-        self.progress_rect = self.progress_canvas.create_rectangle(0, 0, 0, 20, fill=THEME["accent_primary"], outline="")
-        self.progress_text = self.progress_canvas.create_text(260, 10, text="0%", fill="#ffffff", font=("Segoe UI", 9, "bold"))
+        # 5. Tab Stack Container (Tab 1 Status, Tab 2 Speed limit, Tab 3 When done)
+        self.tab_container = tk.Frame(self._body_wrap, bg=bg, bd=0, highlightthickness=0)
+        self.tab_container.grid(row=4, column=0, sticky=tk.NSEW)
+        self.tab_container.columnconfigure(0, weight=1)
+        self.tab_container.rowconfigure(0, weight=1)
 
-        # Action Buttons
-        btn_row = tk.Frame(content_frame, bg=BG)
-        btn_row.pack(fill=tk.X, pady=(0, 10))
+        # --- Tab 1: Resume Supported + Connections Header + Virtualized Table ---
+        self.tab1_frame = tk.Frame(self.tab_container, bg=bg, bd=0, highlightthickness=0)
+        self.tab1_frame.columnconfigure(0, weight=1)
+        self.tab1_frame.pack(fill=tk.BOTH, expand=True)
 
-        self.btn_toggle = create_modern_button(btn_row, tr("prog_hide_details"), self._toggle_details, kind="secondary", padx=10, pady=3, radius=7)
-        self.btn_toggle.pack(side=tk.LEFT)
-
-        self.btn_cancel = create_modern_button(btn_row, tr("dlg_info_cancel"), self._on_cancel_click, kind="danger", padx=14, pady=3, radius=7)
-        self.btn_cancel.pack(side=tk.RIGHT, padx=(6, 0))
-
-        self.btn_pause = create_modern_button(btn_row, tr("tb_pause"), self._on_pause_click, kind="secondary", padx=14, pady=3, radius=7)
-        self.btn_pause.pack(side=tk.RIGHT)
-
-        # Detail Frame (Multi-segment visual bar + Connection table)
-        self.detail_frame = tk.Frame(content_frame, bg=BG)
-        self.detail_frame.pack(fill=tk.BOTH, expand=True)
+        # Row 5a: Resume supported + Pill Badge (Yes / No / Checking)
+        resume_row = tk.Frame(self.tab1_frame, bg=bg, bd=0, highlightthickness=0)
+        resume_row.grid(row=0, column=0, sticky=tk.EW, pady=(0, scale_px(20, scale=s)))
+        resume_row.columnconfigure(0, weight=1)
 
         tk.Label(
-            self.detail_frame,
-            text=tr("prog_seg_progress"),
-            bg=BG,
-            fg=THEME["text_secondary"],
-            font=("Segoe UI", 8),
-        ).pack(anchor=tk.W, pady=(0, 3))
+            resume_row,
+            text=tr("prog_resume_label"),
+            bg=bg,
+            fg=fg_sec,
+            font=self._sub_font,
+            anchor=tk.W,
+            padx=0,
+            pady=0,
+            bd=0,
+        ).grid(row=0, column=0, sticky=tk.W)
 
-        # Segment Multi-connection Visualizer Canvas
-        self.seg_canvas = tk.Canvas(
-            self.detail_frame,
-            height=22,
-            bg=THEME["input_bg"],
-            highlightthickness=1,
-            highlightbackground=BORDER,
+        if self.preview_demo or self.resume_supported is True:
+            res_state, res_txt = "yes", tr("prog_yes")
+        elif self.resume_supported is False:
+            res_state, res_txt = "no", tr("prog_no")
+        else:
+            res_state, res_txt = "checking", tr("prog_resume_checking")
+        r_fill, r_bd, r_fg = self._status_pill_tokens(res_state)
+        self.resume_badge = GlassPillBadge(
+            resume_row,
+            text=res_txt,
+            fill_hex=r_fill,
+            border_hex=r_bd,
+            fg_hex=r_fg,
+            parent_bg=bg,
+            height_px=26,
+            font=self._pill_font,
+            padx_px=12,
+            min_w_px=43,
         )
-        self.seg_canvas.pack(fill=tk.X, pady=(0, 8))
+        self.resume_badge.grid(row=0, column=1, sticky=tk.E)
 
-        # Pre-create persistent canvas objects for zero-allocation rendering (replaces delete("all"))
+        # Row 5b: Connections header + Hide details chevron
+        conn_hdr = tk.Frame(self.tab1_frame, bg=bg, bd=0, highlightthickness=0)
+        conn_hdr.grid(row=1, column=0, sticky=tk.EW, pady=(0, scale_px(8, scale=s)))
+        conn_hdr.columnconfigure(0, weight=1)
+
+        tk.Label(
+            conn_hdr,
+            text=tr("prog_connections_heading"),
+            bg=bg,
+            fg=fg,
+            font=self._tab_font,
+            anchor=tk.W,
+            padx=0,
+            pady=0,
+            bd=0,
+        ).grid(row=0, column=0, sticky=tk.W)
+
+        self.btn_toggle = create_modern_button(
+            conn_hdr,
+            tr("prog_toggle_hide"),
+            self._toggle_details,
+            kind="ghost",
+            height=scale_px(24, scale=s),
+            padx=scale_px(6, scale=s),
+            pady=0,
+            radius=scale_px(7, scale=s),
+            icon="chevron_up",
+            icon_side="right",
+            icon_size=scale_px(10, scale=s),
+            font=self._pill_font,
+            fg_color=fg_sec,
+            specular=False,
+        )
+        self.btn_toggle.grid(row=0, column=1, sticky=tk.E)
+
+        # Row 5c: Virtualized Table + Scroll Hint
+        self.detail_frame = tk.Frame(self.tab1_frame, bg=bg, bd=0, highlightthickness=0)
+        self.detail_frame.grid(row=2, column=0, sticky=tk.NSEW, pady=(0, scale_px(16, scale=s)))
+        self.detail_frame.columnconfigure(0, weight=1)
+
+        self.conn_table = ConnectionTableViewport(
+            self.detail_frame,
+            headers=(tr("prog_tbl_name"), tr("prog_tbl_progress"), tr("prog_tbl_size"), tr("prog_tbl_status")),
+            parent_bg=bg,
+            on_scroll_change=self._on_table_scroll_hint,
+        )
+        self.conn_table.grid(row=0, column=0, sticky=tk.EW)
+
+        self.lbl_more_conns = tk.Label(
+            self.detail_frame,
+            text="",
+            bg=bg,
+            fg=fg_muted,
+            font=self._hint_font,
+            anchor=tk.W,
+            padx=scale_px(4, scale=s),
+            pady=0,
+            bd=0,
+        )
+        self.lbl_more_conns.grid(row=1, column=0, sticky=tk.W, pady=(scale_px(6, scale=s), 0))
+
+        # Populate initial rows (mockup sample when preview_demo=True; live count otherwise)
+        self._seed_initial_rows()
+
+        # Lightweight compatibility seg_canvas (unmapped; persistent items updated via .coords only)
+        self.seg_canvas = tk.Canvas(self._body_wrap, width=1, height=1, bg=bg, highlightthickness=0, bd=0)
         self.seg_bg_rects = []
         self.seg_fill_rects = []
         self.seg_dividers = []
         for i in range(self.parts):
-            bg_id = self.seg_canvas.create_rectangle(0, 2, 0, 20, fill=CARD_BG, outline="")
-            fill_id = self.seg_canvas.create_rectangle(0, 2, 0, 20, fill=THEME["accent_primary"], outline="")
-            self.seg_bg_rects.append(bg_id)
-            self.seg_fill_rects.append(fill_id)
+            self.seg_bg_rects.append(self.seg_canvas.create_rectangle(0, 0, 1, 1, fill=self._pal["card"], outline=""))
+            self.seg_fill_rects.append(self.seg_canvas.create_rectangle(0, 0, 1, 1, fill=THEME["accent_primary"], outline=""))
             if i > 0:
-                div_id = self.seg_canvas.create_line(0, 0, 0, 22, fill=BORDER, width=1)
-                self.seg_dividers.append(div_id)
+                self.seg_dividers.append(self.seg_canvas.create_line(0, 0, 0, 1, fill=self._pal["border"], width=1))
 
-        # Connections Treeview
-        tree_frame = tk.Frame(self.detail_frame, bg=BG)
-        tree_frame.pack(fill=tk.BOTH, expand=True)
+        # --- Transition Tab 2 & Tab 3 (c3 will redesign these with Glass components) ---
+        cbg = self._pal["card"]
+        self.tab2_frame = tk.Frame(self.tab_container, bg=bg, bd=0, highlightthickness=0)
+        t2_card = GlassCardBox(self.tab2_frame, padx=16, pady=14, radius=12, parent_bg=bg)
+        t2_card.pack(fill=tk.X, pady=(0, scale_px(12, scale=s)))
+        tk.Checkbutton(
+            t2_card.body,
+            text=tr("prog_limiter_enable"),
+            variable=self.speed_limit_enabled_var,
+            command=self._apply_speed_limit,
+            bg=cbg,
+            fg=fg,
+            selectcolor=self._pal["input"],
+            activebackground=cbg,
+            activeforeground=fg,
+            font=self._btn_font,
+        ).pack(anchor=tk.W, pady=(0, scale_px(10, scale=s)))
+        rate_box = tk.Frame(t2_card.body, bg=cbg)
+        rate_box.pack(fill=tk.X, pady=(0, scale_px(8, scale=s)))
+        tk.Label(rate_box, text=tr("prog_limiter_max"), bg=cbg, fg=fg_sec, font=self._row_font).pack(side=tk.LEFT, padx=(0, 8))
+        self.entry_speed_limit = tk.Entry(
+            rate_box,
+            textvariable=self.speed_limit_val_var,
+            bg=self._pal["input"],
+            fg=fg,
+            insertbackground=fg,
+            relief=tk.SOLID,
+            bd=1,
+            width=10,
+            font=self._btn_font,
+        )
+        self.entry_speed_limit.pack(side=tk.LEFT, padx=(0, 6))
+        self.entry_speed_limit.bind("<KeyRelease>", lambda _e: self._apply_speed_limit())
+        tk.Label(rate_box, text=tr("prog_unit_kbs"), bg=cbg, fg=fg, font=self._row_font).pack(side=tk.LEFT)
+        presets_row = tk.Frame(t2_card.body, bg=cbg)
+        presets_row.pack(fill=tk.X, pady=(scale_px(4, scale=s), 0))
+        for preset_kb, label_text in [(256, "256 KB/s"), (512, "512 KB/s"), (1024, "1 MB/s"), (2048, "2 MB/s")]:
+            create_modern_button(presets_row, label_text, lambda kb=preset_kb: self._set_speed_preset(kb), kind="secondary", padx=8, pady=2, radius=6, specular=False).pack(side=tk.LEFT, padx=(0, 6))
+        self.lbl_speed_limit_status = tk.Label(self.tab2_frame, text=tr("prog_limiter_status_off"), bg=bg, fg=fg_muted, font=self._hint_font)
+        self.lbl_speed_limit_status.pack(anchor=tk.W, pady=(4, 0))
 
-        self.conn_tree = ttk.Treeview(tree_frame, columns=("num", "dl", "info"), show="headings", height=4)
-        self.conn_tree.heading("num", text=tr("prog_col_conn"))
-        self.conn_tree.heading("dl", text=tr("prog_col_dl"))
-        self.conn_tree.heading("info", text=tr("prog_col_status"))
+        self.tab3_frame = tk.Frame(self.tab_container, bg=bg, bd=0, highlightthickness=0)
+        t3_card = GlassCardBox(self.tab3_frame, padx=16, pady=14, radius=12, parent_bg=bg)
+        t3_card.pack(fill=tk.X)
+        tk.Label(t3_card.body, text=tr("prog_auto_actions"), bg=cbg, fg=fg, font=self._btn_font).pack(anchor=tk.W, pady=(0, scale_px(8, scale=s)))
+        tk.Checkbutton(
+            t3_card.body,
+            text=tr("prog_auto_close"),
+            variable=self.cb_auto_close_var,
+            bg=cbg,
+            fg=fg,
+            selectcolor=self._pal["input"],
+            activebackground=cbg,
+            activeforeground=fg,
+            font=self._row_font,
+        ).pack(anchor=tk.W, pady=3)
 
-        self.conn_tree.column("num", width=75, anchor=tk.CENTER)
-        self.conn_tree.column("dl", width=120, anchor=tk.E)
-        self.conn_tree.column("info", width=220, anchor=tk.W)
+        # 6. Hairline Divider + Footer Bar (Saving to <folder> + Pause | Cancel)
+        tk.Frame(self._root_panel, bg=self._pal["divider"], height=1).grid(row=1, column=0, sticky=tk.EW)
 
-        tree_scroll = ttk.Scrollbar(tree_frame, orient=tk.VERTICAL, command=self.conn_tree.yview)
-        self.conn_tree.configure(yscrollcommand=tree_scroll.set)
+        self.btn_frame = tk.Frame(self._root_panel, bg=footer_bg, padx=pad_x, pady=scale_px(14, scale=s), bd=0, highlightthickness=0)
+        self.btn_frame.grid(row=2, column=0, sticky=tk.EW)
+        self.btn_frame.columnconfigure(0, weight=1)
 
-        self.conn_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        tree_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        self.lbl_saving_to = tk.Label(
+            self.btn_frame,
+            text=tr("prog_saving_to", folder=self.folder_display),
+            bg=footer_bg,
+            fg=fg_muted,
+            font=self._hint_font,
+            anchor=tk.W,
+            padx=0,
+            pady=0,
+            bd=0,
+        )
+        self.lbl_saving_to.grid(row=0, column=0, sticky=tk.W, padx=(0, scale_px(12, scale=s)))
+        self._saving_tip = Tooltip(self.lbl_saving_to, self.folder_display)
 
+        right_btns = tk.Frame(self.btn_frame, bg=footer_bg, bd=0, highlightthickness=0)
+        right_btns.grid(row=0, column=1, sticky=tk.E)
+
+        btn_h = scale_px(34, scale=s)
+        btn_r = scale_px(10, scale=s)
+        btn_padx = scale_px(18, scale=s)
+        self.btn_pause = create_modern_button(
+            right_btns,
+            tr("prog_pause"),
+            self._on_pause_click,
+            kind="secondary",
+            height=btn_h,
+            padx=btn_padx,
+            pady=0,
+            radius=btn_r,
+            icon="pause",
+            icon_size=scale_px(12, scale=s),
+            font=self._btn_font,
+            surface_rgba=self._pal["btn_sec_rgba"],
+            hover_rgba=self._pal["btn_sec_hover_rgba"],
+            border_rgba=self._pal["btn_sec_border_rgba"],
+            specular=False,
+        )
+        self.btn_pause.pack(side=tk.LEFT, padx=(0, scale_px(10, scale=s)))
+
+        self.btn_cancel = create_modern_button(
+            right_btns,
+            tr("prog_cancel"),
+            self._on_cancel_click,
+            kind="secondary",
+            height=btn_h,
+            padx=scale_px(17, scale=s),
+            pady=0,
+            radius=btn_r,
+            font=self._btn_font,
+            fg_color=THEME["danger"],
+            surface_rgba=self._pal["btn_sec_rgba"],
+            hover_rgba=(255, 122, 134, 34),
+            border_rgba=self._pal["btn_sec_border_rgba"],
+            specular=False,
+        )
+        self.btn_cancel.pack(side=tk.LEFT)
+
+        bind_modal_keyboard_focus_navigation(
+            self.top,
+            on_default_enter=None,
+            on_escape=self.close,
+        )
+
+        self.top.update_idletasks()
+        center_modal_on_parent(self.top, self.parent, width=win_w, height=self._expanded_h)
+        self.top.deiconify()
+        apply_dark_titlebar(self.top, caption_color=bg, border_color=bg, text_color=fg)
+        self._fit_header_texts()
+        self.top.lift()
+        set_programmatic_focus(self.top, self.btn_pause)
+
+    def _fit_header_texts(self):
+        try:
+            avail = self._hdr_meta.winfo_width()
+            if avail <= 40:
+                avail = scale_px(360, scale=self._scale)
+            self.lbl_filename.config(text=middle_ellipsis(self.filename, avail, self._title_font, widget=self.top))
+            self.lbl_source.config(text=middle_ellipsis(_format_source_display(self.url), avail, self._source_font, widget=self.top))
+            f_avail = self.btn_frame.winfo_width() - scale_px(240, scale=self._scale)
+            if f_avail >= 90:
+                prefix = tr("prog_saving_to", folder="")
+                self.lbl_saving_to.config(text=prefix + middle_ellipsis(self.folder_display, max(60, f_avail - 75), self._hint_font, widget=self.top))
+        except Exception:
+            pass
+
+    def _seed_initial_rows(self):
+        if self.preview_demo:
+            rows = [
+                {"name": tr("prog_row_name", idx=1), "ratio": 1.0, "size_text": "29.7 KB", "status_text": tr("prog_row_done"), "bar_color": THEME["success"], "status_color": THEME["success"]},
+                {"name": tr("prog_row_name", idx=2), "ratio": 1.0, "size_text": "29.7 KB", "status_text": tr("prog_row_done"), "bar_color": THEME["success"], "status_color": THEME["success"]},
+                {"name": tr("prog_row_name", idx=3), "ratio": 0.64, "size_text": "19.0 KB", "status_text": tr("prog_row_receiving"), "bar_color": THEME["accent_primary"], "status_color": THEME["accent_primary"]},
+                {"name": tr("prog_row_name", idx=4), "ratio": 0.38, "size_text": "11.3 KB", "status_text": tr("prog_row_receiving"), "bar_color": THEME["accent_primary"], "status_color": THEME["accent_primary"]},
+                {"name": tr("prog_row_name", idx=5), "ratio": 0.12, "size_text": "3.6 KB", "status_text": tr("prog_row_receiving"), "bar_color": THEME["accent_primary"], "status_color": THEME["accent_primary"]},
+            ]
+            for i in range(6, 33):
+                rows.append({"name": tr("prog_row_name", idx=i), "ratio": 0.0, "size_text": "0 B", "status_text": tr("prog_row_waiting"), "bar_color": THEME["accent_primary"], "status_color": THEME["text_muted"]})
+            self.conn_table.set_rows(rows, reset_scroll=True)
+            return
+
+        rows = []
         for i in range(1, self.parts + 1):
-            self.conn_tree.insert("", "end", iid=str(i), values=(f"{tr('prog_col_conn')} {i}", "0 B", tr("prog_receiving")))
+            rows.append({
+                "name": tr("prog_row_name", idx=i),
+                "ratio": 0.0,
+                "size_text": "0 B",
+                "status_text": tr("prog_row_waiting"),
+                "bar_color": THEME["accent_primary"],
+                "status_color": THEME["text_muted"],
+            })
+        self.conn_table.set_rows(rows, reset_scroll=True)
+
+    def _on_table_scroll_hint(self, _offset: int, more_below: int):
+        if not hasattr(self, "lbl_more_conns"):
+            return
+        if more_below > 0:
+            self.lbl_more_conns.config(text=tr("prog_more_conns", count=more_below))
+            self.lbl_more_conns.grid()
+        else:
+            self.lbl_more_conns.config(text="")
+            self.lbl_more_conns.grid_remove()
 
     def _toggle_details(self):
+        s = self._scale
+        win_w = max(scale_px(620, scale=s), self.top.winfo_width())
         if self.show_details:
-            self.detail_frame.pack_forget()
-            self.btn_toggle.config(text=tr("prog_show_details"))
-            self.top.geometry("600x280")
+            self.detail_frame.grid_remove()
+            self.btn_toggle.config(text=tr("prog_toggle_show"), icon="chevron_down")
             self.show_details = False
+            self.top.geometry(f"{win_w}x{self._collapsed_h}")
         else:
-            self.detail_frame.pack(fill=tk.BOTH, expand=True)
-            self.btn_toggle.config(text=tr("prog_hide_details"))
-            self.top.geometry("600x480")
+            self.detail_frame.grid()
+            self.btn_toggle.config(text=tr("prog_toggle_hide"), icon="chevron_up")
             self.show_details = True
-            self.top.geometry("600x480")
-            self.show_details = True
+            self.top.geometry(f"{win_w}x{self._expanded_h}")
 
     def _switch_tab(self, tab_num: int):
         self.active_tab = tab_num
@@ -1703,11 +1990,9 @@ class DownloadProgressDialog:
         self.tab2_frame.pack_forget()
         self.tab3_frame.pack_forget()
 
-        for idx, lbl in enumerate([self.lbl_tab1, self.lbl_tab2, self.lbl_tab3], start=1):
-            if idx == tab_num:
-                lbl.config(bg=THEME["surface"], fg=THEME["text_primary"], relief=tk.SOLID, bd=1, font=("Segoe UI", 9, "bold"))
-            else:
-                lbl.config(bg=THEME["surface_alt"], fg=THEME["text_secondary"], relief=tk.FLAT, bd=0, font=("Segoe UI", 9))
+        self.lbl_tab1.set_active(tab_num == 1)
+        self.lbl_tab2.set_active(tab_num == 2)
+        self.lbl_tab3.set_active(tab_num == 3)
 
         if tab_num == 1:
             self.tab1_frame.pack(fill=tk.BOTH, expand=True)
@@ -1725,7 +2010,7 @@ class DownloadProgressDialog:
         if not self.speed_limit_enabled_var.get():
             limit_bps = 0
             if hasattr(self, "lbl_speed_limit_status"):
-                self.lbl_speed_limit_status.config(text=tr("prog_limiter_status_off"), fg=THEME["text_secondary"])
+                self.lbl_speed_limit_status.config(text=tr("prog_limiter_status_off"), fg=THEME["text_muted"])
         else:
             try:
                 kbps = int(self.speed_limit_val_var.get().strip())
@@ -1739,20 +2024,22 @@ class DownloadProgressDialog:
             self.on_speed_limit_change(limit_bps)
 
     def _on_pause_click(self):
-        pause_labels = ("Jeda", "Pause", tr("tb_pause"))
-        resume_labels = ("Lanjutkan", "Resume", tr("tb_resume"))
+        pause_labels = ("Jeda", "Pause", tr("tb_pause"), tr("prog_pause"))
+        resume_labels = ("Lanjutkan", "Resume", tr("tb_resume"), tr("prog_resume"))
         if self.btn_pause.cget("text") in resume_labels:
             if hasattr(self, "on_resume") and self.on_resume:
                 self.on_resume(self.task_id)
-            self.btn_pause.config(text=tr("tb_pause"))
-            self.lbl_status.config(text=tr("prog_receiving"))
+            self.btn_pause.config(text=tr("prog_pause"), icon="pause")
+            p_fill, p_bd, p_fg = self._status_pill_tokens("receiving")
+            self.status_badge.config(text=tr("prog_status_receiving"), fill=p_fill, border=p_bd, fg=p_fg)
         else:
             if self.on_pause:
                 self.on_pause(self.task_id)
-            self.btn_pause.config(text=tr("tb_resume"))
-            self.lbl_status.config(text=tr("status_paused"))
+            self.btn_pause.config(text=tr("prog_resume"), icon="resume")
+            p_fill, p_bd, p_fg = self._status_pill_tokens("paused")
+            self.status_badge.config(text=tr("prog_status_paused"), fill=p_fill, border=p_bd, fg=p_fg)
             self.lbl_speed.config(text=f"0 B/{tr('prog_sec_unit')}")
-            self.lbl_eta.config(text=tr("status_paused"))
+            self.lbl_eta.config(text=tr("prog_status_paused"))
 
     def _on_cancel_click(self):
         if self.on_cancel:
@@ -1767,52 +2054,47 @@ class DownloadProgressDialog:
         part_progress: Optional[list[dict]] = None,
     ):
         try:
-            resume_labels = ("Lanjutkan", "Resume", tr("tb_resume"))
+            resume_labels = ("Lanjutkan", "Resume", tr("tb_resume"), tr("prog_resume"))
             if self.btn_pause.cget("text") in resume_labels:
-                # Currently paused, do not overwrite paused state
                 return
 
             pct = 0.0
             if total_bytes > 0:
-                pct = min(100.0, (bytes_downloaded / total_bytes) * 100)
+                pct = min(100.0, (bytes_downloaded / total_bytes) * 100.0)
 
-            self.top.title(f"{int(pct)}% {self.filename}")
-
-            self.lbl_file_size.config(text=format_size_id(total_bytes))
-            self.lbl_downloaded.config(
-                text=f"{format_size_id(bytes_downloaded)} ( {pct:.2f} % )"
-            )
+            self.top.title(f"{int(round(pct))}% \u00b7 {self.filename}")
+            self.lbl_pct.config(text=f"{int(round(pct))}%")
+            if total_bytes > 0:
+                self.lbl_downloaded.config(text=tr("prog_of_total", dl=format_size_id(bytes_downloaded), tot=format_size_id(total_bytes)))
+            else:
+                self.lbl_downloaded.config(text=format_size_id(bytes_downloaded))
             self.lbl_speed.config(text=f"{format_size_id(int(speed_bps))}/{tr('prog_sec_unit')}")
 
             if speed_bps > 0 and total_bytes > bytes_downloaded:
                 rem_sec = (total_bytes - bytes_downloaded) / speed_bps
-                self.lbl_eta.config(text=format_time_left(rem_sec))
-            elif pct >= 100.0:
-                self.lbl_eta.config(text=tr("status_completed"))
+                self.lbl_eta.config(text=f"~{format_time_left(rem_sec)}")
+            elif pct >= 100.0 and total_bytes > 0:
+                self.lbl_eta.config(text=tr("prog_status_completed"))
 
-            canvas_w = self.progress_canvas.winfo_width()
-            if canvas_w <= 10:
-                canvas_w = max(self.top.winfo_width() - 36, 520)
-            fill_w = int(canvas_w * (pct / 100.0))
-            self.progress_canvas.coords(self.progress_rect, 0, 0, fill_w, 20)
-            self.progress_canvas.coords(self.progress_text, canvas_w // 2, 10)
-            self.progress_canvas.itemconfig(self.progress_text, text=f"{pct:.1f}%")
+            self.progress_bar.set_progress(pct / 100.0)
 
-            seg_w = self.seg_canvas.winfo_width()
-            if seg_w <= 10:
-                seg_w = max(self.top.winfo_width() - 36, 520)
-
+            # Keep persistent compat seg_canvas coordinates updated without delete("all")
+            seg_w = max(520, self.top.winfo_width() - 36)
             chunk_width = seg_w / max(1, self.parts)
+            rows = []
             for i in range(self.parts):
                 x0 = i * chunk_width
                 x1 = (i + 1) * chunk_width
                 if part_progress and i < len(part_progress):
                     p_data = part_progress[i]
-                    p_dl = p_data.get("downloaded", 0)
-                    p_tot = p_data.get("end_byte", 0) - p_data.get("start_byte", 0)
+                    p_dl = int(p_data.get("downloaded", 0) or 0)
+                    p_tot = int(p_data.get("end_byte", 0) or 0) - int(p_data.get("start_byte", 0) or 0)
                     part_ratio = min(1.0, max(0.0, p_dl / p_tot)) if p_tot > 0 else min(1.0, max(0.0, pct / 100.0))
+                    raw_st = str(p_data.get("status") or "").lower()
                 else:
+                    p_dl = (bytes_downloaded // max(1, self.parts)) + (1 if (i + 1) <= (bytes_downloaded % max(1, self.parts)) else 0)
                     part_ratio = min(1.0, max(0.0, pct / 100.0))
+                    raw_st = ""
 
                 part_fill_w = chunk_width * part_ratio
                 if i < len(self.seg_bg_rects):
@@ -1822,26 +2104,33 @@ class DownloadProgressDialog:
                 if i > 0 and (i - 1) < len(self.seg_dividers):
                     self.seg_canvas.coords(self.seg_dividers[i - 1], x0, 0, x0, 22)
 
-            if part_progress:
-                for p in part_progress:
-                    iid = str(p.get("id"))
-                    if self.conn_tree.exists(iid):
-                        p_st = p.get("status") or tr("prog_receiving")
-                        if p_st in ("Menerima data...", "Receiving data..."):
-                            p_st = tr("prog_receiving")
-                        self.conn_tree.item(iid, values=(f"{tr('prog_col_conn')} {iid}", format_size_id(p.get("downloaded", 0)), p_st))
-            else:
-                base_part = bytes_downloaded // max(1, self.parts)
-                rem_part = bytes_downloaded % max(1, self.parts)
-                for i in range(1, self.parts + 1):
-                    iid = str(i)
-                    if self.conn_tree.exists(iid):
-                        per_part = base_part + (1 if i <= rem_part else 0)
-                        self.conn_tree.item(iid, values=(f"{tr('prog_col_conn')} {i}", format_size_id(per_part), tr("prog_receiving")))
+                if part_ratio >= 0.999 or "done" in raw_st or "selesai" in raw_st:
+                    st_txt, col = tr("prog_row_done"), THEME["success"]
+                elif "fail" in raw_st or "gagal" in raw_st:
+                    st_txt, col = tr("prog_row_failed"), THEME["danger"]
+                elif p_dl > 0 or "receiv" in raw_st or "menerima" in raw_st:
+                    st_txt, col = tr("prog_row_receiving"), THEME["accent_primary"]
+                else:
+                    st_txt, col = tr("prog_row_waiting"), THEME["text_muted"]
+                rows.append({
+                    "name": tr("prog_row_name", idx=i + 1),
+                    "ratio": part_ratio,
+                    "size_text": format_size_id(p_dl),
+                    "status_text": st_txt,
+                    "bar_color": THEME["success"] if st_txt == tr("prog_row_done") else THEME["accent_primary"],
+                    "status_color": col,
+                })
+            self.conn_table.set_rows(rows)
+            self.lbl_connections.config(text=str(len(rows)))
         except Exception:
             pass
 
     def close(self):
+        try:
+            if hasattr(self, "_timers"):
+                self._timers.cancel_all()
+        except Exception:
+            pass
         try:
             self.top.destroy()
         except Exception:

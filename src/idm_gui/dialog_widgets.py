@@ -303,6 +303,9 @@ class GlassCardBox(tk.Canvas):
         pady: int = 12,
         radius: int = 14,
         parent_bg: Optional[str] = None,
+        width: Optional[int] = None,
+        fixed_height: Optional[int] = None,
+        min_height: int = 70,
     ):
         self._pal = modal_surface_palette()
         self._parent_bg = parent_bg or self._pal["modal"]
@@ -310,16 +313,21 @@ class GlassCardBox(tk.Canvas):
         self._padx = scale_px(padx, scale=self._scale)
         self._pady = scale_px(pady, scale=self._scale)
         self._radius = scale_px(radius, scale=self._scale)
+        self._fixed_height = scale_px(fixed_height, scale=self._scale) if fixed_height is not None else None
+        self._min_height = scale_px(min_height, scale=self._scale)
+        self._init_width = scale_px(width, scale=self._scale) if width is not None else None
         self._inset = 1
         self._card_photo: Optional[Any] = None
 
-        super().__init__(
-            parent,
-            height=scale_px(74, scale=self._scale),
-            bg=self._parent_bg,
-            highlightthickness=0,
-            bd=0,
-        )
+        canvas_kw: dict[str, Any] = {
+            "height": self._fixed_height if self._fixed_height is not None else scale_px(74, scale=self._scale),
+            "bg": self._parent_bg,
+            "highlightthickness": 0,
+            "bd": 0,
+        }
+        if self._init_width is not None:
+            canvas_kw["width"] = self._init_width
+        super().__init__(parent, **canvas_kw)
 
         self.body = tk.Frame(self, bg=self._pal["card"], bd=0, highlightthickness=0)
         self._body_win = self.create_window(
@@ -333,6 +341,11 @@ class GlassCardBox(tk.Canvas):
 
     def _sync_height(self):
         try:
+            if self._fixed_height is not None:
+                if abs(int(float(self.cget("height"))) - self._fixed_height) >= 1:
+                    super().config(height=self._fixed_height)
+                self._redraw()
+                return
             req_h = max(scale_px(40, scale=self._scale), self.body.winfo_reqheight())
             total_h = req_h + (self._inset + self._pady) * 2
             if abs(int(float(self.cget("height"))) - total_h) >= 1:
@@ -343,9 +356,13 @@ class GlassCardBox(tk.Canvas):
 
     def _redraw(self):
         try:
-            w = max(120, self.winfo_width() if self.winfo_width() > 20 else scale_px(456, scale=self._scale))
-            req_h = max(scale_px(40, scale=self._scale), self.body.winfo_reqheight())
-            h = max(scale_px(70, scale=self._scale), req_h + (self._inset + self._pady) * 2)
+            fallback_w = self._init_width if self._init_width is not None else scale_px(456, scale=self._scale)
+            w = max(scale_px(80, scale=self._scale), self.winfo_width() if self.winfo_width() > 20 else fallback_w)
+            if self._fixed_height is not None:
+                h = self._fixed_height
+            else:
+                req_h = max(scale_px(40, scale=self._scale), self.body.winfo_reqheight())
+                h = max(self._min_height, req_h + (self._inset + self._pady) * 2)
             self.delete("card_bg")
             r = min(self._radius, (h - 4) // 2)
             photo = render_rounded_rect_photo(
@@ -2067,6 +2084,10 @@ class GlassPillBadge(tk.Canvas):
         border_hex: Optional[str] = None,
         fg_hex: Optional[str] = None,
         parent_bg: Optional[str] = None,
+        height_px: int = 28,
+        font: Optional[Any] = None,
+        padx_px: int = 12,
+        min_w_px: Optional[int] = None,
     ):
         self._pal = modal_surface_palette()
         self._parent_bg = parent_bg or self._pal["card"]
@@ -2076,9 +2097,12 @@ class GlassPillBadge(tk.Canvas):
         self._fill = fill_hex or self._pal["pill_bg"]
         self._border = border_hex or self._pal["pill_border"]
         self._fg = fg_hex or THEME["accent_primary"]
+        self._font = font or FONT_SMALL
+        self._padx_px = padx_px
+        self._min_w_px = min_w_px
         self._icon_photo: Optional[Any] = None
         self._pill_photo: Optional[Any] = None
-        self._h = scale_px(28, scale=self._scale)
+        self._h = scale_px(height_px, scale=self._scale)
         super().__init__(parent, width=120, height=self._h, bg=self._parent_bg, highlightthickness=0, bd=0)
         if icon_name:
             try:
@@ -2093,14 +2117,15 @@ class GlassPillBadge(tk.Canvas):
     def _redraw(self):
         self.delete("all")
         try:
-            f = tkfont.Font(root=self, font=FONT_SMALL)
+            f = tkfont.Font(root=self, font=self._font)
             tw = f.measure(self._text)
         except Exception:
             tw = len(self._text) * 7
-        px = scale_px(12, scale=self._scale)
+        px = scale_px(self._padx_px, scale=self._scale)
         icon_gap = scale_px(17, scale=self._scale) if self._icon_photo is not None else 0
         content_w = tw + icon_gap
-        min_w = scale_px(70 if self._icon_photo is not None else 54, scale=self._scale)
+        base_min = self._min_w_px if self._min_w_px is not None else (70 if self._icon_photo is not None else 54)
+        min_w = scale_px(base_min, scale=self._scale)
         w = max(min_w, content_w + px * 2)
         h = self._h
         super().config(width=w, height=h)
@@ -2124,7 +2149,7 @@ class GlassPillBadge(tk.Canvas):
         if self._icon_photo is not None:
             self.create_image(tx + scale_px(5, scale=self._scale), h // 2, image=self._icon_photo)
             tx += icon_gap
-        self.create_text(tx, h // 2, text=self._text, fill=self._fg, font=FONT_SMALL, anchor=tk.W)
+        self.create_text(tx, h // 2, text=self._text, fill=self._fg, font=self._font, anchor=tk.W)
 
     def config(self, **kwargs):
         changed = False
@@ -2154,3 +2179,510 @@ class GlassPillBadge(tk.Canvas):
         if key == "text":
             return self._text
         return super().cget(key)
+
+
+def render_progress_composite_photo(
+    master: tk.Misc,
+    width: int,
+    height: int,
+    fill_w: int,
+    track_hex: str,
+    fill_left: Any,
+    fill_right: Any,
+    parent_bg: str,
+    supersample: int = 4,
+) -> Optional[Any]:
+    """Renders a 4x-SSAA track + gradient/solid rounded pill fill in a single halo-free pass."""
+    try:
+        from PIL import Image, ImageDraw, ImageTk
+        from idm_gui.theme import parse_rgba
+    except Exception:
+        return None
+    w = max(2, int(width))
+    h = max(2, int(height))
+    fw = max(0, min(w, int(fill_w)))
+    ss = max(2, min(4, int(supersample)))
+    sw, sh = w * ss, h * ss
+    sr = max(2, sh // 2)
+    bg_rgba = parse_rgba(parent_bg)
+    trk_rgba = parse_rgba(track_hex)
+
+    base = Image.new("RGBA", (sw, sh), (bg_rgba[0], bg_rgba[1], bg_rgba[2], 255))
+    track_layer = Image.new("RGBA", (sw, sh), (trk_rgba[0], trk_rgba[1], trk_rgba[2], 255))
+    track_mask = Image.new("L", (sw, sh), 0)
+    ImageDraw.Draw(track_mask).rounded_rectangle([0, 0, sw - 1, sh - 1], radius=sr, fill=255)
+    base = Image.composite(track_layer, base, track_mask)
+
+    if fw > 0:
+        sfw = max(sh, fw * ss)
+        sfw = min(sw, sfw)
+        c1 = parse_rgba(fill_left)
+        c2 = parse_rgba(fill_right)
+        fill_mask = Image.new("L", (sw, sh), 0)
+        ImageDraw.Draw(fill_mask).rounded_rectangle([0, 0, sfw - 1, sh - 1], radius=sr, fill=255)
+        if c1[:3] == c2[:3]:
+            fill_layer = Image.new("RGBA", (sw, sh), (c1[0], c1[1], c1[2], 255))
+        else:
+            strip = Image.new("RGBA", (sw, 1))
+            spx = strip.load()
+            denom = max(1, sfw - 1)
+            for x in range(sw):
+                t = min(1.0, x / denom)
+                r = round(c1[0] + (c2[0] - c1[0]) * t)
+                g = round(c1[1] + (c2[1] - c1[1]) * t)
+                b = round(c1[2] + (c2[2] - c1[2]) * t)
+                spx[x, 0] = (r, g, b, 255)
+            fill_layer = strip.resize((sw, sh), Image.Resampling.NEAREST)
+        base = Image.composite(fill_layer, base, fill_mask)
+
+    out_im = base.resize((w, h), Image.Resampling.LANCZOS).convert("RGB")
+    return ImageTk.PhotoImage(out_im, master=master)
+
+
+class GlassGradientProgressBar(tk.Canvas):
+    """Supersampled pill progress bar with #3b8bff -> #56ccf2 gradient fill and zero-allocation updates."""
+
+    def __init__(
+        self,
+        parent: tk.Widget,
+        height_px: int = 8,
+        parent_bg: Optional[str] = None,
+    ):
+        self._pal = modal_surface_palette()
+        self._parent_bg = parent_bg or self._pal["modal"]
+        self._scale = get_dpi_scale(parent)
+        self._h = max(4, scale_px(height_px, scale=self._scale))
+        self._fraction = 0.0
+        self._fill_start = "#3b8bff"
+        self._fill_end = "#56ccf2"
+        self._track_hex = composite_rgba_hex((255, 255, 255, 26), self._parent_bg)
+        self._bar_photo: Optional[Any] = None
+        self._bar_item: Optional[int] = None
+        self._last_key: Optional[tuple[Any, ...]] = None
+        super().__init__(parent, height=self._h, bg=self._parent_bg, highlightthickness=0, bd=0)
+        self.bind("<Configure>", lambda _e: self._render(), add="+")
+
+    def set_progress(self, fraction: float, fill_start: str = "#3b8bff", fill_end: str = "#56ccf2"):
+        self._fraction = max(0.0, min(1.0, float(fraction)))
+        self._fill_start = fill_start
+        self._fill_end = fill_end
+        self._render()
+
+    def _render(self):
+        w = self.winfo_width()
+        if w <= 8:
+            w = scale_px(574, scale=self._scale)
+        h = self._h
+        fill_w = round(w * self._fraction) if self._fraction > 0.001 else 0
+        if fill_w > 0:
+            fill_w = max(h, min(w, fill_w))
+        key = (w, h, fill_w, self._fill_start, self._fill_end, self._track_hex)
+        if key == self._last_key:
+            return
+        self._last_key = key
+        photo = render_progress_composite_photo(
+            self,
+            width=w,
+            height=h,
+            fill_w=fill_w,
+            track_hex=self._track_hex,
+            fill_left=self._fill_start,
+            fill_right=self._fill_end,
+            parent_bg=self._parent_bg,
+            supersample=4,
+        )
+        if photo is not None:
+            self._bar_photo = photo
+            if self._bar_item is None:
+                self._bar_item = self.create_image(0, 0, image=photo, anchor=tk.NW, tags="bar")
+            else:
+                self.itemconfigure(self._bar_item, image=photo)
+
+
+class GlassSegmentedTabButton(tk.Canvas):
+    """Supersampled pill-style tab item with calibrated cyan active fill and keyboard focus ring."""
+
+    def __init__(
+        self,
+        parent: tk.Widget,
+        text: str,
+        command: Callable[[], None],
+        active: bool = False,
+        parent_bg: Optional[str] = None,
+        font: Optional[Any] = None,
+    ):
+        self._pal = modal_surface_palette()
+        self._parent_bg = parent_bg or self._pal["modal"]
+        self._scale = get_dpi_scale(parent)
+        self._text = text
+        self._command = command
+        self._active = bool(active)
+        self._hovered = False
+        self._focused = False
+        self._font = font or dialog_font(13, semibold=True, scale=self._scale)
+        self._h = scale_px(30, scale=self._scale)
+        self._padx = scale_px(16, scale=self._scale)
+        self._radius = scale_px(10, scale=self._scale)
+        self._bg_photo: Optional[Any] = None
+        super().__init__(parent, width=80, height=self._h, bg=self._parent_bg, highlightthickness=0, bd=0, cursor="hand2", takefocus=True)
+        self.bind("<Enter>", lambda _e: self._set_hover(True), add="+")
+        self.bind("<Leave>", lambda _e: self._set_hover(False), add="+")
+        self.bind("<ButtonRelease-1>", lambda _e: self._activate(), add="+")
+        self.bind("<FocusIn>", lambda _e: self._set_focus(True), add="+")
+        self.bind("<FocusOut>", lambda _e: self._set_focus(False), add="+")
+        self.bind("<Return>", lambda _e: self._activate(), add="+")
+        self.bind("<space>", lambda _e: self._activate(), add="+")
+        self._redraw()
+
+    def _set_hover(self, val: bool):
+        if self._hovered != val:
+            self._hovered = val
+            self._redraw()
+
+    def _set_focus(self, val: bool):
+        if self._focused != val:
+            self._focused = val
+            self._redraw()
+
+    def _activate(self):
+        if self._command:
+            self._command()
+
+    def set_active(self, active: bool):
+        if self._active != bool(active):
+            self._active = bool(active)
+            self._redraw()
+
+    def _redraw(self):
+        self.delete("all")
+        try:
+            f = tkfont.Font(root=self, font=self._font)
+            tw = f.measure(self._text)
+        except Exception:
+            tw = len(self._text) * 8
+        w = max(scale_px(56, scale=self._scale), tw + self._padx * 2)
+        h = self._h
+        super().config(width=w, height=h)
+
+        opaque = is_opaque_mode()
+        show_ring = self._focused and is_keyboard_focus_visible(self)
+        if self._active:
+            fill_col = "#122736" if opaque else "#182e3c"
+            outline_col = "#285d74" if opaque else "#2d647a"
+            fg_col = THEME["text_primary"]
+        elif self._hovered:
+            fill_col = "#172030" if opaque else "#151d2b"
+            outline_col = ""
+            fg_col = THEME["text_primary"]
+        else:
+            fill_col = None
+            outline_col = None
+            fg_col = THEME["text_secondary"]
+
+        if fill_col or outline_col or show_ring:
+            photo = render_rounded_rect_photo(
+                self,
+                width=w,
+                height=h,
+                radius=self._radius,
+                fill=fill_col,
+                outline=outline_col,
+                outline_width=1 if outline_col else 0,
+                inset=1 if show_ring else 0,
+                outer_ring=THEME["focus_ring"] if show_ring else None,
+                outer_ring_width=2,
+                parent_bg=self._parent_bg,
+                supersample=3,
+            )
+            if photo is not None:
+                self._bg_photo = photo
+                self.create_image(0, 0, image=photo, anchor=tk.NW)
+        self.create_text(w // 2, h // 2, text=self._text, fill=fg_col, font=self._font, anchor=tk.CENTER)
+
+    def config(self, **kwargs):
+        changed = False
+        if "text" in kwargs:
+            self._text = kwargs.pop("text")
+            changed = True
+        if "active" in kwargs:
+            self._active = bool(kwargs.pop("active"))
+            changed = True
+        if kwargs:
+            super().config(**kwargs)
+        if changed:
+            self._redraw()
+
+    def configure(self, cnf=None, **kwargs):
+        if cnf:
+            kwargs.update(cnf)
+        self.config(**kwargs)
+
+    def cget(self, key: str):
+        if key == "text":
+            return self._text
+        return super().cget(key)
+
+
+class ConnectionTableViewport(tk.Frame):
+    """Virtualized 5-row connections table with GlassThinScrollbar and zero-allocation Canvas updates."""
+
+    VISIBLE_ROWS = 5
+    ROW_HEIGHT_PX = 34
+    HDR_HEIGHT_PX = 24
+
+    def __init__(
+        self,
+        parent: tk.Widget,
+        headers: tuple[str, str, str, str] = ("NAME", "PROGRESS", "SIZE", "STATUS"),
+        parent_bg: Optional[str] = None,
+        on_scroll_change: Optional[Callable[[int, int], None]] = None,
+    ):
+        self._pal = modal_surface_palette()
+        self._parent_bg = parent_bg or self._pal["modal"]
+        self._scale = get_dpi_scale(parent)
+        self._headers = headers
+        self._on_scroll_change = on_scroll_change
+        self._rows: list[dict[str, Any]] = []
+        self._scroll_offset: int = 0
+        self._hdr_h = scale_px(self.HDR_HEIGHT_PX, scale=self._scale)
+        self._row_h = scale_px(self.ROW_HEIGHT_PX, scale=self._scale)
+        self._view_h = self._row_h * self.VISIBLE_ROWS
+        self._bar_h = max(4, scale_px(5, scale=self._scale))
+        self._track_hex = composite_rgba_hex((255, 255, 255, 26), self._parent_bg)
+        self._hdr_font = dialog_font(11, semibold=True, scale=self._scale)
+        self._row_font = dialog_font(12, scale=self._scale)
+        self._bar_cache: dict[tuple[int, int, int, str], Any] = {}
+        self._fade_photo: Optional[Any] = None
+        self._fade_w: int = -1
+        self._slots: list[dict[str, int]] = []
+
+        super().__init__(parent, bg=self._parent_bg, bd=0, highlightthickness=0)
+        self.columnconfigure(0, weight=1)
+
+        self.header_canvas = tk.Canvas(self, height=self._hdr_h, bg=self._parent_bg, highlightthickness=0, bd=0)
+        self.header_canvas.grid(row=0, column=0, sticky=tk.EW)
+        self._hdr_items: Optional[tuple[int, int, int, int, int]] = None
+
+        self._body_wrap = tk.Frame(self, bg=self._parent_bg, height=self._view_h, bd=0, highlightthickness=0)
+        self._body_wrap.grid(row=1, column=0, sticky=tk.EW)
+        self._body_wrap.pack_propagate(False)
+
+        self.viewport = tk.Canvas(self._body_wrap, height=self._view_h, bg=self._parent_bg, highlightthickness=0, bd=0)
+        self.viewport.pack(fill=tk.BOTH, expand=True)
+
+        from idm_gui.theme import GlassThinScrollbar
+        self.scrollbar = GlassThinScrollbar(
+            self._body_wrap,
+            command=self._on_scrollbar_move,
+            width=max(4, scale_px(6, scale=self._scale)),
+            bg=self._parent_bg,
+        )
+        self.scrollbar.place(relx=1.0, x=-1, y=2, relheight=1.0, height=-4, anchor=tk.NE)
+
+        self._init_pool()
+        self.header_canvas.bind("<Configure>", lambda _e: self._layout_columns(), add="+")
+        self.viewport.bind("<Configure>", lambda _e: self._layout_columns(), add="+")
+        self.viewport.bind("<MouseWheel>", self._on_mouse_wheel, add="+")
+        self.header_canvas.bind("<MouseWheel>", self._on_mouse_wheel, add="+")
+
+    def _compute_cols(self, width: int) -> tuple[int, int, int, int, int]:
+        s = self._scale
+        pad_lr = scale_px(4, scale=s)
+        w_name = scale_px(120, scale=s)
+        gap = scale_px(14, scale=s)
+        w_size = scale_px(80, scale=s)
+        w_status = scale_px(84, scale=s)
+        flex = max(scale_px(60, scale=s), width - (pad_lr * 2 + w_name + w_size + w_status + gap * 3))
+        x_name = pad_lr
+        x_prog = x_name + w_name + gap
+        x_size_r = x_prog + flex + gap + w_size
+        x_status = x_size_r + gap
+        return x_name, x_prog, flex, x_size_r, x_status
+
+    def _init_pool(self):
+        hdr_y = max(4, (self._hdr_h - 2) // 2 - scale_px(1, scale=self._scale))
+        self._hdr_items = (
+            self.header_canvas.create_text(0, hdr_y, text=self._headers[0], fill=THEME["text_muted"], font=self._hdr_font, anchor=tk.W),
+            self.header_canvas.create_text(0, hdr_y, text=self._headers[1], fill=THEME["text_muted"], font=self._hdr_font, anchor=tk.W),
+            self.header_canvas.create_text(0, hdr_y, text=self._headers[2], fill=THEME["text_muted"], font=self._hdr_font, anchor=tk.E),
+            self.header_canvas.create_text(0, hdr_y, text=self._headers[3], fill=THEME["text_muted"], font=self._hdr_font, anchor=tk.W),
+            self.header_canvas.create_line(0, self._hdr_h - 1, 100, self._hdr_h - 1, fill=self._pal["divider"], width=1),
+        )
+        for i in range(self.VISIBLE_ROWS):
+            cy = i * self._row_h + self._row_h // 2
+            self._slots.append({
+                "name": self.viewport.create_text(0, cy, text="", fill=THEME["text_primary"], font=self._row_font, anchor=tk.W),
+                "bar": self.viewport.create_image(0, cy, anchor=tk.W),
+                "size": self.viewport.create_text(0, cy, text="", fill=THEME["text_secondary"], font=self._row_font, anchor=tk.E),
+                "status": self.viewport.create_text(0, cy, text="", fill=THEME["accent_primary"], font=self._row_font, anchor=tk.W),
+            })
+        self._fade_item = self.viewport.create_image(0, self._view_h, anchor=tk.SW, state="hidden")
+        self._layout_columns()
+
+    def _get_row_bar_photo(self, bar_w: int, ratio: float, bar_color: str) -> Optional[Any]:
+        q_w = max(0, min(bar_w, round(bar_w * max(0.0, min(1.0, ratio)))))
+        if q_w > 0:
+            q_w = max(self._bar_h, q_w)
+        key = (bar_w, self._bar_h, q_w, bar_color)
+        cached = self._bar_cache.get(key)
+        if cached is not None:
+            return cached
+        photo = render_progress_composite_photo(
+            self.viewport,
+            width=bar_w,
+            height=self._bar_h,
+            fill_w=q_w,
+            track_hex=self._track_hex,
+            fill_left=bar_color,
+            fill_right=bar_color,
+            parent_bg=self._parent_bg,
+            supersample=4,
+        )
+        if photo is not None:
+            if len(self._bar_cache) > 128:
+                self._bar_cache.clear()
+            self._bar_cache[key] = photo
+        return photo
+
+    def _ensure_fade_overlay(self, w: int):
+        if w <= 8 or w == self._fade_w:
+            return
+        try:
+            from PIL import Image, ImageTk
+            from idm_gui.theme import parse_rgba
+        except Exception:
+            return
+        fh = max(6, scale_px(10, scale=self._scale))
+        r, g, b, _ = parse_rgba(self._parent_bg)
+        strip = Image.new("RGBA", (1, fh))
+        px = strip.load()
+        for y in range(fh):
+            alpha = int(round(190 * (y / max(1, fh - 1)) ** 1.4))
+            px[0, y] = (r, g, b, alpha)
+        im = strip.resize((w, fh), Image.Resampling.NEAREST)
+        self._fade_photo = ImageTk.PhotoImage(im, master=self.viewport)
+        self._fade_w = w
+        self.viewport.itemconfigure(self._fade_item, image=self._fade_photo)
+        self.viewport.coords(self._fade_item, 0, self._view_h)
+
+    def _layout_columns(self):
+        w = max(self.viewport.winfo_width(), self.header_canvas.winfo_width())
+        if w <= 20:
+            w = scale_px(576, scale=self._scale)
+        x_name, x_prog, flex, x_size_r, x_status = self._compute_cols(w)
+        hdr_y = max(4, (self._hdr_h - 2) // 2 - scale_px(1, scale=self._scale))
+        if self._hdr_items is not None:
+            n_id, p_id, s_id, st_id, ln_id = self._hdr_items
+            self.header_canvas.coords(n_id, x_name, hdr_y)
+            self.header_canvas.coords(p_id, x_prog, hdr_y)
+            self.header_canvas.coords(s_id, x_size_r, hdr_y)
+            self.header_canvas.coords(st_id, x_status, hdr_y)
+            self.header_canvas.coords(ln_id, 0, self._hdr_h - 1, w, self._hdr_h - 1)
+        for i, slot in enumerate(self._slots):
+            cy = i * self._row_h + self._row_h // 2
+            self.viewport.coords(slot["name"], x_name, cy)
+            self.viewport.coords(slot["bar"], x_prog, cy)
+            self.viewport.coords(slot["size"], x_size_r, cy)
+            self.viewport.coords(slot["status"], x_status, cy)
+        self._ensure_fade_overlay(w)
+        self._render_visible(flex_override=flex)
+
+    def set_headers(self, headers: tuple[str, str, str, str]):
+        self._headers = headers
+        if self._hdr_items is not None:
+            for item_id, text in zip(self._hdr_items[:4], headers):
+                self.header_canvas.itemconfigure(item_id, text=text)
+
+    def set_rows(self, rows: list[dict[str, Any]], reset_scroll: bool = False):
+        self._rows = list(rows)
+        max_off = max(0, len(self._rows) - self.VISIBLE_ROWS)
+        if reset_scroll:
+            self._scroll_offset = 0
+        else:
+            self._scroll_offset = max(0, min(max_off, self._scroll_offset))
+        self._render_visible()
+        self._sync_scrollbar(show_thumb=False)
+
+    def _sync_scrollbar(self, show_thumb: bool = True):
+        total = len(self._rows)
+        if total <= self.VISIBLE_ROWS:
+            self.scrollbar.place_forget()
+            return
+        self.scrollbar.place(relx=1.0, x=-1, y=2, relheight=1.0, height=-4, anchor=tk.NE)
+        first = self._scroll_offset / float(total)
+        last = min(1.0, (self._scroll_offset + self.VISIBLE_ROWS) / float(total))
+        if show_thumb:
+            self.scrollbar.set(first, last)
+        else:
+            self.scrollbar.first = first
+            self.scrollbar.last = last
+            self.scrollbar._hide_thumb()
+
+    def _on_mouse_wheel(self, event):
+        total = len(self._rows)
+        if total <= self.VISIBLE_ROWS:
+            return
+        step = -1 if getattr(event, "delta", 0) > 0 else 1
+        max_off = max(0, total - self.VISIBLE_ROWS)
+        new_off = max(0, min(max_off, self._scroll_offset + step))
+        if new_off != self._scroll_offset:
+            self._scroll_offset = new_off
+            self._render_visible()
+        self._sync_scrollbar(show_thumb=True)
+
+    def _on_scrollbar_move(self, _action: str, frac_str: str):
+        total = len(self._rows)
+        max_off = max(0, total - self.VISIBLE_ROWS)
+        if max_off <= 0:
+            return
+        frac = max(0.0, min(1.0, float(frac_str)))
+        new_off = max(0, min(max_off, round(frac * max_off)))
+        if new_off != self._scroll_offset:
+            self._scroll_offset = new_off
+            self._render_visible()
+        self._sync_scrollbar(show_thumb=True)
+
+    def _render_visible(self, flex_override: Optional[int] = None):
+        if flex_override is None:
+            w = self.viewport.winfo_width()
+            if w <= 20:
+                w = scale_px(576, scale=self._scale)
+            _, _, flex, _, _ = self._compute_cols(w)
+        else:
+            flex = flex_override
+
+        total = len(self._rows)
+        for i, slot in enumerate(self._slots):
+            idx = self._scroll_offset + i
+            if idx < total:
+                row = self._rows[idx]
+                bar_photo = self._get_row_bar_photo(
+                    flex,
+                    float(row.get("ratio", 0.0)),
+                    str(row.get("bar_color", THEME["accent_primary"])),
+                )
+                self.viewport.itemconfigure(slot["name"], text=row.get("name", ""), state="normal")
+                if bar_photo is not None:
+                    self.viewport.itemconfigure(slot["bar"], image=bar_photo, state="normal")
+                else:
+                    self.viewport.itemconfigure(slot["bar"], state="hidden")
+                self.viewport.itemconfigure(slot["size"], text=row.get("size_text", ""), state="normal")
+                self.viewport.itemconfigure(
+                    slot["status"],
+                    text=row.get("status_text", ""),
+                    fill=row.get("status_color", THEME["text_muted"]),
+                    state="normal",
+                )
+            else:
+                for key in ("name", "bar", "size", "status"):
+                    self.viewport.itemconfigure(slot[key], state="hidden")
+
+        more_below = max(0, total - (self._scroll_offset + self.VISIBLE_ROWS))
+        self.viewport.itemconfigure(self._fade_item, state="normal" if more_below > 0 else "hidden")
+        if more_below > 0:
+            self.viewport.tag_raise(self._fade_item)
+        if self._on_scroll_change is not None:
+            self._on_scroll_change(self._scroll_offset, more_below)
+
+    def hidden_below_count(self) -> int:
+        return max(0, len(self._rows) - (self._scroll_offset + self.VISIBLE_ROWS))

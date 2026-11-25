@@ -1221,6 +1221,10 @@ def get_hd_icon_image(name: str, size: int = 15, dimmed: bool = False) -> Option
             col = THEME["text_secondary"]
             lw = max(2, int(s * 0.12))
             d.line([(s * 0.24, s * 0.36), (s * 0.50, s * 0.64), (s * 0.76, s * 0.36)], fill=col, width=lw)
+        elif name == "chevron_up":  # Crisp up disclosure chevron
+            col = THEME["text_secondary"]
+            lw = max(2, int(s * 0.12))
+            d.line([(s * 0.24, s * 0.64), (s * 0.50, s * 0.36), (s * 0.76, s * 0.64)], fill=col, width=lw)
         elif name == "chevron_right":  # Crisp right disclosure chevron
             col = THEME["text_muted"]
             lw = max(2, int(s * 0.12))
@@ -1402,6 +1406,8 @@ class RoundedButton(tk.Canvas):
         border_rgba: Optional[Any] = None,
         specular: Optional[bool] = None,
         icon_size: Optional[int] = None,
+        fg_color: Optional[str] = None,
+        icon_side: str = "left",
     ):
         self.parent = parent
         self.text = text
@@ -1414,7 +1420,8 @@ class RoundedButton(tk.Canvas):
         self.custom_width = width
         self.custom_height = height
         self.icon = icon
-        self.icon_size = max(12, int(icon_size)) if icon_size else 15
+        self.icon_size = max(10, int(icon_size)) if icon_size else 15
+        self.icon_side = "right" if icon_side == "right" else "left"
         self._icon_ref: Optional[Any] = None
         self._bg_photo: Optional[Any] = None
         self._modal_ssaa = bool(
@@ -1499,6 +1506,9 @@ class RoundedButton(tk.Canvas):
             self.fg = THEME["text_primary"]
             self.font = font or FONT_BODY
 
+        if fg_color:
+            self.fg = fg_color
+
         try:
             font_obj = tkfont.Font(root=parent, font=self.font)
             self.text_w = font_obj.measure(self.text) if self.text else 0
@@ -1507,7 +1517,8 @@ class RoundedButton(tk.Canvas):
             self.text_w = max(40, len(self.text) * 8) if self.text else 0
             self.text_h = 18
 
-        icon_space = (self.icon_size + 7) if self.icon else 0
+        icon_gap = scale_px(7, scale=get_dpi_scale(parent)) if self._modal_ssaa else 7
+        icon_space = (self.icon_size + icon_gap) if self.icon else 0
         self.total_w = self.custom_width if self.custom_width else (self.text_w + icon_space + (self.padx * 2))
         self.total_h = self.custom_height if self.custom_height else max(28, self.text_h + (self.pady * 2))
 
@@ -1686,11 +1697,15 @@ class RoundedButton(tk.Canvas):
         icon_photo = self._get_icon_photo(self.icon, size=icon_sz, dimmed=(self.state == "disabled")) if self.icon else None
 
         if icon_photo and self.text:
-            gap = 6
+            gap = scale_px(6, scale=get_dpi_scale(self)) if getattr(self, "_modal_ssaa", False) else 6
             content_w = icon_sz + gap + self.text_w
             x_start = max(self.padx, (w - content_w) // 2)
-            self.create_image(x_start + (icon_sz // 2), (h // 2) + y_offset, image=icon_photo)
-            self.create_text(x_start + icon_sz + gap, (h // 2) + y_offset, text=self.text, fill=text_fg, font=self.font, anchor=tk.W)
+            if getattr(self, "icon_side", "left") == "right":
+                self.create_text(x_start, (h // 2) + y_offset, text=self.text, fill=text_fg, font=self.font, anchor=tk.W)
+                self.create_image(x_start + self.text_w + gap + (icon_sz // 2), (h // 2) + y_offset, image=icon_photo)
+            else:
+                self.create_image(x_start + (icon_sz // 2), (h // 2) + y_offset, image=icon_photo)
+                self.create_text(x_start + icon_sz + gap, (h // 2) + y_offset, text=self.text, fill=text_fg, font=self.font, anchor=tk.W)
             self._icon_ref = icon_photo
         elif icon_photo and not self.text:
             self.create_image(w // 2, (h // 2) + y_offset, image=icon_photo)
@@ -1828,11 +1843,11 @@ class RoundedButton(tk.Canvas):
             self.text = new_text
             self.icon = new_icon
             try:
-                font_obj = tkfont.Font(font=self.font)
+                font_obj = tkfont.Font(root=self, font=self.font)
                 self.text_w = font_obj.measure(self.text) if self.text else 0
             except Exception:
                 self.text_w = max(40, len(self.text) * 8) if self.text else 0
-            icon_space = 22 if self.icon else 0
+            icon_space = (self.icon_size + 7) if self.icon else 0
             self.total_w = self.custom_width if self.custom_width else (self.text_w + icon_space + (self.padx * 2))
             super().config(width=self.total_w)
             redraw_needed = True
@@ -1882,6 +1897,8 @@ def create_modern_button(
     border_rgba: Optional[Any] = None,
     specular: Optional[bool] = None,
     icon_size: Optional[int] = None,
+    fg_color: Optional[str] = None,
+    icon_side: str = "left",
 ) -> RoundedButton:
     """Creates a tactile, beautifully styled rounded button with active hover animations."""
     return RoundedButton(
@@ -1902,6 +1919,8 @@ def create_modern_button(
         border_rgba=border_rgba,
         specular=specular,
         icon_size=icon_size,
+        fg_color=fg_color,
+        icon_side=icon_side,
     )
 
 
@@ -2040,6 +2059,7 @@ class GlassThinScrollbar(tk.Canvas):
         self._fade_id: Optional[str] = None
         self._dragging: bool = False
         self._drag_start_y: int = 0
+        self._hidden_idle: bool = False
 
         self.bind("<Enter>", self._on_enter, add="+")
         self.bind("<Leave>", self._on_leave, add="+")
@@ -2055,6 +2075,7 @@ class GlassThinScrollbar(tk.Canvas):
         self._redraw()
 
     def _show_and_schedule_fade(self):
+        self._hidden_idle = False
         if self._fade_id is not None:
             try:
                 self.after_cancel(self._fade_id)
@@ -2067,9 +2088,11 @@ class GlassThinScrollbar(tk.Canvas):
     def _hide_thumb(self):
         self._fade_id = None
         if not self._dragging:
+            self._hidden_idle = True
             self.delete("thumb")
 
     def _on_enter(self, e):
+        self._hidden_idle = False
         self.active_color = self.hover_color
         self._redraw()
 
@@ -2078,6 +2101,7 @@ class GlassThinScrollbar(tk.Canvas):
         self._redraw()
 
     def _on_press(self, e):
+        self._hidden_idle = False
         self._dragging = True
         self._drag_start_y = e.y
         self.active_color = self.hover_color
@@ -2135,6 +2159,8 @@ class GlassThinScrollbar(tk.Canvas):
             except Exception:
                 pass
         self.delete("thumb")
+        if self._hidden_idle:
+            return
         h = self.winfo_height()
         w = self.bar_width
         if h < 20 or (self.last - self.first) >= 0.999:

@@ -1,0 +1,168 @@
+import ctypes
+import sys
+import tkinter as tk
+
+import pytest
+
+from idm_gui import dialog_widgets as dw_mod
+from idm_gui import dialogs as dialogs_mod
+from idm_gui.dialogs import DownloadProgressDialog
+from idm_gui.settings import settings
+
+
+@pytest.fixture
+def tk_root():
+    settings.set_language("en")
+    root = tk.Tk()
+    root.geometry("960x760+80+40")
+    root.update()
+    yield root
+    try:
+        root.destroy()
+    except Exception:
+        pass
+    settings.set_language("id")
+
+
+def test_c1_progress_dialog_visual_skeleton_dpi_i18n_opaque_and_dwm(tk_root, monkeypatch):
+    dwm_calls = []
+    if hasattr(ctypes, "windll") and hasattr(ctypes.windll, "dwmapi"):
+        orig_dwm = ctypes.windll.dwmapi.DwmSetWindowAttribute
+
+        def spy_dwm(hwnd, attr, ref, sz):
+            dwm_calls.append(attr)
+            return orig_dwm(hwnd, attr, ref, sz)
+
+        monkeypatch.setattr(ctypes.windll.dwmapi, "DwmSetWindowAttribute", spy_dwm)
+
+    settings.data["reduced_motion"] = True
+    try:
+        for opaque in (False, True):
+            settings.data["opaque_mode"] = opaque
+            for lang in ("en", "id"):
+                settings.set_language(lang)
+                for scale in (1.0, 1.25, 1.5):
+                    monkeypatch.setattr(dialogs_mod, "get_dpi_scale", lambda *_a, s=scale, **_kw: s)
+                    monkeypatch.setattr(dw_mod, "get_dpi_scale", lambda *_a, s=scale, **_kw: s)
+                    dlg = DownloadProgressDialog(
+                        parent=tk_root,
+                        task_id="c1_demo",
+                        url="https://www.youtube.com/shorts/vnY6tRr40NU",
+                        output_path=r"G:\Downloads\Video\YouTube_Shorts_vnY6tRr40NU.mp4",
+                        total_bytes=973486,
+                        parts=32,
+                        resume_supported=True,
+                        preview_demo=True,
+                    )
+                    dlg.top.update()
+                    try:
+                        expected_bg = "#121722" if opaque else "#0e141f"
+                        assert dlg.top.cget("bg") == expected_bg
+                        assert dlg.top.cget("bg") == dlg._pal["modal"]
+
+                        exp_w = max(1, int(round(620 * scale)))
+                        exp_h = max(1, int(round(672 * scale)))
+                        assert dlg.top.winfo_width() == exp_w
+                        assert dlg.top.winfo_height() == exp_h
+
+                        # Mockup sample state checks
+                        assert dlg.lbl_pct.cget("text") == "38%"
+                        assert dlg.lbl_connections.cget("text") == "32"
+                        assert len(dlg.conn_table._rows) == 32
+                        assert len(dlg.conn_table._slots) == 5
+                        assert dlg.conn_table.hidden_below_count() == 27
+                        assert "+ 27" in dlg.lbl_more_conns.cget("text")
+                        assert "G:\\Downloads\\Video" in dlg.lbl_saving_to.cget("text")
+
+                        # Tabs match redesigned pill copy
+                        if lang == "en":
+                            assert dlg.lbl_tab1.cget("text") == "Status"
+                            assert dlg.lbl_tab2.cget("text") == "Speed limit"
+                            assert dlg.lbl_tab3.cget("text") == "When done"
+                            assert dlg.status_badge.cget("text") == "Receiving data"
+                            assert dlg.resume_badge.cget("text") == "Yes"
+                            assert dlg.btn_toggle.cget("text") == "Hide details"
+                        else:
+                            assert dlg.lbl_tab1.cget("text") == "Status"
+                            assert dlg.lbl_tab2.cget("text") == "Batas kecepatan"
+                            assert dlg.lbl_tab3.cget("text") == "Saat selesai"
+                            assert dlg.status_badge.cget("text") == "Menerima data"
+                            assert dlg.resume_badge.cget("text") == "Ya"
+
+                        # No right-edge clipping in header or footer
+                        assert dlg.btn_cancel.winfo_rootx() + dlg.btn_cancel.winfo_width() <= (
+                            dlg.top.winfo_rootx() + dlg.top.winfo_width() - 4
+                        )
+                        assert dlg.btn_pause.winfo_rootx() + dlg.btn_pause.winfo_width() < dlg.btn_cancel.winfo_rootx()
+                        assert dlg.status_badge.winfo_rootx() + dlg.status_badge.winfo_width() <= (
+                            dlg.top.winfo_rootx() + dlg.top.winfo_width() - 4
+                        )
+
+                        # Keyboard-only focus ring suppression on initial show
+                        assert dlg.btn_pause._should_show_focus_ring() is False
+
+                        # DWM dark chrome applied
+                        if sys.platform == "win32":
+                            assert 20 in dwm_calls or 19 in dwm_calls
+                            assert getattr(dlg.top, "_dark_titlebar_applied", False) is True
+                            if getattr(sys.getwindowsversion(), "build", 0) >= 22000:
+                                assert 35 in dwm_calls and 34 in dwm_calls and 36 in dwm_calls
+                    finally:
+                        dlg.close()
+                    assert len(dlg._timers._ids) == 0
+    finally:
+        settings.data["reduced_motion"] = False
+        settings.data["opaque_mode"] = False
+        settings.set_language("id")
+
+
+def test_c1_progress_dialog_scroll_and_details_toggle(tk_root, monkeypatch):
+    monkeypatch.setattr(dialogs_mod, "get_dpi_scale", lambda *_a, **_kw: 1.0)
+    monkeypatch.setattr(dw_mod, "get_dpi_scale", lambda *_a, **_kw: 1.0)
+    settings.set_language("en")
+
+    dlg = DownloadProgressDialog(
+        parent=tk_root,
+        task_id="c1_scroll",
+        url="https://example.com/archive.zip",
+        output_path=r"C:\Temp\archive.zip",
+        total_bytes=1024 * 1024,
+        parts=12,
+        preview_demo=False,
+    )
+    dlg.top.update()
+    try:
+        assert len(dlg.conn_table._rows) == 12
+        assert dlg.conn_table.hidden_below_count() == 7
+
+        # Ensure set_rows does NOT invoke viewport.delete("all")
+        del_calls = []
+        monkeypatch.setattr(dlg.conn_table.viewport, "delete", lambda *a, **kw: del_calls.append(a))
+        dlg.update_progress(256 * 1024, 1024 * 1024, 128 * 1024)
+        assert del_calls == []
+
+        # Scroll down 3 rows via wheel event
+        class _Evt:
+            delta = -120
+
+        for _ in range(3):
+            dlg.conn_table._on_mouse_wheel(_Evt())
+        assert dlg.conn_table._scroll_offset == 3
+        assert dlg.conn_table.hidden_below_count() == 4
+        assert "+ 4 more" in dlg.lbl_more_conns.cget("text")
+
+        # Toggle Hide details -> collapsed height < expanded height -> Show details restores height
+        expanded_h = dlg.top.winfo_height()
+        dlg._toggle_details()
+        dlg.top.update()
+        assert dlg.show_details is False
+        assert dlg.btn_toggle.cget("text") == "Show details"
+        assert dlg.top.winfo_height() < expanded_h
+
+        dlg._toggle_details()
+        dlg.top.update()
+        assert dlg.show_details is True
+        assert dlg.btn_toggle.cget("text") == "Hide details"
+        assert dlg.top.winfo_height() == expanded_h
+    finally:
+        dlg.close()
