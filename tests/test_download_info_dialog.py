@@ -58,12 +58,13 @@ def test_download_info_dialog_remember_category_path(tk_root):
         category="Video",
     )
 
-    # User modifies path and checks remember box
-    dlg.path_var.set(custom_target)
+    # User modifies folder path and checks remember box
+    dlg.path_var.set(custom_dir)
     dlg.remember_var.set(True)
 
     dlg._on_start()
     assert dlg.action == DialogAction.START
+    assert os.path.abspath(dlg.output_path) == os.path.abspath(custom_target)
 
     # Verify that the category path is now remembered in settings!
     assert settings.get_category_path("Video") == os.path.abspath(custom_dir)
@@ -97,8 +98,10 @@ def test_download_info_dialog_browse_folder_button(tk_root, monkeypatch):
     # Click [...]
     dlg._on_browse()
 
-    # Verify that path_var has the new folder, and checkbox is automatically checked
-    assert os.path.dirname(dlg.path_var.get()) == os.path.abspath(browsed_dir)
+    # Verify that path_var holds the new folder, output_path combines folder + filename, and checkbox is auto-checked
+    assert os.path.abspath(dlg.path_var.get()) == os.path.abspath(browsed_dir)
+    assert os.path.dirname(dlg.output_path) == os.path.abspath(browsed_dir)
+    assert os.path.basename(dlg.output_path) == "browse_test.mp4"
     assert dlg.remember_var.get() is True
 
     # Start download
@@ -155,7 +158,8 @@ def test_uncheck_remember_path_does_not_save_to_settings(tk_root, monkeypatch):
 
     # User browses to temp_folder
     dlg._on_browse()
-    assert os.path.dirname(dlg.path_var.get()) == os.path.abspath(temp_folder)
+    assert os.path.abspath(dlg.path_var.get()) == os.path.abspath(temp_folder)
+    assert os.path.dirname(dlg.output_path) == os.path.abspath(temp_folder)
 
     # User DOES NOT check or unchecks the checkbox
     dlg.remember_var.set(False)

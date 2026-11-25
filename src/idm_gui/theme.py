@@ -915,6 +915,11 @@ def get_hd_icon_image(name: str, size: int = 15, dimmed: bool = False) -> Option
             lw = max(2, int(s * 0.15))
             d.line([(s * 0.22, s * 0.52), (s * 0.42, s * 0.74)], fill=col, width=lw)
             d.line([(s * 0.42, s * 0.74), (s * 0.78, s * 0.28)], fill=col, width=lw)
+        elif name == "check":  # Emerald checkmark (copy success / positive feedback)
+            col = THEME["success"]
+            lw = max(2, int(s * 0.14))
+            d.line([(s * 0.20, s * 0.52), (s * 0.42, s * 0.74)], fill=col, width=lw)
+            d.line([(s * 0.42, s * 0.74), (s * 0.80, s * 0.26)], fill=col, width=lw)
 
         res = im.resize((size, size), Image.Resampling.LANCZOS)
         if dimmed:

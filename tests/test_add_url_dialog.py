@@ -173,3 +173,36 @@ def test_add_url_dialog_real_click_clipboard_and_modes(visible_app, monkeypatch)
     finally:
         theme_mod.get_window_dpi = orig_dpi
         root.tk.call("tk", "scaling", 96 / 72.0)
+
+
+def test_add_url_dialog_rejects_internal_whitespace_and_initial_invalid(visible_app):
+    from idm_gui.dialogs import AddUrlDialog
+    from idm_gui.settings import settings
+
+    root, _app = visible_app
+    settings.set_language("en")
+    submitted = []
+    dlg = AddUrlDialog(
+        parent=root,
+        on_submit=lambda u: submitted.append(u),
+        initial_url="https://example.com/my file.mp4",
+    )
+    root.update()
+    try:
+        assert dlg._url_box._has_error is True
+        assert dlg.lbl_error.winfo_ismapped() == 1
+        dlg._on_ok()
+        assert submitted == []
+        assert dlg.top.winfo_exists() == 1
+
+        # Valid pasted URL with outer whitespace should clear error and submit trimmed URL
+        dlg.url_var.set("  https://example.com/clean_file.mp4  ")
+        root.update()
+        assert dlg._url_box._has_error is False
+        assert dlg.lbl_error.winfo_ismapped() == 0
+        dlg._on_ok()
+        assert submitted == ["https://example.com/clean_file.mp4"]
+    finally:
+        if dlg.top.winfo_exists():
+            dlg.top.destroy()
+        settings.set_language("id")

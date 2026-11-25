@@ -5681,10 +5681,15 @@ class IDMGUIApp:
             "mp3", "m4a", "wav", "flac", "aac", "ogg",
             "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt",
             "zip", "rar", "7z", "tar", "gz",
-            "exe", "msi", "iso"
+            "exe", "msi", "iso", "bin",
         }
-        if "." in clean and clean.rsplit(".", 1)[-1].lower() in common_exts:
-            return clean
+        script_endpoint_exts = {"php", "asp", "aspx", "jsp", "jspx", "cgi", "do", "action", "cfm"}
+        if "." in clean:
+            ext_part = clean.rsplit(".", 1)[-1].lower()
+            if ext_part in common_exts:
+                return clean
+            if ext_part in script_endpoint_exts:
+                clean = clean.rsplit(".", 1)[0]
 
         fallback_map = {
             "Gambar": ".jpg",
@@ -5695,7 +5700,7 @@ class IDMGUIApp:
             "Program": ".exe",
         }
 
-        # For stream and social video URLs, immediately use category fallback without any blocking network probe
+        # For stream and social video URLs, default to .mp4 matching merge_output_format
         is_stream = any(d in url for d in ["youtube.com", "youtu.be", "tiktok.com", "vimeo.com", "googlevideo", "tiktokcdn"])
         if is_stream:
             ext = fallback_map.get(category, ".mp4")
@@ -5705,18 +5710,24 @@ class IDMGUIApp:
         # Fast local URL path parsing (0ms overhead, no synchronous HTTP blocking!)
         try:
             parsed = urllib.parse.urlparse(url)
-            path_base = os.path.basename(parsed.path)
+            path_base = urllib.parse.unquote(os.path.basename(parsed.path))
             if path_base and "." in path_base:
-                ext = "." + path_base.rsplit(".", 1)[-1].lower()
-                if ext.lstrip(".") in common_exts:
+                ext_cand = path_base.rsplit(".", 1)[-1].lower()
+                if ext_cand in common_exts:
                     base = clean or path_base.rsplit(".", 1)[0]
-                    return f"{base}{ext}"
+                    return f"{base}.{ext_cand}"
+                if ext_cand in script_endpoint_exts and not clean:
+                    clean = path_base.rsplit(".", 1)[0]
         except Exception:
             pass
 
-        ext = fallback_map.get(category, ".bin")
-        base = clean or "download"
-        return f"{base}{ext}"
+        if category in fallback_map:
+            ext = fallback_map[category]
+            base = clean or "download"
+            return f"{base}{ext}"
+
+        # Unknown extension (e.g. download.php / extensionless URL): return base without fake .bin
+        return clean or "download"
 
     def _check_file_security(self, filename: str) -> tuple[bool, str]:
         """Detects double-extension scams (e.g. invoice.pdf.exe) and high-risk scripts."""
@@ -7760,7 +7771,10 @@ class IDMGUIApp:
             if is_stream_site:
                 try:
                     import yt_dlp
-                    out_dir = os.path.dirname(os.path.abspath(task.output_path))
+                    out_abs = os.path.abspath(task.output_path)
+                    out_dir = os.path.dirname(out_abs)
+                    out_stem = os.path.splitext(os.path.basename(out_abs))[0] or "video"
+                    safe_stem = out_stem.replace("%", "%%")
                     def ydl_hook(d):
                         if stop_event.is_set() or task.status in (TaskStatus.PAUSED, TaskStatus.CANCELLED):
                             raise DownloadAborted("Download stopped by user")
@@ -7787,7 +7801,7 @@ class IDMGUIApp:
                     }
 
                     ydl_opts = {
-                        "outtmpl": os.path.join(out_dir, "%(title)s.%(ext)s"),
+                        "outtmpl": os.path.join(out_dir, f"{safe_stem}.%(ext)s"),
                         "http_headers": headers,
                         # Prioritize H.264 (avc1) video + AAC (mp4a) audio so video displays perfectly on Windows
                         "format": (

@@ -40,6 +40,7 @@ from idm_gui.dialog_widgets import (
     GlassCheckBox,
     GlassInputBox,
     GlassPillBadge,
+    GlassReadonlyField,
     GlassSelectBox,
     ModalAfterTracker,
     bind_modal_keyboard_focus_navigation,
@@ -57,22 +58,30 @@ class DialogAction(str, Enum):
     CANCEL = "CANCEL"
 
 
-def _is_valid_download_url(url: str) -> bool:
-    u = (url or "").strip()
-    if not u:
-        return False
-    parsed = urllib.parse.urlparse(u)
-    return parsed.scheme.lower() in ("http", "https", "ftp") and bool(parsed.netloc)
+WINDOWS_FORBIDDEN_NAME_CHARS = set('<>:"/\\|?*')
+WINDOWS_RESERVED_STEMS = (
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
+DYNAMIC_ENDPOINT_EXTS = {".php", ".asp", ".aspx", ".jsp", ".jspx", ".cgi", ".do", ".action", ".cfm"}
+MAX_WINDOWS_PATH_LEN = 260
 
 
-def _is_writable_destination(path_str: str) -> bool:
-    p = (path_str or "").strip()
+def _is_writable_folder(folder_str: str) -> bool:
+    p = (folder_str or "").strip()
     if not p:
         return False
     try:
+        if any(ord(c) < 32 or c in '*?"<>|' for c in p):
+            return False
         abs_p = os.path.abspath(p)
-        target_dir = abs_p if os.path.isdir(abs_p) else os.path.dirname(abs_p)
-        probe_dir = target_dir
+        drive, tail = os.path.splitdrive(abs_p)
+        if ":" in tail:
+            return False
+        if not drive and abs_p.startswith("\\\\"):
+            return False
+        probe_dir = abs_p
         while probe_dir and not os.path.exists(probe_dir):
             parent = os.path.dirname(probe_dir)
             if parent == probe_dir:
@@ -85,21 +94,54 @@ def _is_writable_destination(path_str: str) -> bool:
         return False
 
 
-def _derive_filename_from_url(url: str) -> str:
-    try:
-        parsed = urllib.parse.urlparse((url or "").strip())
-        raw = urllib.parse.unquote(os.path.basename(parsed.path or ""))
-        clean = raw.strip().strip("\\/")
-        if not clean:
-            return ""
-        _, ext = os.path.splitext(clean)
-        return clean if ext else ""
-    except Exception:
-        return ""
+def _split_initial_name_and_ext(title: str, url: str) -> tuple[str, str, bool]:
+    clean = (title or "").strip()
+    is_stream = any(d in (url or "") for d in ["youtube.com", "youtu.be", "tiktok.com", "vimeo.com"])
+    stem, raw_ext = os.path.splitext(clean)
+    if is_stream:
+        if not raw_ext or raw_ext.lower() in DYNAMIC_ENDPOINT_EXTS:
+            return (stem or "video"), ".mp4", True
+        return (stem or "video"), raw_ext, True
+    if not raw_ext or raw_ext.lower() in DYNAMIC_ENDPOINT_EXTS:
+        return (stem or "download"), "", False
+    return (stem or "download"), raw_ext, True
+
+
+def _strip_duplicate_ext(base_name: str, ext_with_dot: str) -> str:
+    if ext_with_dot and base_name.lower().endswith(ext_with_dot.lower()):
+        return base_name[: -len(ext_with_dot)]
+    return base_name
+
+
+def _validate_base_name(raw_base: str) -> Optional[str]:
+    if not raw_base or not raw_base.strip():
+        return tr("dlg_info_err_name_empty")
+    if raw_base.endswith(".") or raw_base.endswith(" "):
+        return tr("dlg_info_err_name_trailing")
+    if any(ord(c) < 32 or c in WINDOWS_FORBIDDEN_NAME_CHARS for c in raw_base):
+        return tr("dlg_info_err_name_chars")
+    first_seg = raw_base.strip().split(".", 1)[0].strip().upper()
+    if first_seg in WINDOWS_RESERVED_STEMS:
+        return tr("dlg_info_err_name_reserved")
+    return None
+
+
+def _validate_custom_ext(raw_ext: str) -> tuple[Optional[str], str]:
+    s = (raw_ext or "").strip()
+    if not s or s == ".":
+        return None, ""
+    if any(ord(c) < 32 or c in WINDOWS_FORBIDDEN_NAME_CHARS or c.isspace() for c in s):
+        return tr("dlg_info_err_ext_invalid"), ""
+    clean = s.lstrip(".")
+    if not clean or "." in clean or clean.endswith((".", " ")):
+        return tr("dlg_info_err_ext_invalid"), ""
+    return None, f".{clean}"
 
 
 class DownloadInfoDialog:
-    """Liquid Glass 'New download' modal dialog matching the Stage F-1 redesign."""
+    """Liquid Glass 'New download' modal dialog with read-only Link, editable filename
+    card, folder-only Save to selector, live full-path preview, and inline validation.
+    """
 
     def __init__(
         self,
@@ -116,7 +158,7 @@ class DownloadInfoDialog:
     ):
         self.parent = parent
         self.url = url
-        self.title = title or "download.bin"
+        self.title = title or "download"
         self.probed_size = probed_size
         self.category = get_canonical_category_key(category)
         self.action = DialogAction.CANCEL
@@ -125,16 +167,20 @@ class DownloadInfoDialog:
         self.security_warning = security_warning
         self.is_probing = is_probing
 
+        self._init_base, self._init_ext, self.extension_locked = _split_initial_name_and_ext(self.title, self.url)
+        self.locked_ext = self._init_ext if self.extension_locked else ""
+
         downloads_dir = default_folder or os.path.join(os.path.expanduser("~"), "Downloads")
         self.cat_folder = settings.get_category_path(self.category, default_base=downloads_dir)
-        self.output_path = os.path.join(self.cat_folder, self.title)
+        self.output_path = os.path.join(self.cat_folder, f"{self._init_base}{self._init_ext}")
 
         self._timers: Optional[ModalAfterTracker] = None
         self._shimmer_after_id: Optional[str] = None
         self._shimmer_phase: float = 0.0
+        self._copy_reset_after_id: Optional[str] = None
         self._desc_expanded: bool = False
-        self._last_auto_title: str = self.title
-        self._syncing_url_path: bool = False
+        self._name_entry_was_focused: bool = False
+        self._closing: bool = False
         self._tk_icon: Optional[Any] = None
         self._chev_r_photo: Optional[Any] = None
         self._chev_d_photo: Optional[Any] = None
@@ -161,10 +207,10 @@ class DownloadInfoDialog:
         self._scale = get_dpi_scale(self.top)
         s = self._scale
 
-        win_w = scale_px(568, scale=s)
-        win_h = scale_px(406, scale=s)
+        win_w = scale_px(584, scale=s)
+        win_h = scale_px(430, scale=s)
         min_w = scale_px(540, scale=s)
-        min_h = scale_px(290, scale=s)
+        min_h = scale_px(300, scale=s)
 
         self.top.title(tr("dlg_info_title"))
         self.top.geometry(f"{win_w}x{win_h}")
@@ -182,13 +228,7 @@ class DownloadInfoDialog:
         except Exception:
             pass
 
-        # Root panel directly filling native dark-titlebar window without extra frame seam
-        self._root_panel = tk.Frame(
-            self.top,
-            bg=bg,
-            bd=0,
-            highlightthickness=0,
-        )
+        self._root_panel = tk.Frame(self.top, bg=bg, bd=0, highlightthickness=0)
         self._root_panel.pack(fill=tk.BOTH, expand=True)
         self._root_panel.columnconfigure(0, weight=1)
 
@@ -212,7 +252,7 @@ class DownloadInfoDialog:
                 bg=THEME["danger_surface"],
                 fg=THEME["danger_text"],
                 font=FONT_SMALL,
-                wraplength=scale_px(490, scale=s),
+                wraplength=scale_px(500, scale=s),
                 justify=tk.LEFT,
                 anchor=tk.W,
             )
@@ -221,7 +261,7 @@ class DownloadInfoDialog:
         else:
             self.lbl_security_warning = None
 
-        # 1. Link Input Section
+        # 1. Read-Only Link Section + Copy Button
         sec_link = tk.Frame(self._root_panel, bg=bg)
         sec_link.grid(
             row=row_idx,
@@ -235,44 +275,37 @@ class DownloadInfoDialog:
         tk.Label(sec_link, text=tr("dlg_info_url"), bg=bg, fg=fg_sec, font=FONT_HEADING, anchor=tk.W).pack(
             fill=tk.X, pady=(0, scale_px(6, scale=s))
         )
+        link_row = tk.Frame(sec_link, bg=bg)
+        link_row.pack(fill=tk.X)
+        link_row.columnconfigure(0, weight=1)
+
         self.url_var = tk.StringVar(master=self.top, value=self.url)
-        self._url_box = GlassInputBox(
-            sec_link,
-            textvariable=self.url_var,
+        self._url_box = GlassReadonlyField(
+            link_row,
+            full_text=self.url,
             icon_name="link",
             height=38,
             parent_bg=bg,
         )
-        self._url_box.pack(fill=tk.X)
+        self._url_box.grid(row=0, column=0, sticky=tk.EW)
         self.url_entry = self._url_box.entry
 
-        self._lbl_url_err = tk.Label(sec_link, text="", bg=bg, fg=THEME["danger"], font=FONT_SMALL, anchor=tk.W)
+        self.btn_copy_link = create_modern_button(
+            link_row,
+            text="",
+            icon="copy",
+            command=self._on_copy_link,
+            kind="secondary",
+            width=scale_px(38, scale=s),
+            height=scale_px(38, scale=s),
+            padx=0,
+            pady=0,
+            radius=scale_px(RADIUS_BTN, scale=s),
+            tooltip=tr("dlg_info_copy_link"),
+        )
+        self.btn_copy_link.grid(row=0, column=1, padx=(scale_px(8, scale=s), 0))
 
-        def _on_url_trace(*_args):
-            cur = self.url_var.get().strip()
-            if cur and _is_valid_download_url(cur):
-                self._url_box.set_error(False)
-                if self._lbl_url_err.winfo_ismapped():
-                    self._lbl_url_err.pack_forget()
-                    self._fit_window_height()
-                derived = _derive_filename_from_url(cur)
-                if derived and not self._syncing_url_path:
-                    cur_p = self.path_var.get().strip()
-                    cur_base = os.path.basename(cur_p) if cur_p else self.title
-                    if cur_base == self._last_auto_title and derived != self._last_auto_title:
-                        cur_dir = os.path.dirname(os.path.abspath(cur_p)) if cur_p else self.cat_folder
-                        self.title = derived
-                        self._last_auto_title = derived
-                        self._syncing_url_path = True
-                        try:
-                            self.path_var.set(os.path.join(cur_dir, derived))
-                        finally:
-                            self._syncing_url_path = False
-            self._sync_connection_badge()
-
-        self.url_var.trace_add("write", _on_url_trace)
-
-        # 2. File Summary Card (info_frame)
+        # 2. File Summary Card (info_frame) with Editable Filename + Fixed/Editable Ext
         self.info_frame = GlassCardBox(
             self._root_panel,
             padx=14,
@@ -287,24 +320,73 @@ class DownloadInfoDialog:
 
         # Left: 44px File Extension Tile
         self.icon_label = tk.Label(card_body, bg=card_bg, bd=0)
-        self.icon_label.grid(row=0, column=0, rowspan=2, padx=(0, scale_px(12, scale=s)), sticky=tk.W)
-        self._update_app_icon(self.title)
+        self.icon_label.grid(row=0, column=0, rowspan=2, padx=(0, scale_px(12, scale=s)), sticky=tk.NW, pady=(scale_px(2, scale=s), 0))
 
-        # Middle: Bold Filename + Probing / Size + Shimmer Row
-        self._cur_filename = os.path.basename(self.output_path) or self.title
-        self._lbl_filename = tk.Label(
-            card_body,
-            text=self._cur_filename,
-            bg=card_bg,
-            fg=fg,
+        # Middle Top: Editable Base Name Field + Fixed .ext Suffix (or Editable Ext when unknown)
+        name_edit_row = tk.Frame(card_body, bg=card_bg)
+        name_edit_row.grid(row=0, column=1, sticky=tk.EW, padx=(0, scale_px(10, scale=s)))
+        name_edit_row.columnconfigure(0, weight=1)
+
+        self.name_var = tk.StringVar(master=self.top, value=self._init_base)
+        self._name_box = GlassInputBox(
+            name_edit_row,
+            textvariable=self.name_var,
+            height=34,
             font=FONT_HEADING,
-            anchor=tk.W,
+            parent_bg=card_bg,
         )
-        self._lbl_filename.grid(row=0, column=1, sticky=tk.EW, padx=(0, scale_px(10, scale=s)))
-        self._filename_tip = self._bind_tooltip(self._lbl_filename, self._cur_filename)
+        self._name_box.grid(row=0, column=0, sticky=tk.EW)
+        self.name_entry = self._name_box.entry
 
-        status_row = tk.Frame(card_body, bg=card_bg)
-        status_row.grid(row=1, column=1, sticky=tk.EW, padx=(0, scale_px(10, scale=s)), pady=(scale_px(3, scale=s), 0))
+        self.ext_var = tk.StringVar(master=self.top, value=self._init_ext)
+        self.ext_entry: Optional[tk.Entry] = None
+        self._ext_box: Optional[GlassInputBox] = None
+        self.lbl_ext_suffix: Optional[tk.Label] = None
+
+        if self.extension_locked:
+            self.lbl_ext_suffix = tk.Label(
+                name_edit_row,
+                text=self.locked_ext,
+                bg=self._pal["card"],
+                fg=fg_muted,
+                font=FONT_HEADING,
+                padx=scale_px(6, scale=s),
+                anchor=tk.W,
+            )
+            self.lbl_ext_suffix.grid(row=0, column=1, sticky=tk.W)
+        else:
+            tk.Label(
+                name_edit_row,
+                text=".",
+                bg=card_bg,
+                fg=fg_muted,
+                font=FONT_HEADING,
+                padx=scale_px(4, scale=s),
+            ).grid(row=0, column=1, sticky=tk.W)
+            self._ext_box = GlassInputBox(
+                name_edit_row,
+                textvariable=self.ext_var,
+                width=68,
+                height=34,
+                font=FONT_BODY,
+                tooltip=tr("dlg_info_ext_hint"),
+                parent_bg=card_bg,
+            )
+            self._ext_box.grid(row=0, column=2, sticky=tk.W)
+            self.ext_entry = self._ext_box.entry
+
+        # Explorer-style base name select-all on initial entry focus
+        self.name_entry.bind("<FocusIn>", self._on_name_focus_in, add="+")
+        self.name_entry.bind("<FocusOut>", self._on_name_focus_out, add="+")
+        if self.ext_entry is not None:
+            self.ext_entry.bind("<FocusOut>", self._on_ext_focus_out, add="+")
+
+        # Middle Bottom: Probing / Size + Shimmer + Stream / Unknown Ext Hint + Name Error
+        meta_wrap = tk.Frame(card_body, bg=card_bg)
+        meta_wrap.grid(row=1, column=1, sticky=tk.EW, padx=(0, scale_px(10, scale=s)), pady=(scale_px(5, scale=s), 0))
+
+        status_row = tk.Frame(meta_wrap, bg=card_bg)
+        status_row.pack(fill=tk.X)
 
         is_stream = self._is_stream_url(self.url)
         if self.probed_size > 0:
@@ -333,18 +415,66 @@ class DownloadInfoDialog:
             self._shimmer_canvas.pack(side=tk.LEFT, padx=(scale_px(10, scale=s), 0), pady=(scale_px(2, scale=s), 0))
             self._start_shimmer()
 
-        # Right: Cyan Parallel Connections Pill Chip
+        self._lbl_card_hint = None
+        if not self.extension_locked:
+            self._lbl_card_hint = tk.Label(
+                meta_wrap,
+                text=tr("dlg_info_ext_hint"),
+                bg=card_bg,
+                fg=THEME["accent_primary"],
+                font=FONT_SMALL,
+                anchor=tk.W,
+                wraplength=scale_px(310, scale=s),
+                justify=tk.LEFT,
+            )
+            self._lbl_card_hint.pack(fill=tk.X, pady=(scale_px(3, scale=s), 0))
+        elif is_stream:
+            self._lbl_card_hint = tk.Label(
+                meta_wrap,
+                text=tr("dlg_info_stream_ext_hint"),
+                bg=card_bg,
+                fg=fg_muted,
+                font=FONT_SMALL,
+                anchor=tk.W,
+                wraplength=scale_px(310, scale=s),
+                justify=tk.LEFT,
+            )
+            self._lbl_card_hint.pack(fill=tk.X, pady=(scale_px(3, scale=s), 0))
+
+        self._lbl_name_err = tk.Label(
+            meta_wrap,
+            text="",
+            bg=card_bg,
+            fg=THEME["danger"],
+            font=FONT_SMALL,
+            anchor=tk.W,
+            wraplength=scale_px(310, scale=s),
+            justify=tk.LEFT,
+        )
+
+        def _sync_meta_wrap(_e=None):
+            try:
+                mw = meta_wrap.winfo_width()
+                if mw > 60:
+                    wl = max(160, mw - 4)
+                    if self._lbl_card_hint is not None:
+                        self._lbl_card_hint.config(wraplength=wl)
+                    self._lbl_name_err.config(wraplength=wl)
+            except Exception:
+                pass
+
+        meta_wrap.bind("<Configure>", _sync_meta_wrap, add="+")
+
+        # Right: Cyan Parallel Connections / Stream HD Pill Chip
         self.conn_label = GlassPillBadge(
             card_body,
             text=self._connection_chip_text(self.url),
             icon_name="bolt",
             parent_bg=card_bg,
         )
-        self.conn_label.grid(row=0, column=2, rowspan=2, sticky=tk.E)
+        self.conn_label.grid(row=0, column=2, rowspan=2, sticky=tk.NE, pady=(scale_px(2, scale=s), 0))
 
-        card_body.bind("<Configure>", lambda e: self._fit_card_filename(), add="+")
-
-        # 3. Category Dropdown + "+" Button
+        # 3. Category Dropdown ("+" hidden until backend persistent categories exist)
         sec_cat = tk.Frame(self._root_panel, bg=bg)
         sec_cat.grid(row=row_idx, column=0, sticky=tk.EW, padx=pad_x, pady=(0, scale_px(12, scale=s)))
         row_idx += 1
@@ -372,8 +502,6 @@ class DownloadInfoDialog:
         self._cat_select.pack(side=tk.LEFT)
         self.cat_cb = self._cat_select.compat_proxy()
 
-        # Hidden in UI until persistent custom categories are implemented (see docs/BACKLOG.md);
-        # kept instantiated with takefocus=False to preserve internal hooks & avoid orphan Tab stop.
         self.btn_add_cat = create_modern_button(
             cat_row,
             text="+",
@@ -388,7 +516,7 @@ class DownloadInfoDialog:
         )
         self.btn_add_cat.configure(takefocus=False)
 
-        # 4. Save to Input + Browse Button
+        # 4. Save to (FOLDER ONLY) + Browse + Live "Will be saved as" Preview
         sec_save = tk.Frame(self._root_panel, bg=bg)
         sec_save.grid(row=row_idx, column=0, sticky=tk.EW, padx=pad_x, pady=(0, scale_px(10, scale=s)))
         row_idx += 1
@@ -400,12 +528,12 @@ class DownloadInfoDialog:
         save_row.pack(fill=tk.X)
         save_row.columnconfigure(0, weight=1)
 
-        self.path_var = tk.StringVar(master=self.top, value=self.output_path)
+        self.path_var = tk.StringVar(master=self.top, value=self.cat_folder)
         self._path_box = GlassInputBox(
             save_row,
             textvariable=self.path_var,
             height=38,
-            tooltip=self.output_path,
+            tooltip=self.cat_folder,
             parent_bg=bg,
         )
         self._path_box.grid(row=0, column=0, sticky=tk.EW)
@@ -425,10 +553,28 @@ class DownloadInfoDialog:
         )
         self.btn_browse.grid(row=0, column=1, padx=(scale_px(8, scale=s), 0))
 
-        self._lbl_path_err = tk.Label(sec_save, text="", bg=bg, fg=THEME["danger"], font=FONT_SMALL, anchor=tk.W)
-        self._lbl_path_warn = tk.Label(sec_save, text="", bg=bg, fg=THEME["warning"], font=FONT_SMALL, anchor=tk.W)
+        self.lbl_will_save = tk.Label(
+            sec_save,
+            text="",
+            bg=bg,
+            fg=fg_muted,
+            font=FONT_SMALL,
+            anchor=tk.W,
+        )
+        self.lbl_will_save.pack(fill=tk.X, pady=(scale_px(5, scale=s), 0))
+        self._will_save_tip = self._bind_tooltip(self.lbl_will_save, self.output_path)
+        self.lbl_will_save.bind("<Configure>", lambda e: self._refresh_will_save_label(), add="+")
 
-        # 5. Single Remember Folder Checkbox + Inline Folder Path
+        self._lbl_path_err = tk.Label(
+            sec_save, text="", bg=bg, fg=THEME["danger"], font=FONT_SMALL, anchor=tk.W,
+            wraplength=scale_px(520, scale=s), justify=tk.LEFT,
+        )
+        self._lbl_path_warn = tk.Label(
+            sec_save, text="", bg=bg, fg=THEME["warning"], font=FONT_SMALL, anchor=tk.W,
+            wraplength=scale_px(520, scale=s), justify=tk.LEFT,
+        )
+
+        # 5. Single Remember Folder Checkbox + Inline Folder Preview
         self.remember_var = tk.BooleanVar(master=self.top, value=False)
         self.cb_remember = GlassCheckBox(
             self._root_panel,
@@ -437,51 +583,19 @@ class DownloadInfoDialog:
             suffix_text=self.cat_folder,
             parent_bg=bg,
         )
-        self.cb_remember.grid(row=row_idx, column=0, sticky=tk.EW, padx=pad_x, pady=(0, scale_px(18, scale=s)))
+        self.cb_remember.grid(row=row_idx, column=0, sticky=tk.EW, padx=pad_x, pady=(0, scale_px(16, scale=s)))
         row_idx += 1
 
-        def _on_path_var_trace(*_args):
-            self._sync_path_feedback()
-
-        self.path_var.trace_add("write", _on_path_var_trace)
-        self._sync_path_feedback()
-
-        # 6. Description Disclosure kept in code but NOT gridded/displayed in UI until
-        # DownloadTask/DetailsPanel store descriptions (see docs/BACKLOG.md).
+        # 6. Hidden Description widgets kept in code per docs/BACKLOG.md
         self._desc_sec = tk.Frame(self._root_panel, bg=bg)
-        self._desc_toggle = tk.Canvas(
-            self._desc_sec,
-            height=scale_px(26, scale=s),
-            bg=bg,
-            highlightthickness=0,
-            bd=0,
-            cursor="hand2",
-            takefocus=False,
-        )
-        self._desc_toggle.pack(fill=tk.X)
-        self._load_disclosure_icons()
-        self._desc_focused = False
-        self._desc_toggle.bind("<Configure>", lambda e: self._draw_desc_toggle(), add="+")
-        self._desc_toggle.bind("<Button-1>", lambda e: self._toggle_description(), add="+")
-        self._desc_toggle.bind("<space>", lambda e: self._toggle_description(), add="+")
-        self._desc_toggle.bind("<Return>", lambda e: self._toggle_description(), add="+")
-        self._desc_toggle.bind("<FocusIn>", lambda e: self._set_desc_focus(True), add="+")
-        self._desc_toggle.bind("<FocusOut>", lambda e: self._set_desc_focus(False), add="+")
-        self._draw_desc_toggle()
-
-        self._desc_var = tk.StringVar(master=self.top, value="")
+        self._desc_toggle = tk.Canvas(self._desc_sec, height=1, bg=bg, highlightthickness=0, bd=0, takefocus=False)
         self._desc_wrap = tk.Frame(self._desc_sec, bg=bg)
-        self._desc_box = GlassInputBox(
-            self._desc_wrap,
-            textvariable=self._desc_var,
-            height=36,
-            parent_bg=bg,
-        )
-        self._desc_box.pack(fill=tk.X, pady=(scale_px(6, scale=s), 0))
+        self._desc_var = tk.StringVar(master=self.top, value="")
+        self._desc_box = GlassInputBox(self._desc_wrap, textvariable=self._desc_var, height=34, parent_bg=bg)
         self.desc_entry = self._desc_box.entry
         self.desc_entry.configure(takefocus=False)
 
-        # 7. Hairline Divider + Footer Action Bar (btn_frame strictly after info_frame row)
+        # 7. Hairline Divider + Footer Action Bar
         tk.Frame(self._root_panel, bg=self._pal["divider"], height=1).grid(row=row_idx, column=0, sticky=tk.EW)
         row_idx += 1
 
@@ -508,7 +622,6 @@ class DownloadInfoDialog:
         right_btns = tk.Frame(self.btn_frame, bg=footer_bg)
         right_btns.pack(side=tk.RIGHT)
 
-        # Created left-to-right (btn_later then btn_start) so Tab order matches visual order
         self.btn_later = create_modern_button(
             right_btns,
             tr("dlg_info_download_later"),
@@ -533,7 +646,13 @@ class DownloadInfoDialog:
         )
         self.btn_start.pack(side=tk.LEFT, padx=(scale_px(8, scale=s), 0))
 
-        # Ensure full content height never clips at 125% / 150% DPI or long ID strings
+        # Bind traces AFTER all controls exist
+        self.name_var.trace_add("write", lambda *_: self._on_fields_changed())
+        self.ext_var.trace_add("write", lambda *_: self._on_fields_changed())
+        self.path_var.trace_add("write", lambda *_: self._on_fields_changed())
+        self._update_app_icon(self.resolved_filename())
+        self._on_fields_changed()
+
         self.top.update_idletasks()
         req_h = max(win_h, self._root_panel.winfo_reqheight() + 2)
         req_w = max(win_w, self._root_panel.winfo_reqwidth() + 2)
@@ -542,15 +661,15 @@ class DownloadInfoDialog:
 
         bind_modal_keyboard_focus_navigation(
             self.top,
-            on_default_enter=self._on_start,
+            on_default_enter=self._on_default_enter,
             on_escape=self._handle_escape,
             explicit_enter_widgets=(
+                self.btn_copy_link,
                 self.btn_cancel,
                 self.btn_later,
                 self.btn_browse,
                 self.btn_add_cat,
                 self._cat_select,
-                self._desc_toggle,
                 self.cb_remember,
             ),
         )
@@ -564,9 +683,8 @@ class DownloadInfoDialog:
             self.top.focus_force()
         except Exception:
             pass
-        # Focus starts on Link input field AFTER deiconify/focus_force so Toplevel never steals it
         try:
-            self.url_entry.focus_set()
+            self.name_entry.focus_set()
         except Exception:
             pass
 
@@ -577,11 +695,195 @@ class DownloadInfoDialog:
         except Exception:
             pass
 
+    def _on_default_enter(self):
+        if getattr(self.btn_start, "state", "normal") == "disabled":
+            return
+        self._on_start()
+
     def _handle_escape(self):
         if self._cat_select.is_popup_open():
             self._cat_select.close_popup()
             return
         self._on_cancel()
+
+    def _on_copy_link(self):
+        try:
+            self.top.clipboard_clear()
+            self.top.clipboard_append(self.url)
+        except Exception:
+            pass
+        try:
+            self.btn_copy_link.config(icon="check", tooltip=tr("dlg_info_copied"))
+            if self._copy_reset_after_id and self._timers:
+                self._timers.cancel(self._copy_reset_after_id)
+            if self._timers:
+                self._copy_reset_after_id = self._timers.schedule(1200, self._reset_copy_button)
+        except Exception:
+            pass
+
+    def _reset_copy_button(self):
+        self._copy_reset_after_id = None
+        try:
+            if hasattr(self, "btn_copy_link") and self.btn_copy_link.winfo_exists():
+                self.btn_copy_link.config(icon="copy", tooltip=tr("dlg_info_copy_link"))
+        except Exception:
+            pass
+
+    def _on_name_focus_in(self, _event=None):
+        if not self._name_entry_was_focused:
+            self._name_entry_was_focused = True
+            try:
+                self.top.after_idle(self._select_all_base_name)
+            except Exception:
+                pass
+
+    def _on_name_focus_out(self, _event=None):
+        self._name_entry_was_focused = False
+        if self.extension_locked and self.locked_ext:
+            raw = self.name_var.get()
+            cleaned = _strip_duplicate_ext(raw, self.locked_ext)
+            if cleaned != raw:
+                self.name_var.set(cleaned)
+
+    def _on_ext_focus_out(self, _event=None):
+        if not self.extension_locked:
+            raw = self.ext_var.get().strip().lstrip(".")
+            if raw != self.ext_var.get():
+                self.ext_var.set(raw)
+
+    def _select_all_base_name(self):
+        try:
+            if self.top.winfo_exists() and self.name_entry.winfo_exists():
+                if self.top.focus_get() is self.name_entry:
+                    self.name_entry.select_range(0, tk.END)
+                    self.name_entry.icursor(tk.END)
+        except Exception:
+            pass
+
+    def resolved_filename(self) -> str:
+        raw_base = self.name_var.get() if hasattr(self, "name_var") else self._init_base
+        if self.extension_locked:
+            base = _strip_duplicate_ext(raw_base, self.locked_ext)
+            return f"{base}{self.locked_ext}"
+        _, norm_ext = _validate_custom_ext(self.ext_var.get() if hasattr(self, "ext_var") else "")
+        return f"{raw_base}{norm_ext}"
+
+    def resolved_folder(self) -> str:
+        raw_dir = self.path_var.get().strip() if hasattr(self, "path_var") else self.cat_folder
+        if not raw_dir:
+            return ""
+        try:
+            return os.path.abspath(raw_dir)
+        except Exception:
+            return raw_dir
+
+    def resolved_output_path(self) -> str:
+        folder = self.resolved_folder()
+        fname = self.resolved_filename()
+        return os.path.join(folder, fname) if folder else fname
+
+    def _refresh_will_save_label(self):
+        try:
+            if not hasattr(self, "lbl_will_save") or not self.lbl_will_save.winfo_exists():
+                return
+            full_path = self.resolved_output_path()
+            w = max(240, self.lbl_will_save.winfo_width())
+            prefix = tr("dlg_info_will_save_as", path="").rstrip()
+            try:
+                import tkinter.font as tkfont
+                f_obj = tkfont.Font(root=self.lbl_will_save, font=FONT_SMALL)
+                prefix_w = f_obj.measure(prefix + " ")
+            except Exception:
+                prefix_w = len(prefix) * 7 + 8
+            disp_path = middle_ellipsis(full_path, max(80, w - prefix_w - 6), FONT_SMALL, widget=self.lbl_will_save)
+            self.lbl_will_save.config(text=tr("dlg_info_will_save_as", path=disp_path))
+            if self._will_save_tip:
+                self._will_save_tip.set_text(full_path)
+        except Exception:
+            pass
+
+    def _run_validation(self) -> tuple[bool, Optional[str]]:
+        raw_base = self.name_var.get()
+        effective_base = _strip_duplicate_ext(raw_base, self.locked_ext) if self.extension_locked else raw_base
+
+        name_err = _validate_base_name(effective_base)
+        ext_err = None
+        if not self.extension_locked:
+            ext_err, norm_ext = _validate_custom_ext(self.ext_var.get())
+        else:
+            norm_ext = self.locked_ext
+
+        folder_str = self.path_var.get().strip()
+        folder_ok = _is_writable_folder(folder_str)
+        folder_err = None if folder_ok else tr("dlg_info_err_path")
+
+        full_out = self.resolved_output_path()
+        len_err = None
+        if folder_ok and not name_err and not ext_err and len(full_out) > MAX_WINDOWS_PATH_LEN:
+            len_err = tr("dlg_info_err_path_too_long", length=len(full_out))
+
+        # Apply inline name/extension feedback
+        card_err = name_err or ext_err
+        if hasattr(self, "_name_box"):
+            self._name_box.set_error(bool(name_err or (len_err and not folder_err)))
+        if hasattr(self, "_ext_box") and self._ext_box is not None:
+            self._ext_box.set_error(bool(ext_err))
+        if hasattr(self, "_lbl_name_err"):
+            if card_err:
+                self._lbl_name_err.config(text=card_err)
+                if not self._lbl_name_err.winfo_ismapped():
+                    self._lbl_name_err.pack(fill=tk.X, pady=(scale_px(4, scale=self._scale), 0))
+            else:
+                if self._lbl_name_err.winfo_ismapped():
+                    self._lbl_name_err.pack_forget()
+
+        # Apply inline folder / length feedback
+        path_msg = folder_err or len_err
+        if hasattr(self, "_path_box"):
+            self._path_box.set_error(bool(path_msg))
+        if hasattr(self, "_lbl_path_err"):
+            if path_msg:
+                self._lbl_path_err.config(text=path_msg)
+                if not self._lbl_path_err.winfo_ismapped():
+                    self._lbl_path_err.pack(fill=tk.X, pady=(scale_px(4, scale=self._scale), 0))
+            else:
+                if self._lbl_path_err.winfo_ismapped():
+                    self._lbl_path_err.pack_forget()
+
+        has_blocking_err = bool(card_err or path_msg)
+        if not has_blocking_err and full_out and os.path.exists(full_out) and not os.path.isdir(full_out):
+            self._lbl_path_warn.config(text=tr("dlg_info_err_exists"))
+            if not self._lbl_path_warn.winfo_ismapped():
+                self._lbl_path_warn.pack(fill=tk.X, pady=(scale_px(4, scale=self._scale), 0))
+        else:
+            if hasattr(self, "_lbl_path_warn") and self._lbl_path_warn.winfo_ismapped():
+                self._lbl_path_warn.pack_forget()
+
+        # Disable Start while any blocking error is present
+        if hasattr(self, "btn_start"):
+            self.btn_start.config(state="disabled" if has_blocking_err else "normal")
+
+        first_focus_kind = "name" if name_err else ("ext" if ext_err else ("path" if path_msg else None))
+        return (not has_blocking_err), first_focus_kind
+
+    def _on_fields_changed(self):
+        if getattr(self, "_closing", False):
+            return
+        try:
+            self.title = self.resolved_filename()
+            self.output_path = self.resolved_output_path()
+            if not self.extension_locked:
+                self._update_app_icon(self.title)
+            raw_folder = self.path_var.get().strip()
+            if hasattr(self, "_path_box"):
+                self._path_box.set_tooltip(raw_folder)
+            if hasattr(self, "cb_remember") and self.cb_remember:
+                self.cb_remember.set_suffix(self.resolved_folder() or self.cat_folder)
+            self._refresh_will_save_label()
+            self._run_validation()
+            self._fit_window_height()
+        except Exception:
+            pass
 
     def _bind_tooltip(self, widget: tk.Widget, text: str):
         try:
@@ -598,69 +900,18 @@ class DownloadInfoDialog:
             return tr("dlg_info_accel_stream")
         return tr("dlg_info_accel_parallel", conns=settings.get_max_connections())
 
-    def _sync_connection_badge(self):
-        if hasattr(self, "conn_label") and self.conn_label:
-            self.conn_label.config(text=self._connection_chip_text(self.url_var.get().strip() or self.url))
-
-    def _load_disclosure_icons(self):
-        try:
-            from PIL import ImageTk
-            from idm_gui.theme import get_hd_icon_image
-            sz = scale_px(13, scale=self._scale)
-            im_r = get_hd_icon_image("chevron_right", size=sz)
-            im_d = get_hd_icon_image("chevron_down", size=sz)
-            if im_r is not None:
-                self._chev_r_photo = ImageTk.PhotoImage(im_r, master=self._desc_toggle)
-            if im_d is not None:
-                self._chev_d_photo = ImageTk.PhotoImage(im_d, master=self._desc_toggle)
-        except Exception:
-            pass
-
-    def _set_desc_focus(self, focused: bool):
-        self._desc_focused = bool(focused)
-        self._draw_desc_toggle()
-
-    def _draw_desc_toggle(self):
-        c = self._desc_toggle
-        c.delete("all")
-        w = max(120, c.winfo_width())
-        h = max(22, int(c.cget("height")))
-        if self._desc_focused:
-            draw_round_rectangle(c, 1, 1, w - 2, h - 2, r=scale_px(6, scale=self._scale), fill="", outline=THEME["focus_ring"], width=2)
-        icon = self._chev_d_photo if self._desc_expanded else self._chev_r_photo
-        x0 = scale_px(8, scale=self._scale)
-        if icon is not None:
-            c.create_image(x0 + scale_px(4, scale=self._scale), h // 2, image=icon)
-            txt_x = x0 + scale_px(16, scale=self._scale)
-        else:
-            glyph = "v" if self._desc_expanded else ">"
-            c.create_text(x0, h // 2, text=glyph, fill=THEME["text_muted"], font=FONT_BODY, anchor=tk.W)
-            txt_x = x0 + scale_px(14, scale=self._scale)
-        c.create_text(txt_x, h // 2, text=tr("dlg_info_add_desc"), fill=THEME["text_secondary"], font=FONT_BODY, anchor=tk.W)
-
     def _fit_window_height(self):
         try:
             if not self.top.winfo_exists():
                 return
             self.top.update_idletasks()
             s = getattr(self, "_scale", 1.0)
-            cur_w = max(self.top.winfo_width(), self._root_panel.winfo_reqwidth(), scale_px(568, scale=s))
-            req_h = max(scale_px(406, scale=s), self._root_panel.winfo_reqheight() + 2)
-            max_h = max(320, self.top.winfo_screenheight() - 60)
+            cur_w = max(self.top.winfo_width(), self._root_panel.winfo_reqwidth(), scale_px(584, scale=s))
+            req_h = max(scale_px(430, scale=s), self._root_panel.winfo_reqheight() + 2)
+            max_h = max(340, self.top.winfo_screenheight() - 60)
             self.top.geometry(f"{cur_w}x{min(req_h, max_h)}")
         except Exception:
             pass
-
-    def _toggle_description(self):
-        self._desc_expanded = not self._desc_expanded
-        if self._desc_expanded:
-            self._desc_wrap.pack(fill=tk.X)
-            self._desc_box.entry.focus_set()
-        else:
-            self._desc_wrap.pack_forget()
-        self._draw_desc_toggle()
-        self._fit_window_height()
-        return "break"
 
     def _start_shimmer(self):
         self._cancel_shimmer_timer()
@@ -734,58 +985,15 @@ class DownloadInfoDialog:
         except Exception:
             pass
 
-    def _fit_card_filename(self):
-        try:
-            w = self._lbl_filename.winfo_width()
-            if w > 30:
-                self._lbl_filename.config(text=middle_ellipsis(self._cur_filename, w - 4, FONT_HEADING, widget=self._lbl_filename))
-        except Exception:
-            pass
-
-    def _sync_path_feedback(self):
-        try:
-            p = self.path_var.get().strip()
-            if p:
-                abs_p = os.path.abspath(p)
-                d = abs_p if os.path.isdir(abs_p) else os.path.dirname(abs_p)
-                fname = (os.path.basename(abs_p) if not os.path.isdir(abs_p) else self.title) or self.title
-            else:
-                d = self.cat_folder
-                fname = self.title
-
-            self._cur_filename = fname
-            if hasattr(self, "_lbl_filename") and self._lbl_filename.winfo_exists():
-                self._fit_card_filename()
-                if self._filename_tip:
-                    self._filename_tip.set_text(fname)
-            self._update_app_icon(fname)
-
-            if hasattr(self, "cb_remember") and self.cb_remember:
-                self.cb_remember.set_suffix(d)
-            if hasattr(self, "_path_box") and self._path_box:
-                self._path_box.set_tooltip(p)
-                if p and _is_writable_destination(p):
-                    self._path_box.set_error(False)
-                    if self._lbl_path_err.winfo_ismapped():
-                        self._lbl_path_err.pack_forget()
-                        self._fit_window_height()
-
-            if p and not os.path.isdir(p) and os.path.exists(p):
-                self._lbl_path_warn.config(text=tr("dlg_info_err_exists"))
-                if not self._lbl_path_warn.winfo_ismapped():
-                    self._lbl_path_warn.pack(fill=tk.X, pady=(scale_px(4, scale=self._scale), 0))
-                    self._fit_window_height()
-            else:
-                if self._lbl_path_warn.winfo_ismapped():
-                    self._lbl_path_warn.pack_forget()
-                    self._fit_window_height()
-        except Exception:
-            pass
-
     def _update_app_icon(self, filename: str):
         try:
             from PIL import Image, ImageTk
-            ext = extract_ext_label(filename, self.url)
+            tile_target = filename
+            if not self.extension_locked:
+                _, norm_ext = _validate_custom_ext(self.ext_var.get() if hasattr(self, "ext_var") else "")
+                ext = extract_ext_label(f"file{norm_ext}" if norm_ext else "", "")
+            else:
+                ext = extract_ext_label(f"file{self.locked_ext}", self.url)
             tile_sz = scale_px(44, scale=getattr(self, "_scale", 1.0))
             tile_pil = get_large_ext_tile_pil(ext, size=tile_sz)
             bg_hex = self._pal["card"].lstrip("#")
@@ -804,7 +1012,7 @@ class DownloadInfoDialog:
         self._stop_shimmer()
         try:
             if hasattr(self, "lbl_size") and self.lbl_size and self.lbl_size.winfo_exists():
-                is_stream = self._is_stream_url(self.url_var.get().strip() or self.url)
+                is_stream = self._is_stream_url(self.url)
                 if size > 0:
                     self.lbl_size.config(text=format_size_id(size))
                 elif is_stream:
@@ -840,22 +1048,17 @@ class DownloadInfoDialog:
     def _on_cat_change(self, event=None):
         cat_disp = self.cat_var.get()
         self.category = get_canonical_category_key(cat_disp)
-        cur_file = os.path.basename(self.path_var.get()) or self.title
         self.cat_folder = settings.get_category_path(self.category)
-        new_path = os.path.join(self.cat_folder, cur_file)
-        self.path_var.set(new_path)
-        self._update_app_icon(cur_file)
+        self.path_var.set(self.cat_folder)
         if hasattr(self, "cb_remember") and self.cb_remember:
             self.cb_remember.config(text=tr("dlg_info_remember", cat=cat_disp))
             self.cb_remember.set_suffix(self.cat_folder)
         self.remember_var.set(False)
 
     def _on_browse(self):
-        cur_path = self.path_var.get().strip()
-        initial_dir = os.path.dirname(os.path.abspath(cur_path)) if cur_path else os.path.expanduser("~/Downloads")
-        if not os.path.exists(initial_dir):
-            initial_dir = os.path.expanduser("~/Downloads")
-        initial_file = (os.path.basename(cur_path) if cur_path else self.title) or "download.bin"
+        cur_dir = self.resolved_folder() or os.path.expanduser("~/Downloads")
+        if not os.path.exists(cur_dir):
+            cur_dir = os.path.expanduser("~/Downloads")
 
         try:
             self.top.grab_release()
@@ -864,7 +1067,7 @@ class DownloadInfoDialog:
 
         chosen_dir = filedialog.askdirectory(
             parent=self.top,
-            initialdir=initial_dir,
+            initialdir=cur_dir,
             title=tr("dlg_info_browse_title"),
         )
 
@@ -877,33 +1080,26 @@ class DownloadInfoDialog:
 
         if chosen_dir:
             chosen_dir = os.path.abspath(chosen_dir)
-            new_path = os.path.join(chosen_dir, initial_file)
-            self.path_var.set(new_path)
             self.cat_folder = chosen_dir
+            self.path_var.set(chosen_dir)
             self.remember_var.set(True)
-            self._update_app_icon(initial_file)
             if hasattr(self, "cb_remember") and self.cb_remember:
                 self.cb_remember.set_suffix(chosen_dir)
+        try:
+            self.path_entry.focus_set()
+        except Exception:
+            pass
 
     def _validate_before_finish(self) -> bool:
-        final_url = self.url_var.get().strip()
-        if not _is_valid_download_url(final_url):
-            self._url_box.set_error(True)
-            self._lbl_url_err.config(text=tr("dlg_info_err_url"))
-            self._lbl_url_err.pack(fill=tk.X, pady=(scale_px(4, scale=self._scale), 0))
-            self._fit_window_height()
-            self.url_entry.focus_set()
+        ok, focus_kind = self._run_validation()
+        if not ok:
+            if focus_kind == "name":
+                self.name_entry.focus_set()
+            elif focus_kind == "ext" and self.ext_entry is not None:
+                self.ext_entry.focus_set()
+            else:
+                self.path_entry.focus_set()
             return False
-
-        final_path = self.path_var.get().strip()
-        if not _is_writable_destination(final_path):
-            self._path_box.set_error(True)
-            self._lbl_path_err.config(text=tr("dlg_info_err_path"))
-            self._lbl_path_err.pack(fill=tk.X, pady=(scale_px(4, scale=self._scale), 0))
-            self._fit_window_height()
-            self.path_entry.focus_set()
-            return False
-
         return True
 
     def _on_start(self):
@@ -929,27 +1125,24 @@ class DownloadInfoDialog:
             pass
         if self.on_action:
             parts = settings.get_max_connections()
-            final_url = self.url_var.get().strip() or self.url
-            self.on_action(self.action, final_url, self.path_var.get().strip(), parts)
+            self.on_action(self.action, self.url, self.resolved_output_path(), parts)
 
     def close(self):
         self._on_cancel()
 
     def _finish(self):
-        final_url = self.url_var.get().strip() or self.url
-        self.url = final_url
-        final_path = self.path_var.get().strip()
-        final_cat = self.cat_var.get()
-        if final_path:
-            abs_p = os.path.abspath(final_path)
-            if os.path.isdir(abs_p):
-                target_dir = abs_p
-                final_path = os.path.join(abs_p, self.title or "download.bin")
-            else:
-                target_dir = os.path.dirname(abs_p)
+        self._closing = True
+        if self.extension_locked and self.locked_ext:
+            self.name_var.set(_strip_duplicate_ext(self.name_var.get(), self.locked_ext))
+        elif not self.extension_locked:
+            self.ext_var.set(self.ext_var.get().strip().lstrip("."))
 
-            if self.remember_var.get():
-                settings.set_category_path(final_cat, target_dir)
+        target_dir = self.resolved_folder()
+        final_path = self.resolved_output_path()
+        self.output_path = final_path
+        final_cat = get_canonical_category_key(self.cat_var.get())
+        if target_dir and self.remember_var.get():
+            settings.set_category_path(final_cat, target_dir)
 
         self._stop_shimmer()
         if self._timers:
@@ -960,11 +1153,13 @@ class DownloadInfoDialog:
             pass
         if self.on_action:
             parts = settings.get_max_connections()
-            self.on_action(self.action, final_url, final_path, parts)
+            self.on_action(self.action, self.url, final_path, parts)
 
 
 def _is_valid_http_url(url: str) -> bool:
     u = (url or "").strip()
+    if not u or any(c.isspace() for c in u):
+        return False
     if not (u.startswith("http://") or u.startswith("https://")):
         return False
     try:

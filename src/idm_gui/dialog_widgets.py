@@ -323,6 +323,7 @@ class GlassInputBox(tk.Canvas):
         parent: tk.Widget,
         textvariable: tk.StringVar,
         icon_name: Optional[str] = None,
+        width: Optional[int] = None,
         height: int = 38,
         radius: int = RADIUS_BTN,
         font: Any = FONT_BODY,
@@ -332,6 +333,7 @@ class GlassInputBox(tk.Canvas):
         self._pal = modal_surface_palette()
         self._parent_bg = parent_bg or self._pal["modal"]
         self._scale = get_dpi_scale(parent)
+        self._box_w = scale_px(width, scale=self._scale) if width is not None else None
         self._box_h = scale_px(height, scale=self._scale)
         self._radius = scale_px(radius, scale=self._scale)
         self._icon_name = icon_name
@@ -339,14 +341,16 @@ class GlassInputBox(tk.Canvas):
         self._focused = False
         self._has_error = False
 
-        super().__init__(
-            parent,
-            height=self._box_h,
-            bg=self._parent_bg,
-            highlightthickness=0,
-            bd=0,
-            takefocus=False,
-        )
+        canvas_kw: dict[str, Any] = {
+            "height": self._box_h,
+            "bg": self._parent_bg,
+            "highlightthickness": 0,
+            "bd": 0,
+            "takefocus": False,
+        }
+        if self._box_w is not None:
+            canvas_kw["width"] = self._box_w
+        super().__init__(parent, **canvas_kw)
 
         self.var = textvariable
         self.entry = tk.Entry(
@@ -405,7 +409,9 @@ class GlassInputBox(tk.Canvas):
             self.tooltip_obj = Tooltip(self.entry, text)
 
     def _redraw(self):
-        w = max(80, self.winfo_width())
+        fallback_w = self._box_w if self._box_w is not None else 80
+        cur_w = self.winfo_width()
+        w = max(24, cur_w if cur_w > 4 else fallback_w)
         h = max(28, self._box_h)
         self.delete("chrome")
         r = min(self._radius, (h - 6) // 2)
@@ -439,9 +445,143 @@ class GlassInputBox(tk.Canvas):
             self.create_image(ix, h // 2, image=self._icon_photo, tags="chrome")
 
         entry_x = self._pad_x + self._icon_pad
+        entry_w = max(24, w - entry_x - self._pad_x)
+        self.coords(self._entry_win, entry_x, h // 2)
+        self.itemconfigure(self._entry_win, width=entry_w)
+
+
+class GlassReadonlyField(tk.Canvas):
+    """Read-only selectable link box without cyan edit focus ring; reveals full URL on focus
+    for Ctrl+C and shows pixel-accurate middle-ellipsis + tooltip when unfocused.
+    """
+
+    def __init__(
+        self,
+        parent: tk.Widget,
+        full_text: str,
+        icon_name: Optional[str] = "link",
+        height: int = 38,
+        radius: int = RADIUS_BTN,
+        font: Any = FONT_BODY,
+        parent_bg: Optional[str] = None,
+    ):
+        self._pal = modal_surface_palette()
+        self._parent_bg = parent_bg or self._pal["modal"]
+        self._scale = get_dpi_scale(parent)
+        self._box_h = scale_px(height, scale=self._scale)
+        self._radius = scale_px(radius, scale=self._scale)
+        self._font = font
+        self._full_text = full_text or ""
+        self._focused = False
+        self._icon_photo: Optional[Any] = None
+
+        super().__init__(
+            parent,
+            height=self._box_h,
+            bg=self._parent_bg,
+            highlightthickness=0,
+            bd=0,
+            takefocus=False,
+        )
+
+        self._disp_var = tk.StringVar(master=self, value=self._full_text)
+        self.entry = tk.Entry(
+            self,
+            textvariable=self._disp_var,
+            bg=self._pal["input"],
+            readonlybackground=self._pal["input"],
+            fg=THEME["text_secondary"],
+            selectbackground=THEME["selected_border"],
+            selectforeground=THEME["text_primary"],
+            relief=tk.FLAT,
+            bd=0,
+            highlightthickness=0,
+            font=font,
+            state="readonly",
+            cursor="xterm",
+            takefocus=True,
+        )
+
+        self._pad_x = scale_px(12, scale=self._scale)
+        self._icon_pad = scale_px(24, scale=self._scale) if icon_name else 0
+        if icon_name:
+            try:
+                from PIL import ImageTk
+                im = get_hd_icon_image(icon_name, size=scale_px(15, scale=self._scale))
+                if im is not None:
+                    self._icon_photo = ImageTk.PhotoImage(im, master=self)
+            except Exception:
+                self._icon_photo = None
+
+        self._entry_win = self.create_window(
+            self._pad_x + self._icon_pad,
+            self._box_h // 2,
+            window=self.entry,
+            anchor=tk.W,
+            width=200,
+        )
+        self.tooltip_obj = Tooltip(self.entry, self._full_text) if self._full_text else None
+
+        self.bind("<Configure>", lambda e: self._redraw(), add="+")
+        self.bind("<Button-1>", lambda e: self.entry.focus_set(), add="+")
+        self.entry.bind("<FocusIn>", lambda e: self._on_focus(True), add="+")
+        self.entry.bind("<FocusOut>", lambda e: self._on_focus(False), add="+")
+        self.entry.bind("<Control-a>", self._select_all, add="+")
+        self.entry.bind("<Control-A>", self._select_all, add="+")
+
+    def _select_all(self, _event=None):
+        try:
+            self.entry.select_range(0, tk.END)
+            self.entry.icursor(tk.END)
+        except Exception:
+            pass
+        return "break"
+
+    def _set_display_text(self, text: str):
+        try:
+            self.entry.configure(state="normal")
+            self._disp_var.set(text)
+            self.entry.configure(state="readonly")
+        except Exception:
+            pass
+
+    def _on_focus(self, val: bool):
+        self._focused = bool(val)
+        if self._focused:
+            self._set_display_text(self._full_text)
+        else:
+            self._redraw()
+
+    def _redraw(self):
+        cur_w = self.winfo_width()
+        w = max(24, cur_w if cur_w > 4 else 80)
+        h = max(28, self._box_h)
+        self.delete("chrome")
+        r = min(self._radius, (h - 6) // 2)
+        # Read-only field uses subtle muted rim when focused (never cyan edit focus ring)
+        border_col = "#323d52" if self._focused else self._pal["input_border"]
+        draw_round_rectangle(
+            self,
+            2,
+            2,
+            w - 3,
+            h - 3,
+            r=r,
+            fill=self._pal["input"],
+            outline=border_col,
+            width=1,
+            tags="chrome",
+        )
+        if self._icon_photo is not None:
+            ix = self._pad_x + scale_px(7, scale=self._scale)
+            self.create_image(ix, h // 2, image=self._icon_photo, tags="chrome")
+
+        entry_x = self._pad_x + self._icon_pad
         entry_w = max(40, w - entry_x - self._pad_x)
         self.coords(self._entry_win, entry_x, h // 2)
         self.itemconfigure(self._entry_win, width=entry_w)
+        if not self._focused:
+            self._set_display_text(middle_ellipsis(self._full_text, entry_w - 6, self._font, widget=self.entry))
 
 
 class _ComboboxCompatProxy:
