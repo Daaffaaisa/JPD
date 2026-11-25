@@ -347,8 +347,30 @@ def _collect_win32_frame_handles(window: Any) -> list[int]:
     return ordered
 
 
-def apply_dark_titlebar(window: Any) -> bool:
-    """Enables Win32 DWM immersive dark titlebar (attr 20 with attr 19 fallback) and redraws frame."""
+def _hex_to_win32_colorref(hex_col: str) -> Optional[int]:
+    """Converts '#rrggbb' to Win32 COLORREF (0x00BBGGRR)."""
+    if not isinstance(hex_col, str):
+        return None
+    h = hex_col.strip().lstrip("#")
+    if len(h) != 6:
+        return None
+    try:
+        r = int(h[0:2], 16)
+        g = int(h[2:4], 16)
+        b = int(h[4:6], 16)
+        return (b << 16) | (g << 8) | r
+    except Exception:
+        return None
+
+
+def apply_dark_titlebar(
+    window: Any,
+    caption_color: Optional[str] = None,
+    border_color: Optional[str] = None,
+    text_color: Optional[str] = None,
+) -> bool:
+    """Enables Win32 DWM dark titlebar and, on Windows 11 (build >= 22000), blends caption,
+    border, and text colors cleanly with the window surface (falling back safely on Win10)."""
     if sys.platform != "win32":
         return False
     handles = _collect_win32_frame_handles(window)
@@ -364,6 +386,46 @@ def apply_dark_titlebar(window: Any) -> bool:
         dark_val = ctypes.c_int(1)
         applied_ok = False
         applied_attrs: list[int] = []
+
+        # Resolve colors for Windows 11 DWMWA_BORDER_COLOR (34), CAPTION_COLOR (35), TEXT_COLOR (36)
+        win_bg = None
+        if window is not None and hasattr(window, "cget"):
+            try:
+                raw_bg = window.cget("bg")
+                if isinstance(raw_bg, str) and raw_bg.startswith("#") and len(raw_bg.strip()) == 7:
+                    win_bg = raw_bg.strip()
+            except Exception:
+                win_bg = None
+        cap_hex = caption_color or getattr(window, "_dwm_caption_color", None) or win_bg or THEME["bg_dark"]
+        bord_hex = border_color or getattr(window, "_dwm_border_color", None) or cap_hex
+        txt_hex = text_color or getattr(window, "_dwm_text_color", None) or THEME["text_primary"]
+        try:
+            setattr(window, "_dwm_caption_color", cap_hex)
+            setattr(window, "_dwm_border_color", bord_hex)
+            setattr(window, "_dwm_text_color", txt_hex)
+        except Exception:
+            pass
+
+        is_win11 = False
+        try:
+            is_win11 = sys.getwindowsversion().build >= 22000
+        except Exception:
+            is_win11 = False
+
+        color_attrs: list[tuple[int, int]] = []
+        if is_win11:
+            c_cap = _hex_to_win32_colorref(cap_hex)
+            c_bord = _hex_to_win32_colorref(bord_hex)
+            c_txt = _hex_to_win32_colorref(txt_hex)
+            if c_bord is not None:
+                color_attrs.append((34, c_bord))
+            if c_cap is not None:
+                color_attrs.append((35, c_cap))
+            if c_txt is not None:
+                color_attrs.append((36, c_txt))
+
+        desired_colors = (cap_hex, bord_hex, txt_hex) if color_attrs else None
+        prev_colors = getattr(window, "_dwm_colors_applied", None)
 
         SWP_NOSIZE = 0x0001
         SWP_NOMOVE = 0x0002
@@ -396,11 +458,21 @@ def apply_dark_titlebar(window: Any) -> bool:
                         break
                 except Exception:
                     continue
+
+            win11_applied = False
+            for c_attr, c_ref in color_attrs:
+                try:
+                    cref_val = ctypes.c_uint32(c_ref)
+                    if dwmapi.DwmSetWindowAttribute(h, c_attr, ctypes.byref(cref_val), ctypes.sizeof(cref_val)) == 0:
+                        win11_applied = True
+                except Exception:
+                    continue
+
             if attr_used is not None:
                 if attr_used not in applied_attrs:
                     applied_attrs.append(attr_used)
-                # Only force frame redraw when transitioning into dark mode (or uncached handle)
-                if not already_dark:
+                needs_redraw = (not already_dark) or (win11_applied and desired_colors != prev_colors)
+                if needs_redraw:
                     try:
                         if hasattr(user32, "IsWindowVisible") and user32.IsWindowVisible(h):
                             user32.SetWindowPos(
@@ -420,6 +492,8 @@ def apply_dark_titlebar(window: Any) -> bool:
         try:
             setattr(window, "_dark_titlebar_attr_applied", applied_attrs[0] if applied_attrs else None)
             setattr(window, "_dark_titlebar_applied", bool(applied_ok))
+            if desired_colors is not None:
+                setattr(window, "_dwm_colors_applied", desired_colors)
         except Exception:
             pass
         return applied_ok

@@ -89,12 +89,16 @@ def test_f1b_complete_dialog_ui_tokens_dpi_i18n_opaque_reduced_motion_and_dwm(tk
                     )
                     tk_root.update()
                     try:
-                        expected_bg = "#121722" if opaque else "#101521"
+                        expected_bg = "#121722" if opaque else "#0e141f"
                         assert dlg.top.cget("bg") == expected_bg
                         assert dlg.top.cget("bg") == dlg._pal["modal"]
-                        # Exact 500px scaled width (not wider)
+                        # Exact 500px scaled width (not wider) and compact ~250px height
                         exp_w = max(1, int(round(500 * scale)))
                         assert dlg.top.winfo_width() == exp_w
+                        if scale == 1.0:
+                            assert dlg.top.winfo_height() <= 255
+                        # Single-line checkbox for EN (all DPIs) and ID normal (all DPIs)
+                        assert int(dlg.cb_dont_show._lbl.cget("wraplength")) == 0
                         # Folder-only display (never includes filename) with full-folder tooltip
                         assert sample.name not in dlg.lbl_path.cget("text")
                         assert dlg._path_tip.text == dlg.folder_display
@@ -107,6 +111,8 @@ def test_f1b_complete_dialog_ui_tokens_dpi_i18n_opaque_reduced_motion_and_dwm(tk
                         dlg.enqueue_item({"task_id": "q2", "title": "other.zip", "output_path": str(tmp_path / "other.zip"), "total_bytes": 123})
                         dlg.top.update()
                         assert dlg.top.winfo_width() == exp_w
+                        if lang == "en":
+                            assert int(dlg.cb_dont_show._lbl.cget("wraplength")) == 0
                         # No footer clipping & single-line non-overlapping buttons
                         assert dlg.btn_open.winfo_rootx() + dlg.btn_open.winfo_width() <= (
                             dlg.top.winfo_rootx() + dlg.top.winfo_width() - 4
@@ -120,17 +126,42 @@ def test_f1b_complete_dialog_ui_tokens_dpi_i18n_opaque_reduced_motion_and_dwm(tk
                         if sys.platform == "win32":
                             assert 20 in dwm_calls or 19 in dwm_calls
                             assert getattr(dlg.top, "_dark_titlebar_applied", False) is True
+                            if getattr(sys.getwindowsversion(), "build", 0) >= 22000:
+                                assert 35 in dwm_calls and 34 in dwm_calls and 36 in dwm_calls
                         # Initial programmatic focus without showing keyboard ring before Tab
                         assert dlg.top.grab_current() is None
                         assert dlg.top.focus_get() is dlg.btn_open
                         assert dlg.btn_open._should_show_focus_ring() is False
+                        assert dlg.cb_dont_show._focused is False
+                        # Clicking checkbox toggles WITHOUT leaving a cyan keyboard focus ring
+                        _click_widget(dlg.cb_dont_show._box, dlg.top)
+                        assert dlg.dont_show_var.get() is True
+                        assert getattr(dlg.top, "_focus_visible_keyboard", False) is False
+                        assert dw_mod.is_keyboard_focus_visible(dlg.cb_dont_show._box) is False
+                        _click_widget(dlg.cb_dont_show._box, dlg.top)
+                        assert dlg.dont_show_var.get() is False
                     finally:
                         dlg.close()
                     assert len(dlg._timers._ids) == 0
     finally:
+        settings.set_show_complete_dialog(True)
         settings.data["reduced_motion"] = False
         settings.data["opaque_mode"] = False
         settings.set_language("id")
+
+    # Windows 10 fallback check (build < 22000 uses attr 20/19 only, without calling 34/35/36)
+    if sys.platform == "win32":
+        from types import SimpleNamespace
+        dwm_calls.clear()
+        monkeypatch.setattr(sys, "getwindowsversion", lambda: SimpleNamespace(build=19045))
+        d_w10 = DownloadCompleteDialog(parent=tk_root, title=sample.name, output_path=str(sample), total_bytes=100)
+        tk_root.update()
+        try:
+            assert getattr(d_w10.top, "_dark_titlebar_applied", False) is True
+            assert (20 in dwm_calls or 19 in dwm_calls)
+            assert 34 not in dwm_calls and 35 not in dwm_calls and 36 not in dwm_calls
+        finally:
+            d_w10.close()
 
 
 def test_f1b_complete_dialog_real_clicks_keyboard_tab_esc_and_500ms_guard(tk_root, tmp_path, monkeypatch):

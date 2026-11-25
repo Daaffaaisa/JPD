@@ -206,7 +206,10 @@ class DownloadInfoDialog:
         fg_muted = THEME["text_muted"]
 
         self.top = tk.Toplevel(self.parent)
+        self.top.withdraw()
+        self.top.configure(bg=bg)
         apply_window_icon(self.top)
+        apply_dark_titlebar(self.top, caption_color=bg, border_color=bg, text_color=THEME["text_primary"])
         self._timers = ModalAfterTracker(self.top)
         self._scale = get_dpi_scale(self.top)
         s = self._scale
@@ -220,7 +223,6 @@ class DownloadInfoDialog:
         self.top.geometry(f"{win_w}x{win_h}")
         self.top.minsize(min_w, min_h)
         self.top.resizable(True, True)
-        self.top.configure(bg=bg)
         try:
             if self.parent is not None and self.parent.winfo_exists() and self.parent.winfo_viewable():
                 self.top.transient(self.parent)
@@ -604,6 +606,11 @@ class DownloadInfoDialog:
 
         try:
             self.top.deiconify()
+            self.top.update_idletasks()
+            self._url_box._redraw()
+            self._path_box._redraw()
+            self._filename_field._redraw()
+            self.cb_remember._fit_suffix()
             self.top.lift()
             self.top.attributes("-topmost", True)
             if self._timers:
@@ -1133,7 +1140,10 @@ class AddUrlDialog:
         fg_sec = THEME["text_secondary"]
 
         self.top = tk.Toplevel(self.parent)
+        self.top.withdraw()
+        self.top.configure(bg=bg)
         apply_window_icon(self.top)
+        apply_dark_titlebar(self.top, caption_color=bg, border_color=bg, text_color=THEME["text_primary"])
         self._timers = ModalAfterTracker(self.top)
         self._scale = get_dpi_scale(self.top)
         s = self._scale
@@ -1147,7 +1157,6 @@ class AddUrlDialog:
         self.top.geometry(f"{win_w}x{win_h}")
         self.top.minsize(min_w, min_h)
         self.top.resizable(True, False)
-        self.top.configure(bg=bg)
         try:
             if self.parent is not None and self.parent.winfo_exists() and self.parent.winfo_viewable():
                 self.top.transient(self.parent)
@@ -1250,6 +1259,11 @@ class AddUrlDialog:
 
         try:
             self.top.deiconify()
+            self.top.update_idletasks()
+            self._url_box._redraw()
+            self._path_box._redraw()
+            self._filename_field._redraw()
+            self.cb_remember._fit_suffix()
             self.top.lift()
             self.top.attributes("-topmost", True)
             if self._timers:
@@ -1370,11 +1384,13 @@ class DownloadProgressDialog:
             pass
 
         self.top = tk.Toplevel(self.parent)
+        self.top.withdraw()
+        self.top.configure(bg=THEME["surface"])
         apply_window_icon(self.top)
+        apply_dark_titlebar(self.top, caption_color=THEME["surface"], border_color=THEME["surface"], text_color=THEME["text_primary"])
         self.top.title(f"0% {self.filename}")
         self.top.geometry("600x480")
         self.top.minsize(540, 420)
-        self.top.configure(bg=THEME["surface"])
         self.top.protocol("WM_DELETE_WINDOW", self._on_cancel_click)
 
         # Center on screen and bring to front
@@ -1952,7 +1968,10 @@ class DownloadCompleteDialog:
         fg_muted = THEME["text_muted"]
 
         self.top = tk.Toplevel(self.parent)
+        self.top.withdraw()
+        self.top.configure(bg=bg)
         apply_window_icon(self.top)
+        apply_dark_titlebar(self.top, caption_color=bg, border_color=bg, text_color=fg)
         self._timers = ModalAfterTracker(self.top)
         self._scale = get_dpi_scale(self.top)
         s = self._scale
@@ -1964,14 +1983,13 @@ class DownloadCompleteDialog:
         self._folder_font = dialog_font(12, mono=True, scale=s)
 
         win_w = scale_px(500, scale=s)
-        win_h = scale_px(268, scale=s)
-        min_h = scale_px(248, scale=s)
+        win_h = scale_px(250, scale=s)
+        min_h = scale_px(236, scale=s)
 
         self.top.title(tr("complete_title"))
         self.top.geometry(f"{win_w}x{win_h}")
         self.top.minsize(win_w, min_h)
         self.top.resizable(True, False)
-        self.top.configure(bg=bg)
         try:
             if self.parent is not None and self.parent.winfo_exists() and self.parent.winfo_viewable():
                 self.top.transient(self.parent)
@@ -1987,7 +2005,7 @@ class DownloadCompleteDialog:
 
         # 1. Hero Header: 44px Emerald Check Badge + Title/Subtitle + Optional Queue Pill
         hdr = tk.Frame(self._root_panel, bg=bg)
-        hdr.grid(row=0, column=0, sticky=tk.EW, padx=pad_x, pady=(scale_px(20, scale=s), scale_px(18, scale=s)))
+        hdr.grid(row=0, column=0, sticky=tk.EW, padx=pad_x, pady=(scale_px(18, scale=s), scale_px(16, scale=s)))
         hdr.columnconfigure(1, weight=1)
 
         badge_sz = scale_px(44, scale=s)
@@ -2002,6 +2020,9 @@ class DownloadCompleteDialog:
             fg=fg,
             font=self._title_font,
             anchor=tk.W,
+            padx=0,
+            pady=0,
+            bd=0,
         ).grid(row=0, column=1, sticky=tk.SW)
 
         tk.Label(
@@ -2011,7 +2032,10 @@ class DownloadCompleteDialog:
             fg=fg_muted,
             font=self._subtitle_font,
             anchor=tk.W,
-        ).grid(row=1, column=1, sticky=tk.NW, pady=(scale_px(2, scale=s), 0))
+            padx=0,
+            pady=0,
+            bd=0,
+        ).grid(row=1, column=1, sticky=tk.NW, pady=(scale_px(1, scale=s), 0))
 
         self._queue_badge = GlassPillBadge(
             hdr,
@@ -2030,25 +2054,25 @@ class DownloadCompleteDialog:
             radius=14,
             parent_bg=bg,
         )
-        self.info_frame.grid(row=1, column=0, sticky=tk.EW, padx=pad_x, pady=(0, scale_px(20, scale=s)))
+        self.info_frame.grid(row=1, column=0, sticky=tk.EW, padx=pad_x, pady=(0, scale_px(18, scale=s)))
         card_body = self.info_frame.body
         card_body.columnconfigure(1, weight=1)
 
-        self.icon_label = tk.Label(card_body, bg=card_bg, bd=0)
-        self.icon_label.grid(row=0, column=0, rowspan=2, padx=(0, scale_px(12, scale=s)), sticky=tk.NW, pady=(scale_px(2, scale=s), 0))
+        self.icon_label = tk.Label(card_body, bg=card_bg, bd=0, padx=0, pady=0)
+        self.icon_label.grid(row=0, column=0, rowspan=2, padx=(0, scale_px(12, scale=s)), sticky=tk.NW, pady=(scale_px(1, scale=s), 0))
 
         self._meta_wrap = tk.Frame(card_body, bg=card_bg)
         self._meta_wrap.grid(row=0, column=1, rowspan=2, sticky=tk.EW)
         self._meta_wrap.columnconfigure(0, weight=1)
 
-        self.lbl_name = tk.Label(self._meta_wrap, text=self.title, bg=card_bg, fg=fg, font=self._name_font, anchor=tk.W)
+        self.lbl_name = tk.Label(self._meta_wrap, text=self.title, bg=card_bg, fg=fg, font=self._name_font, anchor=tk.W, padx=0, pady=0, bd=0)
         self.lbl_name.pack(fill=tk.X)
         self._name_tip = Tooltip(self.lbl_name, self.title)
 
-        self.lbl_size = tk.Label(self._meta_wrap, text=format_size_id(self.total_bytes), bg=card_bg, fg=fg_sec, font=self._size_font, anchor=tk.W)
+        self.lbl_size = tk.Label(self._meta_wrap, text=format_size_id(self.total_bytes), bg=card_bg, fg=fg_sec, font=self._size_font, anchor=tk.W, padx=0, pady=0, bd=0)
         self.lbl_size.pack(fill=tk.X, pady=(scale_px(2, scale=s), 0))
 
-        self.lbl_path = tk.Label(self._meta_wrap, text=self.folder_display, bg=card_bg, fg=fg_muted, font=self._folder_font, anchor=tk.W)
+        self.lbl_path = tk.Label(self._meta_wrap, text=self.folder_display, bg=card_bg, fg=fg_muted, font=self._folder_font, anchor=tk.W, padx=0, pady=0, bd=0)
         self.lbl_path.pack(fill=tk.X, pady=(scale_px(2, scale=s), 0))
         self._path_tip = Tooltip(self.lbl_path, self.folder_display)
 
@@ -2059,6 +2083,9 @@ class DownloadCompleteDialog:
             fg=THEME["danger"],
             font=self._size_font,
             anchor=tk.W,
+            padx=0,
+            pady=0,
+            bd=0,
         )
         self._meta_wrap.bind("<Configure>", lambda _e: self._fit_card_labels(), add="+")
 
@@ -2074,12 +2101,13 @@ class DownloadCompleteDialog:
             text=tr("complete_dont_show"),
             variable=self.dont_show_var,
             parent_bg=footer_bg,
-            wraplength=scale_px(108, scale=s),
+            wraplength=0,
             font=self._size_font,
         )
         self.cb_dont_show.pack(side=tk.LEFT, anchor=tk.CENTER)
 
-        right_btns = tk.Frame(self.btn_frame, bg=footer_bg)
+        self._right_btns = tk.Frame(self.btn_frame, bg=footer_bg)
+        right_btns = self._right_btns
         right_btns.pack(side=tk.RIGHT)
 
         # Packed left-to-right so Tab order matches visual order: Don't show -> Done/Next -> Open folder -> Open file
@@ -2163,6 +2191,9 @@ class DownloadCompleteDialog:
         own_fg = _is_own_process_foreground(self.parent)
         try:
             self.top.deiconify()
+            self.top.update_idletasks()
+            self._fit_card_labels()
+            self._fit_footer_checkbox()
             self.top.lift()
             if own_fg:
                 self.top.focus_force()
@@ -2228,15 +2259,40 @@ class DownloadCompleteDialog:
         except Exception:
             pass
 
+    def _fit_footer_checkbox(self):
+        try:
+            if not hasattr(self, "cb_dont_show") or not hasattr(self, "_right_btns"):
+                return
+            s = getattr(self, "_scale", 1.0)
+            self._right_btns.update_idletasks()
+            pad_x = scale_px(22, scale=s)
+            win_w = max(scale_px(500, scale=s), self._root_panel.winfo_width())
+            avail = max(120, win_w - pad_x * 2)
+            right_w = self._right_btns.winfo_reqwidth()
+            min_gap = scale_px(10, scale=s)
+            max_cb_w = avail - right_w - min_gap
+
+            import tkinter.font as tkfont
+            f = tkfont.Font(root=self.top, font=self._size_font)
+            txt_w = f.measure(tr("complete_dont_show"))
+            box_w = self.cb_dont_show._box.winfo_reqwidth() + scale_px(4, scale=s)
+            if (box_w + txt_w) <= max_cb_w:
+                self.cb_dont_show.set_wraplength(0)
+            else:
+                self.cb_dont_show.set_wraplength(max(scale_px(96, scale=s), max_cb_w - box_w - scale_px(4, scale=s)))
+        except Exception:
+            pass
+
     def _fit_window_height(self):
         try:
             if not self.top.winfo_exists():
                 return
+            self._fit_footer_checkbox()
             self.top.update_idletasks()
             s = getattr(self, "_scale", 1.0)
             cur_w = max(scale_px(500, scale=s), self._root_panel.winfo_reqwidth())
-            req_h = max(scale_px(252, scale=s), self._root_panel.winfo_reqheight())
-            max_h = max(240, self.top.winfo_screenheight() - 60)
+            req_h = max(scale_px(236, scale=s), self._root_panel.winfo_reqheight())
+            max_h = max(220, self.top.winfo_screenheight() - 60)
             self.top.geometry(f"{cur_w}x{min(req_h, max_h)}")
         except Exception:
             pass
@@ -2254,6 +2310,7 @@ class DownloadCompleteDialog:
                     self._queue_badge.grid_forget()
         if hasattr(self, "btn_done"):
             self.btn_done.config(text=tr("complete_next") if has_next else tr("complete_done"))
+        self._fit_footer_checkbox()
 
     def _sync_file_existence_state(self) -> bool:
         exists = bool(self.output_path and os.path.exists(self.output_path))
@@ -2393,12 +2450,14 @@ class OptionsDialog:
             pass
 
         self.top = tk.Toplevel(self.parent)
+        self.top.withdraw()
+        self.top.configure(bg=THEME["surface"])
         apply_window_icon(self.top)
+        apply_dark_titlebar(self.top, caption_color=THEME["surface"], border_color=THEME["surface"], text_color=THEME["text_primary"])
         self.top.title(tr("dlg_opts_title"))
         self.top.geometry("620x630")
         self.top.minsize(580, 560)
         self.top.resizable(True, True)
-        self.top.configure(bg=THEME["surface"])
         self.top.bind("<Escape>", lambda e: self.top.destroy())
         try:
             self.top.grab_set()

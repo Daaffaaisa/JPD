@@ -34,7 +34,7 @@ from idm_gui.theme import (
 
 
 def modal_surface_palette() -> dict[str, Any]:
-    """Returns consistent modal fill/border tokens composited over the modal surface."""
+    """Returns consistent modal fill/border tokens matching mockup flat areas."""
     if is_opaque_mode():
         modal = THEME["surface"]           # #121722 solid opaque fallback
         return {
@@ -56,24 +56,25 @@ def modal_surface_palette() -> dict[str, Any]:
             "btn_sec_hover_rgba": (255, 255, 255, 28),
             "btn_sec_border_rgba": (255, 255, 255, 26),
         }
-    modal = "#101521"                      # rgba(15,20,32,.88) composited over #0a0d14
+    # Mockup renders rgba(15,20,32,.88) over dark mesh backdrop (~#0e141f representative flat value)
+    modal = "#0e141f"
     border_hex = composite_rgba_hex((255, 255, 255, 26), modal)
     return {
         "modal": modal,
-        "card": composite_rgba_hex((0, 0, 0, 56), modal),      # rgba(0,0,0,.22) over modal
+        "card": composite_rgba_hex((0, 0, 0, 56), modal),      # rgba(0,0,0,.22) -> #0b1018 (~11,16,24)
         "card_border": border_hex,                             # rgba(255,255,255,.10) uniform 1px
-        "input": composite_rgba_hex((0, 0, 0, 64), modal),     # sunken rgba(0,0,0,.25) over modal
+        "input": composite_rgba_hex((0, 0, 0, 64), modal),     # rgba(0,0,0,.25) -> #0b0f17 (~11,15,23)
         "input_border": border_hex,
-        "footer": composite_rgba_hex((0, 0, 0, 51), modal),    # rgba(0,0,0,.20) over modal
+        "footer": composite_rgba_hex((0, 0, 0, 51), modal),    # rgba(0,0,0,.20) -> #0b1019 (11,16,25)
         "divider": border_hex,                                 # 1px rgba(255,255,255,.10)
         "border": border_hex,
         "pill_bg": "#0d202c",
         "pill_border": "#22556b",
-        "popup_bg": "#131926",
-        "popup_hover": "#1a2839",
+        "popup_bg": "#111825",
+        "popup_hover": "#192638",
         "card_rgba": (0, 0, 0, 56),
         "border_rgba": (255, 255, 255, 26),
-        "btn_sec_rgba": (255, 255, 255, 18),                   # rgba(255,255,255,.07)
+        "btn_sec_rgba": (255, 255, 255, 18),                   # rgba(255,255,255,.07) -> (28,33,41)
         "btn_sec_hover_rgba": (255, 255, 255, 28),             # rgba(255,255,255,.11)
         "btn_sec_border_rgba": (255, 255, 255, 26),            # rgba(255,255,255,.10)
     }
@@ -284,7 +285,7 @@ def bind_modal_keyboard_focus_navigation(
 
     top.bind("<Return>", _handle_return, add="+")
     top.bind("<Escape>", _handle_escape, add="+")
-    for seq in ("<KeyPress-Tab>", "<Shift-Tab>", "<ISO_Left_Tab>", "<KeyPress-Up>", "<KeyPress-Down>", "<KeyPress-Left>", "<KeyPress-Right>", "<KeyPress-F2>"):
+    for seq in ("<KeyPress-Tab>", "<Shift-Tab>", "<ISO_Left_Tab>"):
         try:
             top.bind(seq, _on_key_nav, add="+")
         except Exception:
@@ -1882,7 +1883,7 @@ class GlassCheckBox(tk.Frame):
         self._check_photo: Optional[Any] = None
         self._box_photo: Optional[Any] = None
 
-        box_s = scale_px(22, scale=self._scale)
+        box_s = scale_px(24, scale=self._scale)
         self._box = tk.Canvas(
             self,
             width=box_s,
@@ -1898,7 +1899,7 @@ class GlassCheckBox(tk.Frame):
 
         try:
             from PIL import ImageTk
-            im = get_hd_icon_image("check_dark", size=scale_px(11, scale=self._scale))
+            im = get_hd_icon_image("check_dark", size=scale_px(12, scale=self._scale))
             if im is not None:
                 self._check_photo = ImageTk.PhotoImage(im, master=self._box)
         except Exception:
@@ -1912,11 +1913,14 @@ class GlassCheckBox(tk.Frame):
             "cursor": "hand2",
             "anchor": tk.W,
             "justify": tk.LEFT,
+            "padx": 0,
+            "pady": 0,
+            "bd": 0,
         }
         if wraplength and wraplength > 0:
             lbl_kw["wraplength"] = wraplength
         self._lbl = tk.Label(self, **lbl_kw)
-        self._lbl.pack(side=tk.LEFT, padx=(scale_px(5, scale=self._scale), 0))
+        self._lbl.pack(side=tk.LEFT, padx=(scale_px(4, scale=self._scale), 0))
 
         self._lbl_suffix = tk.Label(
             self,
@@ -1932,14 +1936,14 @@ class GlassCheckBox(tk.Frame):
 
         self.var.trace_add("write", lambda *_: self._draw_box())
         for w in (self._box, self._lbl):
-            w.bind("<Button-1>", lambda e: (mark_focus_visible(self._box.winfo_toplevel(), False), self.toggle())[1], add="+")
+            w.bind("<Button-1>", lambda e: self.toggle(from_pointer=True), add="+")
             w.bind("<Enter>", lambda e: self._set_hover(True), add="+")
             w.bind("<Leave>", lambda e: self._set_hover(False), add="+")
 
         self._box.bind("<FocusIn>", lambda e: self._set_focus(True), add="+")
         self._box.bind("<FocusOut>", lambda e: self._set_focus(False), add="+")
-        self._box.bind("<space>", lambda e: self.toggle(), add="+")
-        self._box.bind("<Return>", lambda e: self.toggle(), add="+")
+        self._box.bind("<space>", lambda e: self.toggle(from_pointer=False), add="+")
+        self._box.bind("<Return>", lambda e: self.toggle(from_pointer=False), add="+")
         self.bind("<Configure>", lambda e: self._fit_suffix(), add="+")
 
         self._draw_box()
@@ -1953,12 +1957,24 @@ class GlassCheckBox(tk.Frame):
         self._focused = bool(val)
         self._draw_box()
 
-    def toggle(self):
+    def toggle(self, from_pointer: bool = False):
+        if from_pointer:
+            try:
+                mark_focus_visible(self._box.winfo_toplevel(), False)
+            except Exception:
+                pass
         self.var.set(not bool(self.var.get()))
         self._box.focus_set()
+        self._draw_box()
         if self._command:
             self._command()
         return "break"
+
+    def set_wraplength(self, wraplength: int):
+        try:
+            self._lbl.config(wraplength=max(0, int(wraplength)))
+        except Exception:
+            pass
 
     def set_suffix(self, text: str):
         self._suffix_full = text or ""
@@ -1974,19 +1990,25 @@ class GlassCheckBox(tk.Frame):
             return
         total_w = self.winfo_width()
         if total_w <= 60:
-            self._lbl_suffix.config(text=self._suffix_full)
-            return
-        avail = max(60, total_w - self._box.winfo_reqwidth() - self._lbl.winfo_reqwidth() - scale_px(18, scale=self._scale))
+            avail = scale_px(210, scale=self._scale)
+        else:
+            avail = max(60, total_w - self._box.winfo_reqwidth() - self._lbl.winfo_reqwidth() - scale_px(18, scale=self._scale))
         self._lbl_suffix.config(text=middle_ellipsis(self._suffix_full, avail, FONT_SMALL, widget=self))
 
     def _draw_box(self):
         s = int(self._box.cget("width"))
         self._box.delete("all")
         checked = bool(self.var.get())
-        r = max(3, scale_px(4, scale=self._scale))
+        r = max(4, scale_px(5, scale=self._scale))
         show_ring = self._focused and is_keyboard_focus_visible(self._box)
-        fill_col = (THEME["accent_hover"] if self._hovered else THEME["accent_primary"]) if checked else self._pal["input"]
-        border = fill_col if checked else (THEME["text_secondary"] if self._hovered else THEME["text_muted"])
+        if checked:
+            fill_col = THEME["accent_hover"] if self._hovered else THEME["accent_primary"]
+            border = fill_col
+            gap_col = self._bg if show_ring else None
+        else:
+            fill_col = None  # Transparent unchecked box over underlying modal/footer surface
+            border = (255, 255, 255, 76) if self._hovered else (255, 255, 255, 46)  # rgba(255,255,255,.18)
+            gap_col = None
         photo = render_rounded_rect_photo(
             self._box,
             width=s,
@@ -1995,9 +2017,10 @@ class GlassCheckBox(tk.Frame):
             fill=fill_col,
             outline=border,
             outline_width=1,
-            inset=2,
+            inset=3,
             outer_ring=THEME["focus_ring"] if show_ring else None,
             outer_ring_width=2,
+            outer_gap_color=gap_col,
             parent_bg=self._bg,
             supersample=4,
         )
@@ -2005,10 +2028,11 @@ class GlassCheckBox(tk.Frame):
             self._box_photo = photo
             self._box.create_image(0, 0, image=photo, anchor=tk.NW)
         else:
-            m = 2
+            m = 3
             if show_ring:
                 draw_round_rectangle(self._box, 1, 1, s - 2, s - 2, r=r + 1, fill="", outline=THEME["focus_ring"], width=2)
-            draw_round_rectangle(self._box, m, m, s - m - 1, s - m - 1, r=r, fill=fill_col, outline=border, width=1)
+            fallback_border = "#5a6375" if not checked else border
+            draw_round_rectangle(self._box, m, m, s - m - 1, s - m - 1, r=r, fill=fill_col or "", outline=fallback_border, width=1)
         if checked and self._check_photo is not None:
             self._box.create_image(s // 2, s // 2, image=self._check_photo)
 
