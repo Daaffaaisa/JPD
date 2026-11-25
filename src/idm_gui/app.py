@@ -17,6 +17,7 @@ from idm_core.engine import DownloadEngine, DownloadResult
 from idm_scheduler.queue import DownloadQueue, DownloadTask, TaskStatus
 from idm_server.server import LocalDownloadServer
 from idm_gui.dialogs import (
+    AddUrlDialog,
     DownloadInfoDialog,
     DialogAction,
     DownloadProgressDialog,
@@ -7512,102 +7513,7 @@ class IDMGUIApp:
             pass
 
         if not clipboard_url:
-            # Modern URL input dialog with inline validation
-            dlg = tk.Toplevel(self.root)
-            dlg.title(tr("dlg_add_title"))
-            dlg.geometry("520x180")
-            dlg.minsize(460, 160)
-            dlg.resizable(True, False)
-            dlg.configure(bg=THEME["surface"])
-            apply_window_icon(dlg)
-            dlg.transient(self.root)
-            try:
-                dlg.grab_set()
-            except Exception:
-                pass
-
-            # Center dialog on screen
-            dlg.update_idletasks()
-            try:
-                sw = dlg.winfo_screenwidth()
-                sh = dlg.winfo_screenheight()
-                x = max(0, (sw - 520) // 2)
-                y = max(0, (sh - 180) // 2)
-                dlg.geometry(f"520x180+{x}+{y}")
-                dlg.deiconify()
-                dlg.lift()
-                dlg.focus_force()
-            except Exception:
-                pass
-
-            main_box = tk.Frame(dlg, bg=THEME["surface"], padx=16, pady=12)
-            main_box.pack(fill=tk.BOTH, expand=True)
-
-            tk.Label(
-                main_box,
-                text=tr("dlg_add_url_lbl"),
-                bg=THEME["surface"],
-                fg=THEME["text_primary"],
-                font=FONT_HEADING,
-            ).pack(anchor=tk.W, pady=(0, 4))
-
-            url_var = tk.StringVar(master=dlg)
-            url_entry = tk.Entry(
-                main_box,
-                textvariable=url_var,
-                bg=THEME["input_bg"],
-                fg=THEME["text_primary"],
-                insertbackground=THEME["text_primary"],
-                relief=tk.SOLID,
-                bd=1,
-                font=FONT_BODY,
-            )
-            url_entry.pack(fill=tk.X, pady=(0, 2))
-            url_entry.focus_set()
-
-            # Bind Return on entry AND dialog; Escape on dialog
-            dlg.bind("<Return>", lambda e: on_ok())
-            dlg.bind("<Escape>", lambda e: dlg.destroy())
-            if url_entry:
-                url_entry.bind("<Return>", lambda e: on_ok())
-                url_entry.bind("<Escape>", lambda e: dlg.destroy())
-
-            # Inline validation error label
-            lbl_error = tk.Label(main_box, text="", bg=THEME["surface"], fg=THEME["danger_text"], font=FONT_SMALL)
-            lbl_error.pack(anchor=tk.W, pady=(0, 6))
-
-            def _on_url_change(*args):
-                val = url_var.get().strip()
-                if not val:
-                    lbl_error.config(text="")
-                elif not (val.startswith("http://") or val.startswith("https://")):
-                    lbl_error.config(text=tr("dlg_add_err_format"))
-                else:
-                    lbl_error.config(text="")
-
-            url_var.trace_add("write", _on_url_change)
-
-            btn_box = tk.Frame(main_box, bg=THEME["surface"])
-            btn_box.pack(side=tk.BOTTOM, fill=tk.X, pady=(4, 0))
-
-            def on_ok():
-                u = url_var.get().strip()
-                if not u:
-                    lbl_error.config(text=tr("dlg_add_err_empty"))
-                    url_entry.focus_set()
-                    return
-                if not (u.startswith("http://") or u.startswith("https://")):
-                    lbl_error.config(text=tr("dlg_add_err_format"))
-                    url_entry.focus_set()
-                    return
-                dlg.destroy()
-                self._show_download_info_for_url(u)
-
-            btn_ok = create_modern_button(btn_box, text=tr("dlg_add_btn_download"), command=on_ok, kind="primary", padx=16, pady=4, radius=7)
-            btn_ok.pack(side=tk.RIGHT, padx=(4, 0))
-
-            btn_cancel = create_modern_button(btn_box, text=tr("dlg_add_btn_cancel"), command=dlg.destroy, kind="secondary", padx=12, pady=4, radius=7)
-            btn_cancel.pack(side=tk.RIGHT)
+            self._add_url_dialog = AddUrlDialog(self.root, on_submit=self._show_download_info_for_url)
         else:
             self._show_download_info_for_url(clipboard_url)
 

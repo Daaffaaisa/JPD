@@ -192,9 +192,9 @@ STRINGS = {
         "complete_done": "Selesai",
         # Add URL Dialog
         "dlg_add_title": "Masukkan URL untuk Mengunduh",
-        "dlg_add_url_lbl": "Alamat Tautan (URL):",
-        "dlg_add_err_format": "* Format URL harus diawali dengan http:// atau https://",
-        "dlg_add_err_empty": "* Masukkan tautan unduhan terlebih dahulu",
+        "dlg_add_url_lbl": "Alamat Tautan (URL)",
+        "dlg_add_err_format": "Format URL harus diawali dengan http:// atau https://",
+        "dlg_add_err_empty": "Masukkan tautan unduhan terlebih dahulu",
         "dlg_add_btn_download": "+ Unduh",
         "dlg_add_btn_cancel": "Batal",
         # Confirmation & Messages
@@ -477,9 +477,9 @@ STRINGS = {
         "complete_done": "Done",
         # Add URL Dialog
         "dlg_add_title": "Enter URL to Download",
-        "dlg_add_url_lbl": "URL Address:",
-        "dlg_add_err_format": "* URL must begin with http:// or https://",
-        "dlg_add_err_empty": "* Please enter a download link first",
+        "dlg_add_url_lbl": "Download URL",
+        "dlg_add_err_format": "URL must begin with http:// or https://",
+        "dlg_add_err_empty": "Please enter a download link first",
         "dlg_add_btn_download": "+ Download",
         "dlg_add_btn_cancel": "Cancel",
         # Confirmation & Messages
