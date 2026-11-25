@@ -134,20 +134,36 @@ if (chrome.downloads && chrome.downloads.onDeterminingFilename) {
 
 // Sniff network responses for video / streaming manifests (mimicking IDM network monitoring)
 const STREAM_EXTS = [".m3u8", ".mpd", ".mp4", ".webm"];
+const IGNORED_REQUEST_TYPES = new Set(["image", "stylesheet", "font", "script", "ping", "csp_report"]);
 
 chrome.webRequest.onResponseStarted.addListener(
   (details) => {
-    // Only capture top-level requests, ignore tiny range chunks to avoid flooding
-    if (details.tabId <= 0 || details.type === "image" || details.type === "stylesheet") return;
+    // Only capture relevant media/manifest requests, ignore static assets & tiny range chunks
+    if (details.tabId <= 0 || IGNORED_REQUEST_TYPES.has(details.type)) return;
     const url = details.url;
+    const lowerUrl = url.toLowerCase();
 
-    // Filter out micro-chunks and analytics
-    if (url.includes("/analytics") || url.includes("/telemetry") || url.includes("segment") || url.includes(".ts")) {
+    // Filter out micro-chunks, analytics, and MSE range fragments
+    if (
+      lowerUrl.includes("/analytics") ||
+      lowerUrl.includes("/telemetry") ||
+      lowerUrl.includes("segment") ||
+      lowerUrl.includes(".ts") ||
+      lowerUrl.includes(".m4s") ||
+      lowerUrl.includes("init.mp4") ||
+      lowerUrl.includes("range=")
+    ) {
       return;
     }
 
-    const lowerUrl = url.toLowerCase();
-    const isStreamManifest = STREAM_EXTS.some((ext) => lowerUrl.includes(ext)) ||
+    let pathname = "";
+    try {
+      pathname = new URL(url).pathname.toLowerCase();
+    } catch (e) {
+      pathname = lowerUrl.split("?")[0];
+    }
+
+    const isStreamManifest = STREAM_EXTS.some((ext) => pathname.endsWith(ext)) ||
                              lowerUrl.includes("mime_type=video") ||
                              lowerUrl.includes("tiktokcdn.com") ||
                              lowerUrl.includes("byteoversea.com") ||

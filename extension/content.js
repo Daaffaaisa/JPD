@@ -117,10 +117,12 @@
         if (changes.jpd_blacklist_domains) {
           blockedDomains = changes.jpd_blacklist_domains.newValue || [];
           try { localStorage.setItem("jpd_blacklist_domains", JSON.stringify(blockedDomains)); } catch (e) {}
+          if (isSiteOrPageBlocked()) hidePanelNow();
         }
         if (changes.jpd_blacklist_pages) {
           blockedPages = changes.jpd_blacklist_pages.newValue || [];
           try { localStorage.setItem("jpd_blacklist_pages", JSON.stringify(blockedPages)); } catch (e) {}
+          if (isSiteOrPageBlocked()) hidePanelNow();
         }
         if (changes.jpd_language) {
           currentLang = changes.jpd_language.newValue || "id";
@@ -862,17 +864,53 @@
     return panel;
   }
 
+  function hidePanelNow(clearActive = true) {
+    if (hideTimeout) {
+      clearTimeout(hideTimeout);
+      hideTimeout = null;
+    }
+    if (panel) {
+      const pop = panel.querySelector("#jpd-dismiss-popover");
+      if (pop) pop.style.display = "none";
+      const posToast = panel.querySelector("#jpd-pos-toast");
+      if (posToast) posToast.style.display = "none";
+      panel.style.transition = "none";
+      panel.style.opacity = "0";
+      panel.style.display = "none";
+    }
+    const toast = document.getElementById("jpd-toast-pill");
+    if (toast) toast.style.display = "none";
+    if (clearActive) {
+      activeMediaEl = null;
+      currentTargetUrl = null;
+      currentTargetTitle = "";
+    }
+  }
+
+  function shouldKeepPanelPinned(el) {
+    if (!el || isFullscreenActive() || isSiteOrPageBlocked()) return false;
+    if (!isElementVisiblyRendered(el)) return false;
+
+    const { video, audio, container } = resolveMediaPair(el);
+    if (audio) {
+      return isPlayableAudio(audio, true);
+    }
+    if (!video) return false;
+    if (isLiveMedia(video, container)) return false;
+
+    if (isYouTubeHost()) {
+      if (!isYouTubeAllowedPage()) return false;
+      if (window.location.pathname.startsWith("/embed/") && video.paused) return false;
+      return isEligibleMediaTarget(el, { requirePlaying: false });
+    }
+
+    if (video.paused || video.ended) return false;
+    return isEligibleMediaTarget(el, { requirePlaying: true });
+  }
+
   function scheduleHide() {
-    // If the active media is a video that is visible in the viewport, keep it visible!
-    if (activeMediaEl) {
-      const isVideo = activeMediaEl.tagName === "VIDEO" || (activeMediaEl.closest && activeMediaEl.closest("video, #movie_player, .html5-video-player, ytd-reel-video-renderer, ytd-shorts"));
-      if (isVideo) {
-        const rect = activeMediaEl.getBoundingClientRect();
-        if (rect.bottom > 0 && rect.top < window.innerHeight && rect.width > 60 && rect.height > 60) {
-          // Video is visible on screen — do not hide!
-          return;
-        }
-      }
+    if (shouldKeepPanelPinned(activeMediaEl)) {
+      return;
     }
 
     if (hideTimeout) clearTimeout(hideTimeout);
@@ -890,16 +928,19 @@
 
   function syncPanelPosition() {
     if (!panel || panel.style.display === "none" || isDragging) return;
+    if (isFullscreenActive() || isSiteOrPageBlocked()) {
+      hidePanelNow();
+      return;
+    }
     if (!activeMediaEl) return;
 
-    if (!document.documentElement.contains(activeMediaEl)) {
-      activeMediaEl = null;
-      panel.style.display = "none";
+    if (!document.documentElement.contains(activeMediaEl) || !isEligibleMediaTarget(activeMediaEl, { requirePlaying: false })) {
+      hidePanelNow();
       return;
     }
 
     const rect = activeMediaEl.getBoundingClientRect();
-    if (rect.bottom < 80 || rect.top > window.innerHeight - 80) {
+    if (!isMediaRectVisibleInViewport(rect, activeMediaEl.tagName === "AUDIO")) {
       panel.style.opacity = "0";
       return;
     }
@@ -915,13 +956,14 @@
 
   function positionPanelOnElement(el, labelText, url, title) {
     if (!el) return;
-    if (isSiteOrPageBlocked()) {
-      if (panel) panel.style.display = "none";
+    if (isFullscreenActive() || isSiteOrPageBlocked()) {
+      hidePanelNow();
+      return;
+    }
+    if (!isEligibleMediaTarget(el, { requirePlaying: false })) {
       return;
     }
     const rect = el.getBoundingClientRect();
-    if (rect.width < 100 || rect.height < 60) return;
-    if (rect.bottom < 80 || rect.top > window.innerHeight - 80) return;
 
     activeMediaEl = el;
     currentTargetUrl = url || el.currentSrc || el.src || window.location.href;
@@ -945,8 +987,10 @@
     p.style.display = "block";
 
     requestAnimationFrame(() => {
-      p.style.transition = "opacity 0.18s ease";
-      p.style.opacity = "1";
+      if (!isFullscreenActive() && !isSiteOrPageBlocked()) {
+        p.style.transition = "opacity 0.18s ease";
+        p.style.opacity = "1";
+      }
     });
 
     if (hideTimeout) clearTimeout(hideTimeout);
@@ -1099,162 +1143,409 @@
     });
   }
 
-  function getHighestResImageUrl(imgEl) {
-    if (!imgEl) return null;
+  const YT_EXCLUDED_SELECTOR = [
+    "#inline-preview-player",
+    "ytd-video-preview",
+    "ytd-miniplayer",
+    "#miniplayer",
+    ".ytp-miniplayer-ui",
+    "ytd-thumbnail",
+    "#thumbnail",
+    "ytd-rich-item-renderer",
+    "ytd-rich-grid-media",
+    "ytd-video-renderer",
+    "ytd-grid-video-renderer",
+    "ytd-compact-video-renderer",
+    "ytd-playlist-video-renderer",
+    "ytd-playlist-panel-video-renderer",
+    "yt-lockup-view-model",
+    "ytd-reel-item-renderer",
+    ".ytp-ce-element",
+    ".ytp-videowall-still",
+    ".ytp-endscreen-content",
+    ".ytp-suggestion-set",
+    "#related",
+    "#secondary",
+    "#comments",
+    "#masthead",
+    "#guide"
+  ].join(", ");
 
-    // 1. Check parent <a> link (Google Images search results or direct image links)
-    const parentA = imgEl.closest("a");
-    if (parentA && parentA.href) {
-      // 1a. Google Images: anchor href="/imgres?imgurl=https%3A%2F%2F...&imgrefurl=..."
-      if (parentA.href.includes("imgurl=")) {
-        try {
-          const u = new URL(parentA.href);
-          const imgurl = u.searchParams.get("imgurl");
-          if (imgurl && !imgurl.startsWith("data:")) {
-            return decodeURIComponent(imgurl);
-          }
-        } catch (e) {}
-      }
+  const PLAYER_LIBRARY_SELECTOR = [
+    ".video-js",
+    ".plyr",
+    ".jwplayer",
+    ".dplayer",
+    ".artplayer",
+    ".shaka-video-container",
+    ".flowplayer",
+    ".mejs__container",
+    '[data-testid*="videoPlayer"]',
+    '[data-e2e*="player"]',
+    '[data-e2e*="video"]'
+  ].join(", ");
 
-      // 1b. Direct full-res image link
-      const href = parentA.href.toLowerCase();
-      if (
-        href.includes(".jpg") ||
-        href.includes(".jpeg") ||
-        href.includes(".png") ||
-        href.includes(".webp") ||
-        href.includes(".bmp") ||
-        href.includes(".gif")
-      ) {
-        return parentA.href;
-      }
-    }
+  function isYouTubeHost() {
+    const h = (window.location.hostname || "").toLowerCase();
+    return h === "youtube.com" || h.endsWith(".youtube.com") || h === "youtu.be";
+  }
 
-    // 2. Check high-res data attributes (lazy-load, zoom, galleries)
-    const dataAttrs = [
-      "data-original",
-      "data-full-url",
-      "data-full-src",
-      "data-highres",
-      "data-high-res",
-      "data-high-res-src",
-      "data-zoom-image",
-      "data-zoom-src",
-      "data-large-file",
-      "data-large",
-      "data-actualsrc",
-      "data-src"
-    ];
-    for (const attr of dataAttrs) {
-      const val = imgEl.getAttribute(attr);
-      if (val && !val.startsWith("data:") && val.length > 10) {
-        return val;
-      }
-    }
+  function isYouTubeWatchPage() {
+    if (!isYouTubeHost()) return false;
+    const h = (window.location.hostname || "").toLowerCase();
+    const p = window.location.pathname || "";
+    if (h === "youtu.be") return p.length > 1;
+    return p === "/watch" || p.startsWith("/watch/") || p.startsWith("/live/") || p.startsWith("/embed/");
+  }
 
-    // 3. Check srcset for maximum resolution candidate
-    const srcset = imgEl.getAttribute("srcset");
-    if (srcset) {
-      try {
-        const candidates = srcset.split(",").map((s) => s.trim()).filter(Boolean);
-        let bestUrl = null;
-        let maxVal = -1;
-        for (const cand of candidates) {
-          const parts = cand.split(/\s+/);
-          const url = parts[0];
-          let val = 1;
-          if (parts[1]) {
-            if (parts[1].endsWith("w")) {
-              val = parseInt(parts[1], 10) || 1;
-            } else if (parts[1].endsWith("x")) {
-              val = (parseFloat(parts[1]) || 1) * 1000;
-            }
-          }
-          if (val > maxVal) {
-            maxVal = val;
-            bestUrl = url;
-          }
-        }
-        if (bestUrl && !bestUrl.startsWith("data:")) {
-          return bestUrl;
-        }
-      } catch (err) {}
-    }
+  function isYouTubeShortsPage() {
+    if (!isYouTubeHost()) return false;
+    return (window.location.pathname || "").startsWith("/shorts/");
+  }
 
-    // 4. Default to currentSrc or src
-    let src = imgEl.currentSrc || imgEl.src;
-    if (!src || src.startsWith("data:")) return null;
+  function isYouTubeAllowedPage() {
+    return isYouTubeWatchPage() || isYouTubeShortsPage();
+  }
 
-    // 5. Platform-specific CDN upgrades to get original full resolution
+  function isYouTubeExcludedTarget(el) {
+    if (!el || !el.closest) return false;
     try {
-      const u = new URL(src);
+      return Boolean(el.closest(YT_EXCLUDED_SELECTOR));
+    } catch (e) {
+      return false;
+    }
+  }
 
-      // Twitter / X: replace name=small/medium/900x900 with name=orig
-      if (u.hostname.includes("twimg.com") && u.searchParams.has("name")) {
-        u.searchParams.set("name", "orig");
-        return u.href;
-      }
+  function isVideoPlatformHost() {
+    const h = (window.location.hostname || "").toLowerCase();
+    return (
+      isYouTubeHost() ||
+      h.includes("tiktok.com") ||
+      h.includes("vimeo.com") ||
+      h.includes("twitch.tv") ||
+      h.includes("kick.com") ||
+      h.includes("dailymotion.com") ||
+      h.includes("bilibili.com") ||
+      h.includes("instagram.com") ||
+      h.includes("facebook.com") ||
+      h.includes("fb.watch") ||
+      h === "x.com" ||
+      h.endsWith(".x.com") ||
+      h.includes("twitter.com") ||
+      h.includes("reddit.com")
+    );
+  }
 
-      // Pinterest: replace /236x/ or /474x/ or /736x/ with /originals/
-      if (u.hostname.includes("pinimg.com")) {
-        const pMatch = u.pathname.match(/\/\d+x\//);
-        if (pMatch) {
-          u.pathname = u.pathname.replace(pMatch[0], "/originals/");
-          return u.href;
-        }
-      }
-
-      // Reddit: replace preview.redd.it with i.redd.it and strip query params
-      if (u.hostname.includes("preview.redd.it") || u.hostname.includes("external-preview.redd.it")) {
-        u.hostname = "i.redd.it";
-        u.search = "";
-        return u.href;
-      }
-
-      // Wikimedia / Wikipedia: strip /thumb/ and thumbnail filename
-      if (u.hostname.includes("upload.wikimedia.org") && u.pathname.includes("/thumb/")) {
-        const parts = u.pathname.split("/");
-        const thumbIdx = parts.indexOf("thumb");
-        if (thumbIdx !== -1) {
-          parts.splice(thumbIdx, 1);
-          parts.pop();
-          u.pathname = parts.join("/");
-          return u.href;
-        }
-      }
-
-      // Unsplash: remove &w=... and &h=... limits, keep full quality
-      if (u.hostname.includes("images.unsplash.com")) {
-        u.searchParams.delete("w");
-        u.searchParams.delete("h");
-        u.searchParams.set("q", "100");
-        return u.href;
-      }
-
-      // WordPress / Jetpack: remove resize query params
-      if (u.searchParams.has("resize") || u.searchParams.has("w")) {
-        u.searchParams.delete("resize");
-        u.searchParams.delete("w");
-        u.searchParams.delete("h");
-        return u.href;
-      }
-
-      // WordPress thumbnail suffix in path (e.g. image-300x200.jpg -> image.jpg)
-      const wpThumbMatch = u.pathname.match(/^(.+)-\d+x\d+(\.[a-zA-Z0-9]+)$/);
-      if (wpThumbMatch) {
-        u.pathname = wpThumbMatch[1] + wpThumbMatch[2];
-        return u.href;
-      }
-
-      // Google / Blogspot (e.g. /s320/ or /w400-h300/ -> /s0/ for original)
-      const gMatch = u.pathname.match(/\/(s\d+|w\d+-h\d+)(-c)?\//);
-      if (gMatch && (u.hostname.includes("googleusercontent.com") || u.hostname.includes("ggpht.com") || u.hostname.includes("blogger.com"))) {
-        u.pathname = u.pathname.replace(gMatch[0], "/s0/");
-        return u.href;
+  function isElementVisiblyRendered(el) {
+    if (!el || !document.documentElement.contains(el)) return false;
+    if (el.hidden) return false;
+    if (el.closest && el.closest("[hidden]")) return false;
+    try {
+      const cs = window.getComputedStyle(el);
+      if (cs) {
+        if (cs.display === "none" || cs.visibility === "hidden") return false;
+        if (cs.opacity !== "" && parseFloat(cs.opacity) <= 0.02) return false;
       }
     } catch (e) {}
+    const r = el.getBoundingClientRect();
+    return Boolean(r && r.width > 0 && r.height > 0);
+  }
 
-    return src;
+  function isMediaRectVisibleInViewport(rect, isAudio = false) {
+    if (!rect) return false;
+    const minW = isAudio ? 80 : 180;
+    const minH = isAudio ? 24 : 120;
+    if (rect.width < minW || rect.height < minH) return false;
+    if (rect.bottom < 80 || rect.top > window.innerHeight - 80) return false;
+    if (rect.right < 20 || rect.left > window.innerWidth - 20) return false;
+    const visibleH = Math.min(rect.bottom, window.innerHeight) - Math.max(rect.top, 0);
+    const visibleW = Math.min(rect.right, window.innerWidth) - Math.max(rect.left, 0);
+    return visibleH >= (isAudio ? 20 : 60) && visibleW >= 80;
+  }
+
+  function isFullscreenActive() {
+    try {
+      if (
+        document.fullscreenElement ||
+        document.webkitFullscreenElement ||
+        document.mozFullScreenElement ||
+        document.msFullscreenElement
+      ) {
+        return true;
+      }
+      if (isYouTubeHost()) {
+        const player = document.querySelector("#movie_player");
+        if (player && player.classList && player.classList.contains("ytp-fullscreen")) {
+          return true;
+        }
+        if (document.querySelector("ytd-watch-flexy[fullscreen]")) {
+          return true;
+        }
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  function resolveMediaPair(el) {
+    if (!el) return { video: null, audio: null, container: null };
+    if (el.tagName === "AUDIO") {
+      return { video: null, audio: el, container: el.parentElement || null };
+    }
+    if (el.tagName === "VIDEO") {
+      const container =
+        (el.closest &&
+          el.closest("#movie_player, ytd-reel-video-renderer, .html5-video-player, " + PLAYER_LIBRARY_SELECTOR)) ||
+        el.parentElement ||
+        null;
+      return { video: el, audio: null, container };
+    }
+    const video = el.querySelector ? el.querySelector("video") : null;
+    return { video, audio: null, container: el };
+  }
+
+  function hasMediaSource(mediaEl) {
+    if (!mediaEl) return false;
+    if (mediaEl.currentSrc || mediaEl.src) return true;
+    return Boolean(mediaEl.querySelector && mediaEl.querySelector("source[src]"));
+  }
+
+  function isLiveMedia(video, container) {
+    if (video && video.duration === Infinity) return true;
+
+    const scope =
+      (container && container.closest && container.closest("#movie_player, ytd-reel-video-renderer")) ||
+      container ||
+      (video ? video.parentElement : null);
+
+    if (isYouTubeHost()) {
+      if (scope && scope.classList && (scope.classList.contains("ytp-live") || scope.classList.contains("ytp-live-dvr"))) {
+        return true;
+      }
+      if (scope && scope.querySelector) {
+        const liveBadge = scope.querySelector(".ytp-live-badge");
+        if (liveBadge && isElementVisiblyRendered(liveBadge)) return true;
+
+        const offlineSlate = scope.querySelector(".ytp-offline-slate");
+        if (offlineSlate && isElementVisiblyRendered(offlineSlate)) return true;
+
+        const shortsLive = scope.querySelector(
+          '[overlay-style="LIVE"], [overlay-style="live"], .badge-style-type-live-now, .badge-style-type-live-now-alternate, [data-is-live="true"]'
+        );
+        if (shortsLive && isElementVisiblyRendered(shortsLive)) return true;
+      }
+      if (isYouTubeWatchPage()) {
+        const watchMeta = document.querySelector("ytd-watch-metadata");
+        if (watchMeta && watchMeta.querySelector) {
+          const watchLive = watchMeta.querySelector(
+            '[overlay-style="LIVE"], [overlay-style="live"], .badge-style-type-live-now, .badge-style-type-live-now-alternate'
+          );
+          if (watchLive && isElementVisiblyRendered(watchLive)) return true;
+        }
+      }
+    }
+
+    if (scope && scope.classList) {
+      if (
+        scope.classList.contains("vjs-live") ||
+        scope.classList.contains("jw-flag-live") ||
+        scope.classList.contains("plyr--is-live")
+      ) {
+        return true;
+      }
+      if (scope.querySelector) {
+        const vjsCtrl = scope.querySelector(".vjs-live-control:not(.vjs-hidden)");
+        if (vjsCtrl && isElementVisiblyRendered(vjsCtrl)) return true;
+      }
+    }
+
+    const host = (window.location.hostname || "").toLowerCase();
+    if (host.includes("tiktok.com")) {
+      if ((window.location.pathname || "").includes("/live")) return true;
+      if (scope && scope.querySelector) {
+        const ttLive = scope.querySelector('[data-e2e="live-badge"]');
+        if (ttLive && isElementVisiblyRendered(ttLive)) return true;
+      }
+    }
+
+    if (host.includes("twitch.tv") && !(window.location.pathname || "").startsWith("/videos/")) {
+      const twLive = document.querySelector('[data-a-target="player-overlay-live-badge"], .tw-channel-status-text-indicator');
+      if (twLive && isElementVisiblyRendered(twLive)) return true;
+    }
+
+    return false;
+  }
+
+  function hasInteractivePlayerControls(container) {
+    if (!container) return false;
+    try {
+      if (container.closest && container.closest(PLAYER_LIBRARY_SELECTOR)) {
+        return true;
+      }
+      if (container.querySelector) {
+        if (container.querySelector('[role="slider"], .vjs-control-bar, .plyr__controls, .jw-controls')) {
+          return true;
+        }
+        const buttons = container.querySelectorAll ? container.querySelectorAll("button[aria-label]") : [];
+        for (const btn of buttons) {
+          const lbl = (btn.getAttribute("aria-label") || "").toLowerCase();
+          if (
+            lbl.includes("play") ||
+            lbl.includes("pause") ||
+            lbl.includes("mute") ||
+            lbl.includes("volume") ||
+            lbl.includes("putar") ||
+            lbl.includes("jeda") ||
+            lbl.includes("bisu")
+          ) {
+            return true;
+          }
+        }
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  function isDecorativeOrInvalidVideo(video, container, requirePlaying = false) {
+    if (!video || !isElementVisiblyRendered(video)) return true;
+    if (!hasMediaSource(video) && (!video.readyState || video.readyState === 0)) return true;
+
+    if (typeof video.readyState === "number" && video.readyState >= 1) {
+      if (
+        typeof video.videoWidth === "number" &&
+        typeof video.videoHeight === "number" &&
+        video.videoWidth > 0 &&
+        video.videoHeight > 0 &&
+        (video.videoWidth < 64 || video.videoHeight < 64)
+      ) {
+        return true;
+      }
+      if (typeof video.videoWidth === "number" && video.videoWidth === 0 && !video.controls) {
+        return true;
+      }
+    }
+
+    if (video.closest && video.closest('ins.adsbygoogle, [id^="google_ads"], [data-ad], [data-ad-slot]')) {
+      return true;
+    }
+
+    if (!isVideoPlatformHost() && !video.controls) {
+      const ariaHidden = video.getAttribute && video.getAttribute("aria-hidden") === "true";
+      const role = video.getAttribute ? (video.getAttribute("role") || "").toLowerCase() : "";
+      if (ariaHidden || role === "presentation" || role === "none") return true;
+
+      try {
+        const cs = window.getComputedStyle(video);
+        if (cs && cs.pointerEvents === "none" && video.muted && !hasInteractivePlayerControls(container)) {
+          return true;
+        }
+      } catch (e) {}
+
+      if (video.closest && video.closest("header, nav, footer, a.logo, .logo, #logo, .navbar-brand")) {
+        return true;
+      }
+
+      const sig = (
+        (video.className || "") +
+        " " +
+        (video.id || "") +
+        " " +
+        (container && container.tagName !== "BODY" ? (container.className || "") + " " + (container.id || "") : "")
+      ).toLowerCase();
+      if (
+        sig.includes("bg-video") ||
+        sig.includes("background-video") ||
+        sig.includes("hero-bg") ||
+        sig.includes("ambient") ||
+        sig.includes("logo-video") ||
+        sig.includes("animated-logo") ||
+        sig.includes("mascot") ||
+        sig.includes("lottie")
+      ) {
+        return true;
+      }
+
+      if (video.muted && video.loop && !hasInteractivePlayerControls(container)) {
+        return true;
+      }
+      if (
+        video.muted &&
+        video.autoplay &&
+        Number.isFinite(video.duration) &&
+        video.duration > 0 &&
+        video.duration <= 6 &&
+        !hasInteractivePlayerControls(container)
+      ) {
+        return true;
+      }
+    }
+
+    if (requirePlaying && !isYouTubeHost()) {
+      if (video.paused || video.ended) return true;
+      if (typeof video.readyState === "number" && video.readyState < 2) return true;
+    }
+
+    return false;
+  }
+
+  function isPlayableAudio(audio, requirePlaying = false) {
+    if (!audio || !isElementVisiblyRendered(audio)) return false;
+    const r = audio.getBoundingClientRect();
+    if (!isMediaRectVisibleInViewport(r, true)) return false;
+    if (!hasMediaSource(audio) && (!audio.readyState || audio.readyState === 0)) return false;
+    if (requirePlaying) {
+      return !audio.paused && !audio.ended;
+    }
+    return Boolean(audio.controls || !audio.paused);
+  }
+
+  function isEligibleMediaTarget(el, opts = {}) {
+    const requirePlaying = Boolean(opts.requirePlaying);
+    if (!el || isFullscreenActive() || isSiteOrPageBlocked()) return false;
+    if (!isElementVisiblyRendered(el)) return false;
+
+    if (isYouTubeHost()) {
+      if (!isYouTubeAllowedPage()) return false;
+      if (isYouTubeExcludedTarget(el)) return false;
+
+      const { video, container } = resolveMediaPair(el);
+      if (!video || !isElementVisiblyRendered(video)) return false;
+      if (isYouTubeExcludedTarget(video)) return false;
+
+      if (isYouTubeShortsPage()) {
+        const reel = el.closest ? el.closest("ytd-reel-video-renderer") : null;
+        if (!reel || isYouTubeExcludedTarget(reel)) return false;
+        const activeMarked = document.querySelector("ytd-reel-video-renderer[is-active]");
+        if (activeMarked && reel !== activeMarked) return false;
+      } else {
+        const player = (container && container.id === "movie_player") ? container : (el.closest ? el.closest("#movie_player") : null);
+        if (!player || isYouTubeExcludedTarget(player)) return false;
+        if (player.closest && player.closest("ytd-watch-flexy[hidden]")) return false;
+        if ((window.location.pathname || "").startsWith("/embed/") && video.paused) return false;
+      }
+
+      if (!isMediaRectVisibleInViewport(el.getBoundingClientRect(), false)) return false;
+      if (!isMediaRectVisibleInViewport(video.getBoundingClientRect(), false)) return false;
+      if (isLiveMedia(video, container || el)) return false;
+      if (!hasMediaSource(video) && (!video.readyState || video.readyState === 0)) return false;
+      return true;
+    }
+
+    const { video, audio, container } = resolveMediaPair(el);
+    if (audio) return isPlayableAudio(audio, requirePlaying);
+    if (!video) return false;
+    if (!isMediaRectVisibleInViewport(el.getBoundingClientRect(), false)) return false;
+    if (!isMediaRectVisibleInViewport(video.getBoundingClientRect(), false)) return false;
+    if (isLiveMedia(video, container)) return false;
+    if (isDecorativeOrInvalidVideo(video, container, requirePlaying)) return false;
+    if (!requirePlaying && !isVideoPlatformHost() && video.paused && !video.controls && !hasInteractivePlayerControls(container)) {
+      return false;
+    }
+    return true;
+  }
+
+  function isPointInsideRect(x, y, rect, pad = 2) {
+    if (!rect || typeof x !== "number" || typeof y !== "number") return false;
+    return x >= rect.left - pad && x <= rect.right + pad && y >= rect.top - pad && y <= rect.bottom + pad;
   }
 
   function getTikTokVideoUrl(videoEl, container) {
@@ -1339,20 +1630,48 @@
     return docTitle.replace(/[\\/:*?"<>|]/g, "_").slice(0, 60);
   }
 
-  // 1. Mouseover listener: attach panel to media/player on hover (IDM behavior)
+  function findHoverWrapperVideo(el, clientX, clientY) {
+    if (!el || !el.closest) return null;
+    const sel = PLAYER_LIBRARY_SELECTOR + ', div[class*="video"], div[class*="player"], [class*="video-container"]';
+    let cur = el.closest(sel);
+    let hops = 0;
+    while (cur && cur !== document.body && hops < 5) {
+      const video = cur.querySelector ? cur.querySelector("video") : null;
+      if (video && isPointInsideRect(clientX, clientY, video.getBoundingClientRect())) {
+        return { wrapper: cur, video };
+      }
+      cur = cur.parentElement && cur.parentElement.closest ? cur.parentElement.closest(sel) : null;
+      hops++;
+    }
+    return null;
+  }
+
+  // 1. Mouseover listener: attach panel to valid video/audio player on hover
   document.addEventListener(
     "mouseover",
     (e) => {
       const el = e.target;
-      if (!el) return;
+      if (!el || isFullscreenActive() || isSiteOrPageBlocked()) return;
 
-      // Special handling for YouTube
-      if (window.location.hostname.includes("youtube.com") || window.location.hostname.includes("youtu.be")) {
-        if (el.tagName === "VIDEO" || (el.closest && el.closest("#movie_player, .html5-video-player"))) {
-          const player = el.closest("#movie_player, .html5-video-player") || el;
-          positionPanelOnElement(player, null, window.location.href, document.title);
+      // Strict YouTube handling: ONLY clicked /watch or /shorts/, never feed/sidebar/endscreen thumbnails or live
+      if (isYouTubeHost()) {
+        if (!isYouTubeAllowedPage() || isYouTubeExcludedTarget(el)) return;
+
+        if (isYouTubeShortsPage()) {
+          const reel = el.closest ? el.closest("ytd-reel-video-renderer") : null;
+          if (!reel) return;
+          const video = reel.querySelector("video");
+          if (video && isEligibleMediaTarget(video, { requirePlaying: false })) {
+            positionPanelOnElement(video, null, window.location.href, document.title);
+          }
           return;
         }
+
+        const player = el.closest ? el.closest("#movie_player") : null;
+        if (player && isEligibleMediaTarget(player, { requirePlaying: false })) {
+          positionPanelOnElement(player, null, window.location.href, document.title);
+        }
+        return;
       }
 
       // Special handling for TikTok Web
@@ -1364,7 +1683,7 @@
           );
         if (tiktokContainer) {
           const video = tiktokContainer.querySelector("video");
-          if (video) {
+          if (video && isEligibleMediaTarget(video, { requirePlaying: false })) {
             const targetUrl = getTikTokVideoUrl(video, tiktokContainer);
             const title = getTikTokVideoTitle(tiktokContainer);
             positionPanelOnElement(video, null, targetUrl, title);
@@ -1373,47 +1692,25 @@
         }
       }
 
-      // Generic container containing video (handles transparent overlay masks on video players)
-      if (el.tagName !== "VIDEO" && el.closest) {
-        const videoWrapper = el.closest('div[class*="video"], div[class*="player"], div[data-e2e*="video"], [class*="video-container"]');
-        if (videoWrapper) {
-          const video = videoWrapper.querySelector("video");
-          if (video && video.getBoundingClientRect().width > 100) {
-            const targetUrl = (window.location.hostname.includes("tiktok.com"))
-              ? getTikTokVideoUrl(video, videoWrapper)
-              : (video.currentSrc || video.src || window.location.href);
-            positionPanelOnElement(video, null, targetUrl, document.title);
-            return;
-          }
+      // Generic container containing video (handles transparent overlay masks over the video box itself)
+      if (el.tagName !== "VIDEO" && el.tagName !== "AUDIO" && el.closest) {
+        const hit = findHoverWrapperVideo(el, e.clientX, e.clientY);
+        if (hit && isEligibleMediaTarget(hit.video, { requirePlaying: false })) {
+          const targetUrl = window.location.hostname.includes("tiktok.com")
+            ? getTikTokVideoUrl(hit.video, hit.wrapper)
+            : (hit.video.currentSrc || hit.video.src || window.location.href);
+          positionPanelOnElement(hit.video, null, targetUrl, document.title);
+          return;
         }
       }
 
       if (el.tagName === "VIDEO") {
-        positionPanelOnElement(el, null, el.currentSrc || el.src, document.title);
-      } else if (el.closest && el.closest("#movie_player, .html5-video-player")) {
-        const player = el.closest("#movie_player, .html5-video-player");
-        const video = player.querySelector("video");
-        if (video) {
-          positionPanelOnElement(player, null, window.location.href, document.title);
+        if (isEligibleMediaTarget(el, { requirePlaying: false })) {
+          positionPanelOnElement(el, null, el.currentSrc || el.src || window.location.href, document.title);
         }
       } else if (el.tagName === "AUDIO") {
-        positionPanelOnElement(el, null, el.currentSrc || el.src, document.title);
-      } else if (el.tagName === "IMG") {
-        const rect = el.getBoundingClientRect();
-        if (rect.width >= 160 && rect.height >= 120) {
-          const imgSrc = getHighestResImageUrl(el);
-          if (imgSrc) {
-            let imgTitle = (el.alt || el.title || "").trim();
-            if (!imgTitle || imgTitle.length < 3) {
-              try {
-                const u = new URL(imgSrc);
-                const pathPart = u.pathname.split("/").filter(Boolean).pop();
-                if (pathPart) imgTitle = decodeURIComponent(pathPart.split("?")[0]);
-              } catch (err) {}
-            }
-            if (!imgTitle) imgTitle = "gambar";
-            positionPanelOnElement(el, null, imgSrc, imgTitle);
-          }
+        if (isEligibleMediaTarget(el, { requirePlaying: false })) {
+          positionPanelOnElement(el, null, el.currentSrc || el.src || window.location.href, document.title);
         }
       }
     },
@@ -1423,16 +1720,16 @@
   document.addEventListener(
     "mouseout",
     (e) => {
-      const el = e.target;
-      if (
-        el &&
-        (el.tagName === "VIDEO" ||
-          el.tagName === "AUDIO" ||
-          el.tagName === "IMG" ||
-          (el.closest && el.closest("#movie_player, .html5-video-player")))
-      ) {
-        scheduleHide();
+      if (!activeMediaEl || !panel || panel.style.display === "none") return;
+      const rel = e.relatedTarget;
+      if (rel && (panel.contains(rel) || activeMediaEl === rel || (activeMediaEl.contains && activeMediaEl.contains(rel)))) {
+        return;
       }
+      const container = resolveMediaPair(activeMediaEl).container;
+      if (rel && container && container.contains && container.contains(rel)) {
+        return;
+      }
+      scheduleHide();
     },
     true
   );
@@ -1454,117 +1751,185 @@
   }
 
   function getBestActiveMediaElement() {
+    if (isFullscreenActive() || isSiteOrPageBlocked()) return null;
     const vCenter = window.innerHeight / 2;
 
-    // A. TikTok Web active feed & single video handling
+    // A. TikTok Web active playing feed & single video handling
     if (window.location.hostname.includes("tiktok.com")) {
-      const tiktokVideos = Array.from(document.querySelectorAll("video")).filter((v) => {
-        const r = v.getBoundingClientRect();
-        return r.width > 80 && r.height > 100 && r.bottom > 80 && r.top < window.innerHeight - 80;
-      });
+      const tiktokVideos = Array.from(document.querySelectorAll("video")).filter((v) =>
+        isEligibleMediaTarget(v, { requirePlaying: true })
+      );
       if (tiktokVideos.length > 0) {
-        const playing = tiktokVideos.find((v) => !v.paused && v.currentTime > 0);
-        if (playing) return playing;
-        const centered = findElementClosestToCenter(tiktokVideos, vCenter);
-        if (centered) return centered;
-        return tiktokVideos[0];
+        return findElementClosestToCenter(tiktokVideos, vCenter) || tiktokVideos[0];
       }
+      if (window.location.pathname.includes("/video/")) {
+        const single = Array.from(document.querySelectorAll("video")).find((v) =>
+          isEligibleMediaTarget(v, { requirePlaying: false })
+        );
+        if (single) return single;
+      }
+      return null;
     }
 
-    // B. YouTube Shorts handling (dynamic reel feed)
-    if (window.location.pathname.includes("/shorts/")) {
-      const activeReel =
-        document.querySelector("ytd-reel-video-renderer[is-active]") ||
-        document.querySelector("ytd-shorts [is-active]");
-      if (activeReel) {
-        const video = activeReel.querySelector("video");
-        if (video) {
-          const r = video.getBoundingClientRect();
-          if (r.width > 80 && r.height > 80 && r.bottom > 80 && r.top < window.innerHeight - 80) {
+    // B. YouTube Shorts handling (strictly on /shorts/ path, never thumbnails/live)
+    if (isYouTubeHost()) {
+      if (isYouTubeShortsPage()) {
+        const activeReel = document.querySelector("ytd-reel-video-renderer[is-active]");
+        if (activeReel) {
+          const video = activeReel.querySelector("video");
+          if (video && isEligibleMediaTarget(video, { requirePlaying: false })) {
             return video;
           }
+          return null;
         }
+        const reels = Array.from(document.querySelectorAll("ytd-reel-video-renderer")).filter((reel) => {
+          const v = reel.querySelector("video");
+          return v && isEligibleMediaTarget(v, { requirePlaying: false });
+        });
+        const centerReel = findElementClosestToCenter(reels, vCenter);
+        return centerReel ? centerReel.querySelector("video") : null;
       }
-      const reels = Array.from(document.querySelectorAll("ytd-reel-video-renderer, ytd-shorts"));
-      const centerReel = findElementClosestToCenter(reels, vCenter);
-      if (centerReel) {
-        const video = centerReel.querySelector("video");
-        if (video) return video;
-      }
-    }
 
-    // C. General YouTube main player
-    if (window.location.hostname.includes("youtube.com") || window.location.hostname.includes("youtu.be")) {
-      const player = document.querySelector("#movie_player, .html5-video-player");
-      const video = player ? player.querySelector("video") : null;
-      if (video && !video.paused) {
-        const rect = player.getBoundingClientRect();
-        if (rect.width > 100 && rect.height > 100 && rect.bottom > 80 && rect.top < window.innerHeight - 80) {
+      if (isYouTubeWatchPage()) {
+        const player =
+          document.querySelector("ytd-watch-flexy:not([hidden]) #movie_player") ||
+          document.querySelector("#player #movie_player") ||
+          document.getElementById("movie_player");
+        if (player && isEligibleMediaTarget(player, { requirePlaying: false })) {
           return player;
         }
       }
+      return null;
     }
 
-    // D. Any video actively playing on screen
-    const allVideos = Array.from(document.querySelectorAll("video")).filter((v) => {
-      const r = v.getBoundingClientRect();
-      return r.width > 100 && r.height > 80 && r.bottom > 80 && r.top < window.innerHeight - 80;
-    });
-    const playingVideo = allVideos.find((v) => !v.paused && v.currentTime > 0);
-    if (playingVideo) return playingVideo;
-
-    if (allVideos.length > 0) {
-      const centered = findElementClosestToCenter(allVideos, vCenter);
-      if (centered) return centered;
+    // C. General websites: ONLY actively playing, non-decorative, non-live videos
+    const playingVideos = Array.from(document.querySelectorAll("video")).filter((v) =>
+      isEligibleMediaTarget(v, { requirePlaying: true })
+    );
+    if (playingVideos.length > 0) {
+      return findElementClosestToCenter(playingVideos, vCenter) || playingVideos[0];
     }
 
     return null;
   }
 
-  // 2. Event listener when media starts playing
-  document.addEventListener(
-    "play",
-    (e) => {
-      const el = e.target;
-      if (el && el.tagName === "VIDEO") {
-        const rect = el.getBoundingClientRect();
-        // Ignore play events from off-screen pre-buffering videos (common in Shorts/TikTok feeds)
-        if (rect.bottom < 80 || rect.top > window.innerHeight - 80) return;
+  // 2. Event listener when media starts playing or switches live/duration state
+  function handleMediaPlaybackEvent(e) {
+    const el = e.target;
+    if (!el) return;
 
-        let targetUrl = el.currentSrc || el.src;
-        if (window.location.hostname.includes("youtube.com") || window.location.hostname.includes("youtu.be")) {
-          targetUrl = window.location.href;
-        } else if (window.location.hostname.includes("tiktok.com")) {
-          const container = el.closest && el.closest(
+    if (isFullscreenActive() || isSiteOrPageBlocked()) {
+      hidePanelNow();
+      return;
+    }
+
+    if (el.tagName === "VIDEO") {
+      if (isYouTubeHost()) {
+        checkShortsAndVideos();
+        return;
+      }
+
+      const targetEl = el;
+      if (!isEligibleMediaTarget(targetEl, { requirePlaying: false })) {
+        if (activeMediaEl === targetEl || (activeMediaEl && activeMediaEl.contains && activeMediaEl.contains(targetEl))) {
+          hidePanelNow();
+        }
+        return;
+      }
+
+      let targetUrl = targetEl.currentSrc || targetEl.src || window.location.href;
+      let targetTitle = document.title;
+      if (window.location.hostname.includes("tiktok.com")) {
+        const container =
+          targetEl.closest &&
+          targetEl.closest(
             'div[data-e2e="feed-item"], div[data-e2e="recommend-list-item-container"], div[class*="DivVideoContainer"], div[class*="DivPlayerContainer"], div[data-e2e="user-post-item"], div[class*="DivBasicPlayerWrapper"]'
           );
-          targetUrl = getTikTokVideoUrl(el, container);
-        }
-        positionPanelOnElement(el, null, targetUrl, document.title);
-      } else if (el && el.tagName === "AUDIO") {
-        positionPanelOnElement(el, null, el.currentSrc || el.src, document.title);
+        targetUrl = getTikTokVideoUrl(targetEl, container);
+        targetTitle = getTikTokVideoTitle(container);
       }
-    },
-    true
-  );
-
-  // 3. Listener from background network sniffer (HLS/MP4 streams detected)
-  chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-    if (msg.action === "media_detected" && msg.url) {
-      // Prioritize the currently visible active media element instead of blind document.querySelector("video")
-      const v = (activeMediaEl && document.documentElement.contains(activeMediaEl)) ? activeMediaEl : getBestActiveMediaElement();
-      if (v) {
-        const r = v.getBoundingClientRect();
-        if (r.width > 80 && r.height > 60 && r.bottom > 80 && r.top < window.innerHeight - 80) {
-          positionPanelOnElement(v, null, msg.url, document.title);
-        }
+      positionPanelOnElement(targetEl, null, targetUrl, targetTitle);
+    } else if (el.tagName === "AUDIO") {
+      if (isYouTubeHost()) return;
+      if (isEligibleMediaTarget(el, { requirePlaying: false })) {
+        positionPanelOnElement(el, null, el.currentSrc || el.src || window.location.href, document.title);
       }
-      sendResponse({ status: "ok" });
     }
+  }
+
+  document.addEventListener("play", handleMediaPlaybackEvent, true);
+  document.addEventListener("playing", handleMediaPlaybackEvent, true);
+  document.addEventListener("durationchange", handleMediaPlaybackEvent, true);
+
+  function handleFullscreenChange() {
+    if (isFullscreenActive()) {
+      hidePanelNow();
+    } else {
+      checkShortsAndVideos();
+    }
+  }
+
+  document.addEventListener("fullscreenchange", handleFullscreenChange);
+  document.addEventListener("webkitfullscreenchange", handleFullscreenChange);
+  document.addEventListener("mozfullscreenchange", handleFullscreenChange);
+  document.addEventListener("MSFullscreenChange", handleFullscreenChange);
+
+  let lastKnownHref = window.location.href;
+  function handleNavigationReset() {
+    lastKnownHref = window.location.href;
+    hidePanelNow();
+  }
+  window.addEventListener("yt-navigate-start", handleNavigationReset);
+  window.addEventListener("yt-navigate-finish", () => {
+    handleNavigationReset();
+    checkShortsAndVideos();
+  });
+  window.addEventListener("popstate", () => {
+    handleNavigationReset();
+    checkShortsAndVideos();
+  });
+  window.addEventListener("hashchange", () => {
+    handleNavigationReset();
+    checkShortsAndVideos();
   });
 
-  // 4. Dedicated active tracker for YouTube Shorts, Reels, and ongoing video playback
+  // 3. Listener from background network sniffer (HLS/MP4 streams detected)
+  if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage) {
+    chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+      if (msg && msg.action === "media_detected" && msg.url) {
+        if (isFullscreenActive() || isSiteOrPageBlocked()) {
+          hidePanelNow();
+          if (sendResponse) sendResponse({ status: "ignored" });
+          return;
+        }
+        if (isYouTubeHost() || window.location.hostname.includes("tiktok.com")) {
+          checkShortsAndVideos();
+          if (sendResponse) sendResponse({ status: "ok" });
+          return;
+        }
+        const v =
+          activeMediaEl && document.documentElement.contains(activeMediaEl) && isEligibleMediaTarget(activeMediaEl, { requirePlaying: true })
+            ? activeMediaEl
+            : getBestActiveMediaElement();
+        if (v) {
+          positionPanelOnElement(v, null, msg.url, document.title);
+        }
+        if (sendResponse) sendResponse({ status: "ok" });
+      }
+    });
+  }
+
+  // 4. Dedicated active tracker for YouTube Watch/Shorts, TikTok, and playing videos
   function checkShortsAndVideos() {
+    if (window.location.href !== lastKnownHref) {
+      lastKnownHref = window.location.href;
+      hidePanelNow();
+    }
+
+    if (isFullscreenActive() || isSiteOrPageBlocked()) {
+      hidePanelNow();
+      return;
+    }
     if (isDragging) return;
 
     // A. TikTok Web active feed & single video handling
@@ -1578,40 +1943,33 @@
         const targetUrl = getTikTokVideoUrl(activeTiktok, container);
         const title = getTikTokVideoTitle(container);
         positionPanelOnElement(activeTiktok, null, targetUrl, title);
-        return;
+      } else if (activeMediaEl && !isEligibleMediaTarget(activeMediaEl, { requirePlaying: false })) {
+        hidePanelNow();
       }
+      return;
     }
 
-    // B. YouTube Shorts handling (dynamic reel feed)
-    if (window.location.pathname.includes("/shorts/")) {
-      const video = getBestActiveMediaElement();
-      if (video) {
-        positionPanelOnElement(video, null, window.location.href, document.title);
-        return;
+    // B. Strict YouTube handling (/watch and /shorts/ only, never home/feed thumbnails or live)
+    if (isYouTubeHost()) {
+      const ytTarget = getBestActiveMediaElement();
+      if (ytTarget) {
+        positionPanelOnElement(ytTarget, null, window.location.href, document.title);
+      } else {
+        hidePanelNow();
       }
+      return;
     }
 
-    // C. General YouTube main player
-    if (window.location.hostname.includes("youtube.com") || window.location.hostname.includes("youtu.be")) {
-      const player = document.querySelector("#movie_player, .html5-video-player");
-      const video = player ? player.querySelector("video") : null;
-      if (video && !video.paused) {
-        const rect = player.getBoundingClientRect();
-        if (rect.width > 100 && rect.height > 100 && rect.bottom > 80 && rect.top < window.innerHeight - 80) {
-          positionPanelOnElement(player, null, window.location.href, document.title);
-          return;
-        }
-      }
-    }
-
-    // D. Any video actively playing on screen
+    // C. General websites: actively playing valid non-live, non-decorative video
     const playingVideo = getBestActiveMediaElement();
     if (playingVideo) {
       const targetUrl = playingVideo.currentSrc || playingVideo.src || window.location.href;
       positionPanelOnElement(playingVideo, null, targetUrl, document.title);
+    } else if (activeMediaEl && !isEligibleMediaTarget(activeMediaEl, { requirePlaying: false })) {
+      hidePanelNow();
     }
   }
 
-  // Poll every 500ms to keep button permanently attached to active media without auto-hiding
+  // Poll every 500ms to keep button cleanly synchronized with eligible active media
   setInterval(checkShortsAndVideos, 500);
 })();
