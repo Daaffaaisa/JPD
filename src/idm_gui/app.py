@@ -8022,7 +8022,7 @@ class IDMGUIApp:
         if not self.settings.get_show_complete_dialog():
             self._complete_queue.clear()
             return
-        if self._is_blocking_modal_open() or getattr(self, "_minimized_to_tray", False):
+        if self._is_blocking_modal_open():
             self._schedule_complete_pump(200)
             return
 

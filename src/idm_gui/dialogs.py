@@ -1447,7 +1447,7 @@ class DownloadProgressDialog:
 
         win_w = scale_px(620, scale=s)
         self._expanded_h = scale_px(672, scale=s)
-        self._collapsed_h = scale_px(406, scale=s)
+        self._collapsed_h = scale_px(438, scale=s)
 
         init_pct = 38 if self.preview_demo else 0
         self.top.title(f"{init_pct}% \u00b7 {self.filename}")
@@ -1977,7 +1977,9 @@ class DownloadProgressDialog:
             self.detail_frame.grid_remove()
             self.btn_toggle.config(text=tr("prog_toggle_show"), icon="chevron_down")
             self.show_details = False
-            self.top.geometry(f"{win_w}x{self._collapsed_h}")
+            self.top.update_idletasks()
+            req_h = max(self._collapsed_h, self._root_panel.winfo_reqheight() + scale_px(8, scale=s))
+            self.top.geometry(f"{win_w}x{req_h}")
         else:
             self.detail_frame.grid()
             self.btn_toggle.config(text=tr("prog_toggle_hide"), icon="chevron_up")
@@ -2164,7 +2166,7 @@ def _is_own_process_foreground(parent: Any = None) -> bool:
     try:
         if parent is not None and hasattr(parent, "winfo_exists") and parent.winfo_exists():
             try:
-                if parent.state() == "withdrawn":
+                if parent.state() in ("withdrawn", "iconic"):
                     return False
             except Exception:
                 pass
@@ -2486,7 +2488,19 @@ class DownloadCompleteDialog:
             self.top.lift()
             if own_fg:
                 self.top.focus_force()
-                apply_dark_titlebar(self.top)
+            elif sys.platform == "win32":
+                try:
+                    import ctypes
+                    u32 = ctypes.windll.user32
+                    hwnd_c = self.top.winfo_id()
+                    hwnd = u32.GetParent(hwnd_c) or hwnd_c
+                    # Surface notification popup cleanly above background apps WITHOUT stealing focus
+                    SWP_NOACT = 0x0002 | 0x0001 | 0x0010
+                    u32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, SWP_NOACT)
+                    u32.SetWindowPos(hwnd, -2, 0, 0, 0, 0, SWP_NOACT)
+                except Exception:
+                    pass
+            apply_dark_titlebar(self.top)
             self._shown_monotonic = time.monotonic()
         except Exception:
             pass

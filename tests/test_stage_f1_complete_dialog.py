@@ -406,18 +406,22 @@ def test_f1b_modal_queueing_concurrent_batch_orphan_prevention_tray_and_quit(tk_
         _click_widget(dlg.btn_done, dlg.top)
         assert app._complete_dialog is None
 
-        # 2. Tray minimization defers new completion dialog until restore_from_tray
+        # 2. Download completing while minimized to tray MUST show DownloadCompleteDialog immediately
+        #    without forcing main window to restore from tray.
         app.minimize_to_tray()
         app_win.update()
         t4 = _seed_completed_task(app, str(p1), 10)
         app._on_download_complete(t4, None)
-        _pump(app_win, 0.25)
-        assert app._complete_dialog is None
-        assert len(app._complete_queue) == 1
-
-        app.restore_from_tray()
         _pump(app_win, 0.15)
         assert app._complete_dialog is not None and app._complete_dialog.top.winfo_exists() == 1
+        assert app._complete_dialog.top.winfo_viewable() == 1
+        assert app_win.state() == "withdrawn"
+        assert app._complete_dialog.top.transient() == ""
+
+        app.restore_from_tray()
+        _pump(app_win, 0.12)
+        assert app._complete_dialog is not None and app._complete_dialog.top.winfo_exists() == 1
+        assert str(app._complete_dialog.top.transient()) == str(app_win)
 
         # 3. Active DownloadCompleteDialog stays non-blocking on minimize_to_tray and quits cleanly
         app.minimize_to_tray()

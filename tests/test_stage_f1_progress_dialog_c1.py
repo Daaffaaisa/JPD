@@ -151,18 +151,53 @@ def test_c1_progress_dialog_scroll_and_details_toggle(tk_root, monkeypatch):
         assert dlg.conn_table.hidden_below_count() == 4
         assert "+ 4 more" in dlg.lbl_more_conns.cget("text")
 
-        # Toggle Hide details -> collapsed height < expanded height -> Show details restores height
+        # Toggle Hide details -> collapsed height < expanded height & Show details button remains fully above footer -> Show details restores height
         expanded_h = dlg.top.winfo_height()
-        dlg._toggle_details()
+        footer_div = dlg._root_panel.grid_slaves(row=1, column=0)[0]
+        dlg.btn_toggle.event_generate("<ButtonPress-1>", x=8, y=8)
+        dlg.btn_toggle.event_generate("<ButtonRelease-1>", x=8, y=8, state=0x0100)
         dlg.top.update()
         assert dlg.show_details is False
         assert dlg.btn_toggle.cget("text") == "Show details"
+        assert dlg.btn_toggle.winfo_ismapped() == 1
         assert dlg.top.winfo_height() < expanded_h
+        assert dlg.btn_toggle.winfo_rooty() + dlg.btn_toggle.winfo_height() <= footer_div.winfo_rooty()
 
-        dlg._toggle_details()
+        dlg.btn_toggle.event_generate("<ButtonPress-1>", x=8, y=8)
+        dlg.btn_toggle.event_generate("<ButtonRelease-1>", x=8, y=8, state=0x0100)
         dlg.top.update()
         assert dlg.show_details is True
         assert dlg.btn_toggle.cget("text") == "Hide details"
         assert dlg.top.winfo_height() == expanded_h
+    finally:
+        dlg.close()
+
+
+@pytest.mark.parametrize("lang", ["id", "en"])
+@pytest.mark.parametrize("scale", [1.0, 1.25, 1.5])
+def test_c1_collapsed_toggle_button_never_clipped_across_dpi_and_lang(tk_root, monkeypatch, lang, scale):
+    settings.set_language(lang)
+    monkeypatch.setattr(dialogs_mod, "get_dpi_scale", lambda *_a, s=scale, **_kw: s)
+    monkeypatch.setattr(dw_mod, "get_dpi_scale", lambda *_a, s=scale, **_kw: s)
+    dlg = DownloadProgressDialog(
+        parent=tk_root,
+        task_id="c1_clip",
+        url="https://example.com/clip.mp4",
+        output_path=r"C:\Temp\clip.mp4",
+        total_bytes=1024 * 1024,
+        parts=8,
+        preview_demo=True,
+    )
+    dlg.top.update()
+    try:
+        footer_div = dlg._root_panel.grid_slaves(row=1, column=0)[0]
+        dlg._toggle_details()
+        dlg.top.update()
+        assert dlg.show_details is False
+        assert dlg.btn_toggle.winfo_ismapped() == 1
+        assert dlg.btn_toggle.winfo_height() >= 18
+        assert dlg.btn_toggle.winfo_rooty() + dlg.btn_toggle.winfo_height() <= footer_div.winfo_rooty()
+        expected_txt = "Tampilkan detail" if lang == "id" else "Show details"
+        assert dlg.btn_toggle.cget("text") == expected_txt
     finally:
         dlg.close()
