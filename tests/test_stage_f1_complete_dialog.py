@@ -92,7 +92,25 @@ def test_f1b_complete_dialog_ui_tokens_dpi_i18n_opaque_reduced_motion_and_dwm(tk
                         expected_bg = "#121722" if opaque else "#101521"
                         assert dlg.top.cget("bg") == expected_bg
                         assert dlg.top.cget("bg") == dlg._pal["modal"]
+                        # Exact 500px scaled width (not wider)
+                        exp_w = max(1, int(round(500 * scale)))
+                        assert dlg.top.winfo_width() == exp_w
+                        # Folder-only display (never includes filename) with full-folder tooltip
+                        assert sample.name not in dlg.lbl_path.cget("text")
+                        assert dlg._path_tip.text == dlg.folder_display
+                        # Uniform dark card & clean cyan primary (no top highlight cut) + 34/38px button heights
+                        assert dlg.btn_open.top_highlight == ""
+                        assert dlg.btn_done.total_h == max(1, int(round(34 * scale)))
+                        assert dlg.btn_folder.total_h == max(1, int(round(34 * scale)))
+                        assert dlg.btn_open.total_h == max(1, int(round(38 * scale)))
+                        # Enqueue second item to guarantee ID "Berikutnya" + EN "Next" also fit inside exact 500px*scale
+                        dlg.enqueue_item({"task_id": "q2", "title": "other.zip", "output_path": str(tmp_path / "other.zip"), "total_bytes": 123})
+                        dlg.top.update()
+                        assert dlg.top.winfo_width() == exp_w
                         # No footer clipping & single-line non-overlapping buttons
+                        assert dlg.btn_open.winfo_rootx() + dlg.btn_open.winfo_width() <= (
+                            dlg.top.winfo_rootx() + dlg.top.winfo_width() - 4
+                        )
                         assert dlg.btn_open.winfo_rooty() + dlg.btn_open.winfo_height() <= (
                             dlg.top.winfo_rooty() + dlg.top.winfo_height() + 2
                         )
@@ -102,9 +120,10 @@ def test_f1b_complete_dialog_ui_tokens_dpi_i18n_opaque_reduced_motion_and_dwm(tk
                         if sys.platform == "win32":
                             assert 20 in dwm_calls or 19 in dwm_calls
                             assert getattr(dlg.top, "_dark_titlebar_applied", False) is True
-                        # Gentle non-stealing focus on btn_open (no grab_set)
+                        # Initial programmatic focus without showing keyboard ring before Tab
                         assert dlg.top.grab_current() is None
                         assert dlg.top.focus_get() is dlg.btn_open
+                        assert dlg.btn_open._should_show_focus_ring() is False
                     finally:
                         dlg.close()
                     assert len(dlg._timers._ids) == 0
@@ -133,18 +152,22 @@ def test_f1b_complete_dialog_real_clicks_keyboard_tab_esc_and_500ms_guard(tk_roo
     tk_root.update()
     try:
         assert dlg.top.focus_get() is dlg.btn_open
+        assert dlg.btn_open._should_show_focus_ring() is False
         dlg.btn_open.event_generate("<KeyPress-Return>")
         dlg.btn_open.event_generate("<KeyPress-space>")
         dlg.top.update()
         assert opened == []
         assert dlg.top.winfo_exists() == 1
 
-        # Exact left-to-right Tab traversal across footer controls
+        # Exact left-to-right Tab traversal across footer controls AND keyboard-only focus ring becomes active
         expected_ring = [dlg.cb_dont_show._box, dlg.btn_done, dlg.btn_folder, dlg.btn_open]
         for expected in expected_ring:
             dlg.top.focus_get().event_generate("<Tab>")
             dlg.top.update()
             assert dlg.top.focus_get() is expected
+            assert getattr(dlg.top, "_focus_visible_keyboard", False) is True
+            if expected is dlg.btn_open:
+                assert dlg.btn_open._should_show_focus_ring() is True
 
         # Shift+Tab walks in exact reverse
         dlg.top.focus_get().event_generate("<Shift-Tab>")
@@ -187,6 +210,26 @@ def test_f1b_complete_dialog_real_clicks_keyboard_tab_esc_and_500ms_guard(tk_roo
     assert dlg4.top.winfo_exists() == 0
     assert closed_root == []
     assert tk_root.winfo_exists() == 1
+
+    # 3. Smart activation: focus_force ONLY when own app is foreground (still guarded for 500ms!)
+    ff_calls = []
+    orig_ff = tk.Misc.focus_force
+    monkeypatch.setattr(tk.Misc, "focus_force", lambda self: (ff_calls.append(True), orig_ff(self))[1])
+    monkeypatch.setattr(dialogs_mod, "_is_own_process_foreground", lambda *_a, **_kw: False)
+    dlg_bg = DownloadCompleteDialog(parent=tk_root, title=target.name, output_path=str(target), total_bytes=7)
+    tk_root.update()
+    assert ff_calls == []
+    dlg_bg.close()
+
+    monkeypatch.setattr(dialogs_mod, "_is_own_process_foreground", lambda *_a, **_kw: True)
+    dlg_fg = DownloadCompleteDialog(parent=tk_root, title=target.name, output_path=str(target), total_bytes=7)
+    tk_root.update()
+    assert len(ff_calls) == 1
+    assert dlg_fg.btn_open._should_show_focus_ring() is False
+    dlg_fg.btn_open.event_generate("<KeyPress-Return>")
+    dlg_fg.top.update()
+    assert opened == []  # 500ms key guard protects even when activated!
+    dlg_fg.close()
 
 
 def test_f1b_complete_dialog_missing_file_inline_notice_and_nearest_folder(tk_root, tmp_path, monkeypatch):

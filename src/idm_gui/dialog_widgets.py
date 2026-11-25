@@ -18,46 +18,64 @@ from idm_gui.theme import (
     MODAL_GLASS_RGBA,
     MODAL_BORDER_RGBA,
     Tooltip,
+    composite_rgba_hex,
+    dialog_font,
     draw_round_rectangle,
     get_dpi_scale,
     get_hd_icon_image,
     interpolate_color,
+    is_keyboard_focus_visible,
     is_opaque_mode,
     is_reduced_motion,
+    mark_focus_visible,
+    render_rounded_rect_photo,
     scale_px,
 )
 
 
-def modal_surface_palette() -> dict[str, str]:
-    """Returns consistent modal fill/border hex tokens matching Opaque vs Glass mode."""
+def modal_surface_palette() -> dict[str, Any]:
+    """Returns consistent modal fill/border tokens composited over the modal surface."""
     if is_opaque_mode():
+        modal = THEME["surface"]           # #121722 solid opaque fallback
         return {
-            "modal": THEME["surface"],       # #121722 solid opaque fallback
-            "card": "#171e2d",
+            "modal": modal,
+            "card": "#0e121b",
             "card_border": "#283246",
             "input": "#0b0f17",
-            "input_border": "#263042",
-            "footer": "#0f141f",
-            "divider": "#202838",
+            "input_border": "#283246",
+            "footer": "#0f141e",
+            "divider": "#283246",
             "border": "#283246",
             "pill_bg": "#0f222e",
             "pill_border": "#235a71",
             "popup_bg": "#151c2a",
             "popup_hover": "#1d2a3d",
+            "card_rgba": (0, 0, 0, 56),
+            "border_rgba": (255, 255, 255, 26),
+            "btn_sec_rgba": (255, 255, 255, 18),
+            "btn_sec_hover_rgba": (255, 255, 255, 28),
+            "btn_sec_border_rgba": (255, 255, 255, 26),
         }
+    modal = "#101521"                      # rgba(15,20,32,.88) composited over #0a0d14
+    border_hex = composite_rgba_hex((255, 255, 255, 26), modal)
     return {
-        "modal": "#101521",                  # rgba(15,20,32,.88) composited over #0a0d14
-        "card": "#151b28",                   # subtle frosted inset card
-        "card_border": "#232c3d",            # rgba(255,255,255,.10) hairline
-        "input": "#090c13",                  # sunken input surface
-        "input_border": "#202938",
-        "footer": "#0e131e",
-        "divider": "#1d2433",
-        "border": "#222a3a",
+        "modal": modal,
+        "card": composite_rgba_hex((0, 0, 0, 56), modal),      # rgba(0,0,0,.22) over modal
+        "card_border": border_hex,                             # rgba(255,255,255,.10) uniform 1px
+        "input": composite_rgba_hex((0, 0, 0, 64), modal),     # sunken rgba(0,0,0,.25) over modal
+        "input_border": border_hex,
+        "footer": composite_rgba_hex((0, 0, 0, 51), modal),    # rgba(0,0,0,.20) over modal
+        "divider": border_hex,                                 # 1px rgba(255,255,255,.10)
+        "border": border_hex,
         "pill_bg": "#0d202c",
         "pill_border": "#22556b",
         "popup_bg": "#131926",
         "popup_hover": "#1a2839",
+        "card_rgba": (0, 0, 0, 56),
+        "border_rgba": (255, 255, 255, 26),
+        "btn_sec_rgba": (255, 255, 255, 18),                   # rgba(255,255,255,.07)
+        "btn_sec_hover_rgba": (255, 255, 255, 28),             # rgba(255,255,255,.11)
+        "btn_sec_border_rgba": (255, 255, 255, 26),            # rgba(255,255,255,.10)
     }
 
 
@@ -199,13 +217,31 @@ def middle_ellipsis(text: str, max_px: int, font_spec: Any, widget: Optional[tk.
         return text
 
 
+def set_programmatic_focus(top: tk.Toplevel, widget: Optional[tk.Widget]):
+    """Places Tk focus on `widget` without showing keyboard focus ring chrome."""
+    try:
+        setattr(top, "_focus_visible_keyboard", False)
+    except Exception:
+        pass
+    if widget is not None:
+        try:
+            widget.focus_set()
+            mark_focus_visible(top, False, refresh_widget=widget)
+        except Exception:
+            pass
+
+
 def bind_modal_keyboard_focus_navigation(
     top: tk.Toplevel,
     on_default_enter: Optional[Callable[[], None]] = None,
     on_escape: Optional[Callable[[], None]] = None,
     explicit_enter_widgets: Optional[tuple[Any, ...]] = None,
 ):
-    """Wires Enter/Esc at Toplevel level without overriding buttons/selectors handling Enter."""
+    """Wires Enter/Esc and keyboard-only focus ring tracking at Toplevel level."""
+    try:
+        setattr(top, "_focus_visible_keyboard", False)
+    except Exception:
+        pass
 
     def _is_inside(widget: Any, container: Any) -> bool:
         cur = widget
@@ -236,19 +272,35 @@ def bind_modal_keyboard_focus_navigation(
             return "break"
         return None
 
+    def _on_key_nav(_event=None):
+        mark_focus_visible(top, True)
+        try:
+            top.after_idle(lambda: mark_focus_visible(top, True))
+        except Exception:
+            pass
+
+    def _on_pointer_nav(_event=None):
+        mark_focus_visible(top, False)
+
     top.bind("<Return>", _handle_return, add="+")
     top.bind("<Escape>", _handle_escape, add="+")
+    for seq in ("<KeyPress-Tab>", "<Shift-Tab>", "<ISO_Left_Tab>", "<KeyPress-Up>", "<KeyPress-Down>", "<KeyPress-Left>", "<KeyPress-Right>", "<KeyPress-F2>"):
+        try:
+            top.bind(seq, _on_key_nav, add="+")
+        except Exception:
+            pass
+    top.bind("<ButtonPress>", _on_pointer_nav, add="+")
 
 
 class GlassCardBox(tk.Canvas):
-    """Rounded frosted/opaque inset card container with specular top rim and inner `.body` Frame."""
+    """Rounded frosted/opaque inset card container with uniform 1px border and `.body` Frame."""
 
     def __init__(
         self,
         parent: tk.Widget,
         padx: int = 14,
         pady: int = 12,
-        radius: int = RADIUS_ROW,
+        radius: int = 14,
         parent_bg: Optional[str] = None,
     ):
         self._pal = modal_surface_palette()
@@ -257,7 +309,8 @@ class GlassCardBox(tk.Canvas):
         self._padx = scale_px(padx, scale=self._scale)
         self._pady = scale_px(pady, scale=self._scale)
         self._radius = scale_px(radius, scale=self._scale)
-        self._inset = 2
+        self._inset = 1
+        self._card_photo: Optional[Any] = None
 
         super().__init__(
             parent,
@@ -289,25 +342,38 @@ class GlassCardBox(tk.Canvas):
 
     def _redraw(self):
         try:
-            w = max(120, self.winfo_width() if self.winfo_width() > 20 else scale_px(520, scale=self._scale))
+            w = max(120, self.winfo_width() if self.winfo_width() > 20 else scale_px(456, scale=self._scale))
             req_h = max(scale_px(40, scale=self._scale), self.body.winfo_reqheight())
-            h = max(scale_px(72, scale=self._scale), req_h + (self._inset + self._pady) * 2)
+            h = max(scale_px(70, scale=self._scale), req_h + (self._inset + self._pady) * 2)
             self.delete("card_bg")
-            r = min(self._radius, (h - 6) // 2)
-            draw_round_rectangle(
+            r = min(self._radius, (h - 4) // 2)
+            photo = render_rounded_rect_photo(
                 self,
-                1,
-                1,
-                w - 2,
-                h - 2,
-                r=r,
+                width=w,
+                height=h,
+                radius=r,
                 fill=self._pal["card"],
                 outline=self._pal["card_border"],
-                width=1,
-                tags="card_bg",
+                outline_width=1,
+                parent_bg=self._parent_bg,
+                supersample=3,
             )
-            if not is_opaque_mode() and w > 2 * r:
-                self.create_line(r + 2, 2, w - r - 2, 2, fill="#2e384b", width=1, tags="card_bg")
+            if photo is not None:
+                self._card_photo = photo
+                self.create_image(0, 0, image=photo, anchor=tk.NW, tags="card_bg")
+            else:
+                draw_round_rectangle(
+                    self,
+                    0,
+                    0,
+                    w - 1,
+                    h - 1,
+                    r=r,
+                    fill=self._pal["card"],
+                    outline=self._pal["card_border"],
+                    width=1,
+                    tags="card_bg",
+                )
             body_w = max(80, w - (self._inset + self._padx) * 2)
             self.itemconfigure(self._body_win, width=body_w)
             self.tag_lower("card_bg")
@@ -416,32 +482,52 @@ class GlassInputBox(tk.Canvas):
         w = max(24, cur_w if cur_w > 4 else fallback_w)
         h = max(28, self._box_h)
         self.delete("chrome")
-        r = min(self._radius, (h - 6) // 2)
+        r = min(self._radius, (h - 4) // 2)
         if self._has_error:
             border_col = THEME["danger"]
             bw = 2
+            ring = None
         elif self._focused:
             border_col = THEME["focus_ring"]
             bw = 2
+            ring = THEME["focus_ring_outer"]
         else:
             border_col = self._pal["input_border"]
             bw = 1
+            ring = None
 
-        if self._focused and not self._has_error:
-            draw_round_rectangle(self, 1, 1, w - 2, h - 2, r=r + 1, fill="", outline=THEME["focus_ring_outer"], width=1, tags="chrome")
-
-        draw_round_rectangle(
+        photo = render_rounded_rect_photo(
             self,
-            2,
-            2,
-            w - 3,
-            h - 3,
-            r=r,
+            width=w,
+            height=h,
+            radius=r,
             fill=self._pal["input"],
             outline=border_col,
-            width=bw,
-            tags="chrome",
+            outline_width=bw,
+            inset=1 if ring else 0,
+            outer_ring=ring,
+            outer_ring_width=1,
+            parent_bg=self._parent_bg,
+            supersample=3,
         )
+        if photo is not None:
+            self._bg_photo = photo
+            self.create_image(0, 0, image=photo, anchor=tk.NW, tags="chrome")
+        else:
+            if ring:
+                draw_round_rectangle(self, 1, 1, w - 2, h - 2, r=r + 1, fill="", outline=ring, width=1, tags="chrome")
+            draw_round_rectangle(
+                self,
+                2,
+                2,
+                w - 3,
+                h - 3,
+                r=r,
+                fill=self._pal["input"],
+                outline=border_col,
+                width=bw,
+                tags="chrome",
+            )
         if self._icon_photo is not None:
             ix = self._pad_x + scale_px(7, scale=self._scale)
             self.create_image(ix, h // 2, image=self._icon_photo, tags="chrome")
@@ -733,29 +819,44 @@ class GlassReadonlyField(tk.Canvas):
         w = max(24, cur_w if cur_w > 4 else 80)
         h = max(28, self._box_h)
         self.delete("chrome")
-        r = min(self._radius, (h - 6) // 2)
+        r = min(self._radius, (h - 4) // 2)
         if self._has_error:
             border_col = THEME["danger"]
             bw = 2
         elif self._focused:
-            border_col = "#323d52"
+            border_col = "#344157"
             bw = 1
         else:
             border_col = self._pal["input_border"]
             bw = 1
 
-        draw_round_rectangle(
+        photo = render_rounded_rect_photo(
             self,
-            2,
-            2,
-            w - 3,
-            h - 3,
-            r=r,
+            width=w,
+            height=h,
+            radius=r,
             fill=self._pal["input"],
             outline=border_col,
-            width=bw,
-            tags="chrome",
+            outline_width=bw,
+            parent_bg=self._parent_bg,
+            supersample=3,
         )
+        if photo is not None:
+            self._bg_photo = photo
+            self.create_image(0, 0, image=photo, anchor=tk.NW, tags="chrome")
+        else:
+            draw_round_rectangle(
+                self,
+                2,
+                2,
+                w - 3,
+                h - 3,
+                r=r,
+                fill=self._pal["input"],
+                outline=border_col,
+                width=bw,
+                tags="chrome",
+            )
         if self._icon_photo is not None:
             ix = self._pad_x + scale_px(7, scale=self._scale)
             self.create_image(ix, h // 2, image=self._icon_photo, tags="chrome")
@@ -771,18 +872,33 @@ class GlassReadonlyField(tk.Canvas):
             by2 = by1 + btn_s
             self._copy_bbox = (bx1, by1, bx2, by2)
             if self._copy_hovered or self._copied_flash:
-                draw_round_rectangle(
+                c_photo = render_rounded_rect_photo(
                     self,
-                    bx1,
-                    by1,
-                    bx2,
-                    by2,
-                    r=scale_px(6, scale=self._scale),
+                    width=btn_s,
+                    height=btn_s,
+                    radius=scale_px(6, scale=self._scale),
                     fill="#1a2434" if not self._copied_flash else "#132922",
                     outline="#293952" if not self._copied_flash else "#245741",
-                    width=1,
-                    tags="chrome",
+                    outline_width=1,
+                    parent_bg=self._pal["input"],
+                    supersample=4,
                 )
+                if c_photo is not None:
+                    self._copy_pill_photo = c_photo
+                    self.create_image(bx1, by1, image=c_photo, anchor=tk.NW, tags="chrome")
+                else:
+                    draw_round_rectangle(
+                        self,
+                        bx1,
+                        by1,
+                        bx2,
+                        by2,
+                        r=scale_px(6, scale=self._scale),
+                        fill="#1a2434" if not self._copied_flash else "#132922",
+                        outline="#293952" if not self._copied_flash else "#245741",
+                        width=1,
+                        tags="chrome",
+                    )
             photo = self._check_photo if self._copied_flash else self._copy_photo
             cx, cy = (bx1 + bx2) // 2, (by1 + by2) // 2
             if photo is not None:
@@ -1280,26 +1396,32 @@ class InlineFilenameField(tk.Canvas):
             disp = middle_ellipsis(full_name, avail_text_w, f_head, widget=self)
             txt_w = f_head.measure(disp)
 
-            if self._focused:
+            show_ring = self._focused and is_keyboard_focus_visible(self)
+            if show_ring or show_icons:
                 pill_w = min(w - 2, max(scale_px(80, scale=s), pad_x * 2 + txt_w + icons_total + 4))
-                draw_round_rectangle(
-                    self, 1, 1, pill_w, h - 2,
-                    r=scale_px(6, scale=s),
-                    fill=self._hover_bg if show_icons else "",
-                    outline=THEME["focus_ring"],
-                    width=2,
-                    tags="inline_chrome",
+                p_photo = render_rounded_rect_photo(
+                    self,
+                    width=max(8, pill_w - 1),
+                    height=max(8, h - 2),
+                    radius=scale_px(6, scale=s),
+                    fill=self._hover_bg if show_icons else None,
+                    outline=THEME["focus_ring"] if show_ring else None,
+                    outline_width=2 if show_ring else 0,
+                    parent_bg=self._bg,
+                    supersample=3,
                 )
-            elif show_icons:
-                pill_w = min(w - 2, max(scale_px(80, scale=s), pad_x * 2 + txt_w + icons_total + 4))
-                draw_round_rectangle(
-                    self, 0, 1, pill_w, h - 2,
-                    r=scale_px(6, scale=s),
-                    fill=self._hover_bg,
-                    outline="",
-                    width=0,
-                    tags="inline_chrome",
-                )
+                if p_photo is not None:
+                    self._pill_photo = p_photo
+                    self.create_image(0, 1, image=p_photo, anchor=tk.NW, tags="inline_chrome")
+                else:
+                    draw_round_rectangle(
+                        self, 1, 1, pill_w, h - 2,
+                        r=scale_px(6, scale=s),
+                        fill=self._hover_bg if show_icons else "",
+                        outline=THEME["focus_ring"] if show_ring else "",
+                        width=2 if show_ring else 0,
+                        tags="inline_chrome",
+                    )
 
             if self._has_error and not self._focused:
                 line_w = min(w - 2, txt_w + pad_x)
@@ -1323,10 +1445,23 @@ class InlineFilenameField(tk.Canvas):
                     rx1, ry1, rx2, ry2 = cur_x, (h - icon_s) // 2, cur_x + icon_s, (h + icon_s) // 2
                     self._reset_bbox = (rx1, ry1, rx2, ry2)
                     if self._hover_target == "reset":
-                        draw_round_rectangle(
-                            self, rx1, ry1, rx2, ry2, r=scale_px(5, scale=s),
-                            fill="#2b3446", outline="", width=0, tags="inline_chrome",
+                        r_photo = render_rounded_rect_photo(
+                            self,
+                            width=max(8, rx2 - rx1),
+                            height=max(8, ry2 - ry1),
+                            radius=scale_px(5, scale=s),
+                            fill="#2b3446",
+                            parent_bg=self._hover_bg,
+                            supersample=4,
                         )
+                        if r_photo is not None:
+                            self._reset_bg_photo = r_photo
+                            self.create_image(rx1, ry1, image=r_photo, anchor=tk.NW, tags="inline_chrome")
+                        else:
+                            draw_round_rectangle(
+                                self, rx1, ry1, rx2, ry2, r=scale_px(5, scale=s),
+                                fill="#2b3446", outline="", width=0, tags="inline_chrome",
+                            )
                     if self._reset_photo is not None:
                         self.create_image((rx1 + rx2) // 2, h // 2, image=self._reset_photo, tags="inline_chrome")
                     else:
@@ -1338,10 +1473,23 @@ class InlineFilenameField(tk.Canvas):
                 px1, py1, px2, py2 = cur_x, (h - icon_s) // 2, cur_x + icon_s, (h + icon_s) // 2
                 self._pencil_bbox = (px1, py1, px2, py2)
                 if self._hover_target == "pencil":
-                    draw_round_rectangle(
-                        self, px1, py1, px2, py2, r=scale_px(5, scale=s),
-                        fill="#2b3446", outline="", width=0, tags="inline_chrome",
+                    c_photo = render_rounded_rect_photo(
+                        self,
+                        width=max(8, px2 - px1),
+                        height=max(8, py2 - py1),
+                        radius=scale_px(5, scale=s),
+                        fill="#2b3446",
+                        parent_bg=self._hover_bg,
+                        supersample=4,
                     )
+                    if c_photo is not None:
+                        self._pencil_bg_photo = c_photo
+                        self.create_image(px1, py1, image=c_photo, anchor=tk.NW, tags="inline_chrome")
+                    else:
+                        draw_round_rectangle(
+                            self, px1, py1, px2, py2, r=scale_px(5, scale=s),
+                            fill="#2b3446", outline="", width=0, tags="inline_chrome",
+                        )
                 if self._pencil_photo is not None:
                     self.create_image((px1 + px2) // 2, h // 2, image=self._pencil_photo, tags="inline_chrome")
                 else:
@@ -1659,20 +1807,43 @@ class GlassSelectBox(tk.Canvas):
         w = max(80, self.winfo_width() if self.winfo_width() > 10 else self._box_w)
         h = max(28, self._box_h)
         self.delete("all")
-        r = min(self._radius, (h - 6) // 2)
-        if self._focused:
+        r = min(self._radius, (h - 4) // 2)
+        show_ring = self._focused and is_keyboard_focus_visible(self)
+        if show_ring:
             border = THEME["focus_ring"]
             bw = 2
-            draw_round_rectangle(self, 1, 1, w - 2, h - 2, r=r + 1, fill="", outline=THEME["focus_ring_outer"], width=1)
+            ring = THEME["focus_ring_outer"]
         elif self._hovered:
             border = THEME["glass_border_hover"]
             bw = 1
+            ring = None
         else:
             border = self._pal["card_border"]
             bw = 1
+            ring = None
 
         fill_col = self._pal["popup_bg"] if self._hovered else self._pal["card"]
-        draw_round_rectangle(self, 2, 2, w - 3, h - 3, r=r, fill=fill_col, outline=border, width=bw)
+        photo = render_rounded_rect_photo(
+            self,
+            width=w,
+            height=h,
+            radius=r,
+            fill=fill_col,
+            outline=border,
+            outline_width=bw,
+            inset=1 if ring else 0,
+            outer_ring=ring,
+            outer_ring_width=1,
+            parent_bg=self._parent_bg,
+            supersample=3,
+        )
+        if photo is not None:
+            self._bg_photo = photo
+            self.create_image(0, 0, image=photo, anchor=tk.NW)
+        else:
+            if ring:
+                draw_round_rectangle(self, 1, 1, w - 2, h - 2, r=r + 1, fill="", outline=ring, width=1)
+            draw_round_rectangle(self, 2, 2, w - 3, h - 3, r=r, fill=fill_col, outline=border, width=bw)
 
         pad_x = scale_px(13, scale=self._scale)
         chev_x = w - scale_px(18, scale=self._scale)
@@ -1685,7 +1856,7 @@ class GlassSelectBox(tk.Canvas):
 
 
 class GlassCheckBox(tk.Frame):
-    """Custom rounded checkbox with 2px cyan focus ring and optional inline muted suffix."""
+    """Custom rounded checkbox with supersampled corners and keyboard-only 2px cyan focus ring."""
 
     def __init__(
         self,
@@ -1695,6 +1866,8 @@ class GlassCheckBox(tk.Frame):
         suffix_text: str = "",
         parent_bg: Optional[str] = None,
         command: Optional[Callable[[], None]] = None,
+        wraplength: int = 0,
+        font: Optional[Any] = None,
     ):
         self._pal = modal_surface_palette()
         self._bg = parent_bg or self._pal["modal"]
@@ -1707,6 +1880,7 @@ class GlassCheckBox(tk.Frame):
         self._focused = False
         self._hovered = False
         self._check_photo: Optional[Any] = None
+        self._box_photo: Optional[Any] = None
 
         box_s = scale_px(22, scale=self._scale)
         self._box = tk.Canvas(
@@ -1719,6 +1893,7 @@ class GlassCheckBox(tk.Frame):
             cursor="hand2",
             takefocus=True,
         )
+        self._box._redraw = self._draw_box
         self._box.pack(side=tk.LEFT, anchor=tk.CENTER)
 
         try:
@@ -1729,15 +1904,18 @@ class GlassCheckBox(tk.Frame):
         except Exception:
             self._check_photo = None
 
-        self._lbl = tk.Label(
-            self,
-            text=text,
-            bg=self._bg,
-            fg=THEME["text_secondary"],
-            font=FONT_BODY,
-            cursor="hand2",
-            anchor=tk.W,
-        )
+        lbl_kw: dict[str, Any] = {
+            "text": text,
+            "bg": self._bg,
+            "fg": THEME["text_secondary"],
+            "font": font or FONT_BODY,
+            "cursor": "hand2",
+            "anchor": tk.W,
+            "justify": tk.LEFT,
+        }
+        if wraplength and wraplength > 0:
+            lbl_kw["wraplength"] = wraplength
+        self._lbl = tk.Label(self, **lbl_kw)
         self._lbl.pack(side=tk.LEFT, padx=(scale_px(5, scale=self._scale), 0))
 
         self._lbl_suffix = tk.Label(
@@ -1754,7 +1932,7 @@ class GlassCheckBox(tk.Frame):
 
         self.var.trace_add("write", lambda *_: self._draw_box())
         for w in (self._box, self._lbl):
-            w.bind("<Button-1>", lambda e: self.toggle(), add="+")
+            w.bind("<Button-1>", lambda e: (mark_focus_visible(self._box.winfo_toplevel(), False), self.toggle())[1], add="+")
             w.bind("<Enter>", lambda e: self._set_hover(True), add="+")
             w.bind("<Leave>", lambda e: self._set_hover(False), add="+")
 
@@ -1805,18 +1983,34 @@ class GlassCheckBox(tk.Frame):
         s = int(self._box.cget("width"))
         self._box.delete("all")
         checked = bool(self.var.get())
-        m = 3
         r = max(3, scale_px(4, scale=self._scale))
-        if self._focused:
-            draw_round_rectangle(self._box, 1, 1, s - 2, s - 2, r=r + 2, fill="", outline=THEME["focus_ring"], width=2)
-        if checked:
-            fill_col = THEME["accent_hover"] if self._hovered else THEME["accent_primary"]
-            draw_round_rectangle(self._box, m, m, s - m - 1, s - m - 1, r=r, fill=fill_col, outline=fill_col, width=1)
-            if self._check_photo is not None:
-                self._box.create_image(s // 2, s // 2, image=self._check_photo)
+        show_ring = self._focused and is_keyboard_focus_visible(self._box)
+        fill_col = (THEME["accent_hover"] if self._hovered else THEME["accent_primary"]) if checked else self._pal["input"]
+        border = fill_col if checked else (THEME["text_secondary"] if self._hovered else THEME["text_muted"])
+        photo = render_rounded_rect_photo(
+            self._box,
+            width=s,
+            height=s,
+            radius=r,
+            fill=fill_col,
+            outline=border,
+            outline_width=1,
+            inset=2,
+            outer_ring=THEME["focus_ring"] if show_ring else None,
+            outer_ring_width=2,
+            parent_bg=self._bg,
+            supersample=4,
+        )
+        if photo is not None:
+            self._box_photo = photo
+            self._box.create_image(0, 0, image=photo, anchor=tk.NW)
         else:
-            border = THEME["text_secondary"] if self._hovered else THEME["text_muted"]
-            draw_round_rectangle(self._box, m, m, s - m - 1, s - m - 1, r=r, fill=self._pal["input"], outline=border, width=1)
+            m = 2
+            if show_ring:
+                draw_round_rectangle(self._box, 1, 1, s - 2, s - 2, r=r + 1, fill="", outline=THEME["focus_ring"], width=2)
+            draw_round_rectangle(self._box, m, m, s - m - 1, s - m - 1, r=r, fill=fill_col, outline=border, width=1)
+        if checked and self._check_photo is not None:
+            self._box.create_image(s // 2, s // 2, image=self._check_photo)
 
     def config(self, **kwargs):
         if "text" in kwargs:
@@ -1886,26 +2080,21 @@ class GlassPillBadge(tk.Canvas):
         w = max(min_w, content_w + px * 2)
         h = self._h
         super().config(width=w, height=h)
-        try:
-            from PIL import Image, ImageDraw, ImageTk
-            ss = 2
-            pw_s, ph_s = w * ss, h * ss
-            bg_h = self._parent_bg.lstrip("#")
-            fill_h = self._fill.lstrip("#")
-            bord_h = self._border.lstrip("#")
-            bg_rgb = (int(bg_h[0:2], 16), int(bg_h[2:4], 16), int(bg_h[4:6], 16))
-            fill_rgba = (int(fill_h[0:2], 16), int(fill_h[2:4], 16), int(fill_h[4:6], 16), 255)
-            bord_rgba = (int(bord_h[0:2], 16), int(bord_h[2:4], 16), int(bord_h[4:6], 16), 255)
-            canvas_im = Image.new("RGB", (pw_s, ph_s), bg_rgb)
-            ov = Image.new("RGBA", (pw_s, ph_s), (0, 0, 0, 0))
-            d = ImageDraw.Draw(ov)
-            rad = max(4, (ph_s - 4) // 2)
-            d.rounded_rectangle([1, 1, pw_s - 2, ph_s - 2], radius=rad, fill=fill_rgba, outline=bord_rgba, width=ss)
-            canvas_im.paste(ov, (0, 0), mask=ov.getchannel("A"))
-            out = canvas_im.resize((w, h), Image.Resampling.LANCZOS)
-            self._pill_photo = ImageTk.PhotoImage(out, master=self)
-            self.create_image(0, 0, image=self._pill_photo, anchor=tk.NW)
-        except Exception:
+        photo = render_rounded_rect_photo(
+            self,
+            width=w,
+            height=h,
+            radius=max(4, (h - 2) // 2),
+            fill=self._fill,
+            outline=self._border,
+            outline_width=1,
+            parent_bg=self._parent_bg,
+            supersample=4,
+        )
+        if photo is not None:
+            self._pill_photo = photo
+            self.create_image(0, 0, image=photo, anchor=tk.NW)
+        else:
             draw_round_rectangle(self, 1, 1, w - 2, h - 2, r=max(4, (h - 2) // 2), fill=self._fill, outline=self._border, width=1)
         tx = max(px, (w - content_w) // 2)
         if self._icon_photo is not None:

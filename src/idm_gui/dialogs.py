@@ -1,5 +1,6 @@
 from enum import Enum
 import os
+import sys
 import time
 import urllib.parse
 import tkinter as tk
@@ -26,12 +27,15 @@ from idm_gui.theme import (
     FONT_SMALL,
     RADIUS_BTN,
     RADIUS_ROW,
+    apply_dark_titlebar,
     create_modern_button,
+    dialog_font,
     draw_round_rectangle,
     draw_skeleton_shimmer,
     get_dpi_scale,
     is_opaque_mode,
     is_reduced_motion,
+    render_check_badge_pil,
     scale_px,
     setup_global_ttk_theme,
     apply_window_icon,
@@ -49,6 +53,7 @@ from idm_gui.dialog_widgets import (
     center_modal_on_parent,
     middle_ellipsis,
     modal_surface_palette,
+    set_programmatic_focus,
 )
 from idm_gui.details_panel import get_large_ext_tile_pil
 from idm_gui.glass_table import extract_ext_label
@@ -290,12 +295,12 @@ class DownloadInfoDialog:
         self._url_box.pack(fill=tk.X)
         self.url_entry = self._url_box.entry
 
-        # 2. File Summary Card (info_frame) with clean bold rest text -> underline inline rename
+        # 2. File Summary Card (info_frame) with uniform 14px dark inset border & clean inline rename
         self.info_frame = GlassCardBox(
             self._root_panel,
             padx=14,
             pady=12,
-            radius=12,
+            radius=14,
             parent_bg=bg,
         )
         self.info_frame.grid(row=row_idx, column=0, sticky=tk.EW, padx=pad_x, pady=(0, scale_px(14, scale=s)))
@@ -460,10 +465,16 @@ class DownloadInfoDialog:
             kind="secondary",
             icon="folder",
             height=scale_px(38, scale=s),
-            padx=scale_px(14, scale=s),
+            padx=scale_px(12, scale=s),
             pady=0,
-            radius=scale_px(RADIUS_BTN, scale=s),
+            radius=scale_px(10, scale=s),
             tooltip=tr("dlg_info_tip_browse"),
+            font=dialog_font(13, semibold=True, scale=s),
+            surface_rgba=self._pal["btn_sec_rgba"],
+            hover_rgba=self._pal["btn_sec_hover_rgba"],
+            border_rgba=self._pal["btn_sec_border_rgba"],
+            specular=False,
+            icon_size=scale_px(15, scale=s),
         )
         self.btn_browse.grid(row=0, column=1, padx=(scale_px(8, scale=s), 0))
 
@@ -516,10 +527,12 @@ class DownloadInfoDialog:
             tr("dlg_info_cancel"),
             self._on_cancel,
             kind="ghost",
-            height=scale_px(38, scale=s),
-            padx=scale_px(14, scale=s),
+            height=scale_px(34, scale=s),
+            padx=scale_px(12, scale=s),
             pady=0,
-            radius=scale_px(RADIUS_BTN, scale=s),
+            radius=scale_px(10, scale=s),
+            font=dialog_font(13, semibold=True, scale=s),
+            specular=False,
         )
         self.btn_cancel.pack(side=tk.LEFT)
 
@@ -531,10 +544,15 @@ class DownloadInfoDialog:
             tr("dlg_info_download_later"),
             self._on_later,
             kind="secondary",
-            height=scale_px(38, scale=s),
-            padx=scale_px(16, scale=s),
+            height=scale_px(34, scale=s),
+            padx=scale_px(14, scale=s),
             pady=0,
-            radius=scale_px(RADIUS_BTN, scale=s),
+            radius=scale_px(10, scale=s),
+            font=dialog_font(13, semibold=True, scale=s),
+            surface_rgba=self._pal["btn_sec_rgba"],
+            hover_rgba=self._pal["btn_sec_hover_rgba"],
+            border_rgba=self._pal["btn_sec_border_rgba"],
+            specular=False,
         )
         self.btn_later.pack(side=tk.LEFT)
 
@@ -544,11 +562,13 @@ class DownloadInfoDialog:
             self._on_start,
             kind="primary",
             height=scale_px(38, scale=s),
-            padx=scale_px(18, scale=s),
+            padx=scale_px(16, scale=s),
             pady=0,
-            radius=scale_px(RADIUS_BTN, scale=s),
+            radius=scale_px(12, scale=s),
+            font=dialog_font(13, weight="bold", scale=s),
+            specular=False,
         )
-        self.btn_start.pack(side=tk.LEFT, padx=(scale_px(8, scale=s), 0))
+        self.btn_start.pack(side=tk.LEFT, padx=(scale_px(10, scale=s), 0))
 
         # Bind traces AFTER all controls exist
         self.name_var.trace_add("write", lambda *_: self._on_fields_changed())
@@ -591,11 +611,8 @@ class DownloadInfoDialog:
             self.top.focus_force()
         except Exception:
             pass
-        # Initial focus rests on Start download so Enter immediately begins download
-        try:
-            self.btn_start.focus_set()
-        except Exception:
-            pass
+        # Initial focus rests on Start download so Enter immediately begins download without initial focus ring
+        set_programmatic_focus(self.top, self.btn_start)
 
     def _release_topmost(self):
         try:
@@ -1193,10 +1210,12 @@ class AddUrlDialog:
             text=tr("dlg_add_btn_cancel"),
             command=self._on_cancel,
             kind="ghost",
-            height=scale_px(38, scale=s),
-            padx=scale_px(14, scale=s),
+            height=scale_px(34, scale=s),
+            padx=scale_px(12, scale=s),
             pady=0,
-            radius=scale_px(RADIUS_BTN, scale=s),
+            radius=scale_px(10, scale=s),
+            font=dialog_font(13, semibold=True, scale=s),
+            specular=False,
         )
         self.btn_cancel.pack(side=tk.LEFT)
 
@@ -1206,9 +1225,11 @@ class AddUrlDialog:
             command=self._on_ok,
             kind="primary",
             height=scale_px(38, scale=s),
-            padx=scale_px(18, scale=s),
+            padx=scale_px(16, scale=s),
             pady=0,
-            radius=scale_px(RADIUS_BTN, scale=s),
+            radius=scale_px(12, scale=s),
+            font=dialog_font(13, weight="bold", scale=s),
+            specular=False,
         )
         self.btn_ok.pack(side=tk.RIGHT)
 
@@ -1811,6 +1832,49 @@ class DownloadProgressDialog:
             pass
 
 
+def _folder_display_path(path: str) -> str:
+    """Returns the normalized folder path (with trailing separator) for DownloadCompleteDialog."""
+    if not path:
+        return ""
+    try:
+        if os.path.isdir(path):
+            d = path
+        else:
+            d = os.path.dirname(path)
+        if not d:
+            return ""
+        if not d.endswith(("\\", "/")):
+            d = d + os.sep
+        return d
+    except Exception:
+        return os.path.dirname(path)
+
+
+def _is_own_process_foreground(parent: Any = None) -> bool:
+    """Returns True on Windows when the OS foreground window belongs to our own process
+    and parent is not withdrawn (so activating DownloadCompleteDialog won't steal external focus).
+    """
+    if sys.platform != "win32":
+        return False
+    try:
+        if parent is not None and hasattr(parent, "winfo_exists") and parent.winfo_exists():
+            try:
+                if parent.state() == "withdrawn":
+                    return False
+            except Exception:
+                pass
+        import ctypes
+        user32 = ctypes.windll.user32
+        fg_hwnd = user32.GetForegroundWindow()
+        if not fg_hwnd:
+            return False
+        pid = ctypes.c_ulong(0)
+        user32.GetWindowThreadProcessId(fg_hwnd, ctypes.byref(pid))
+        return int(pid.value) == os.getpid()
+    except Exception:
+        return False
+
+
 def _nearest_existing_folder(path: str) -> Optional[str]:
     if not path:
         return None
@@ -1827,7 +1891,7 @@ def _nearest_existing_folder(path: str) -> Optional[str]:
 
 
 class DownloadCompleteDialog:
-    """Liquid Glass completion modal with non-stealing focus, 500ms input guard,
+    """Liquid Glass completion modal with smart foreground activation, 500ms input guard,
     sequential '1 of N' queue, missing-file handling, and persistent 'Don't show again'.
     """
 
@@ -1865,6 +1929,9 @@ class DownloadCompleteDialog:
         self.task_id = cur.get("task_id")
         self.title = str(cur.get("title") or os.path.basename(str(cur.get("output_path") or "")) or "download")
         self.output_path = str(cur.get("output_path") or "")
+        self.folder_display = _folder_display_path(self.output_path) or (
+            _folder_display_path(_nearest_existing_folder(self.output_path) or "")
+        ) or self.output_path
         self.total_bytes = int(cur.get("total_bytes") or 0)
 
     def _is_input_guarded(self) -> bool:
@@ -1890,14 +1957,19 @@ class DownloadCompleteDialog:
         self._scale = get_dpi_scale(self.top)
         s = self._scale
 
-        win_w = scale_px(568, scale=s)
-        win_h = scale_px(286, scale=s)
-        min_w = scale_px(520, scale=s)
-        min_h = scale_px(254, scale=s)
+        self._title_font = dialog_font(18, weight="bold", display=True, scale=s)
+        self._subtitle_font = dialog_font(13, scale=s)
+        self._name_font = dialog_font(14, weight="bold", display=True, scale=s)
+        self._size_font = dialog_font(12, scale=s)
+        self._folder_font = dialog_font(12, mono=True, scale=s)
+
+        win_w = scale_px(500, scale=s)
+        win_h = scale_px(268, scale=s)
+        min_h = scale_px(248, scale=s)
 
         self.top.title(tr("complete_title"))
         self.top.geometry(f"{win_w}x{win_h}")
-        self.top.minsize(min_w, min_h)
+        self.top.minsize(win_w, min_h)
         self.top.resizable(True, False)
         self.top.configure(bg=bg)
         try:
@@ -1913,9 +1985,9 @@ class DownloadCompleteDialog:
 
         pad_x = scale_px(22, scale=s)
 
-        # 1. Hero Header: Emerald Check Badge + Title/Subtitle + Optional Queue Pill
+        # 1. Hero Header: 44px Emerald Check Badge + Title/Subtitle + Optional Queue Pill
         hdr = tk.Frame(self._root_panel, bg=bg)
-        hdr.grid(row=0, column=0, sticky=tk.EW, padx=pad_x, pady=(scale_px(18, scale=s), scale_px(14, scale=s)))
+        hdr.grid(row=0, column=0, sticky=tk.EW, padx=pad_x, pady=(scale_px(20, scale=s), scale_px(18, scale=s)))
         hdr.columnconfigure(1, weight=1)
 
         badge_sz = scale_px(44, scale=s)
@@ -1928,7 +2000,7 @@ class DownloadCompleteDialog:
             text=tr("complete_header"),
             bg=bg,
             fg=fg,
-            font=FONT_TITLE,
+            font=self._title_font,
             anchor=tk.W,
         ).grid(row=0, column=1, sticky=tk.SW)
 
@@ -1936,8 +2008,8 @@ class DownloadCompleteDialog:
             hdr,
             text=tr("complete_subtitle"),
             bg=bg,
-            fg=fg_sec,
-            font=FONT_BODY,
+            fg=fg_muted,
+            font=self._subtitle_font,
             anchor=tk.W,
         ).grid(row=1, column=1, sticky=tk.NW, pady=(scale_px(2, scale=s), 0))
 
@@ -1950,15 +2022,15 @@ class DownloadCompleteDialog:
         if len(self._items) > 1:
             self._queue_badge.grid(row=0, column=2, rowspan=2, sticky=tk.NE, padx=(scale_px(10, scale=s), 0))
 
-        # 2. Frosted File Summary Card
+        # 2. Frosted File Summary Card (uniform 14px dark inset + folder-only monospace path)
         self.info_frame = GlassCardBox(
             self._root_panel,
             padx=14,
             pady=12,
-            radius=12,
+            radius=14,
             parent_bg=bg,
         )
-        self.info_frame.grid(row=1, column=0, sticky=tk.EW, padx=pad_x, pady=(0, scale_px(16, scale=s)))
+        self.info_frame.grid(row=1, column=0, sticky=tk.EW, padx=pad_x, pady=(0, scale_px(20, scale=s)))
         card_body = self.info_frame.body
         card_body.columnconfigure(1, weight=1)
 
@@ -1969,28 +2041,28 @@ class DownloadCompleteDialog:
         self._meta_wrap.grid(row=0, column=1, rowspan=2, sticky=tk.EW)
         self._meta_wrap.columnconfigure(0, weight=1)
 
-        self.lbl_name = tk.Label(self._meta_wrap, text=self.title, bg=card_bg, fg=fg, font=FONT_HEADING, anchor=tk.W)
+        self.lbl_name = tk.Label(self._meta_wrap, text=self.title, bg=card_bg, fg=fg, font=self._name_font, anchor=tk.W)
         self.lbl_name.pack(fill=tk.X)
         self._name_tip = Tooltip(self.lbl_name, self.title)
 
-        self.lbl_size = tk.Label(self._meta_wrap, text=format_size_id(self.total_bytes), bg=card_bg, fg=fg_sec, font=FONT_SMALL, anchor=tk.W)
+        self.lbl_size = tk.Label(self._meta_wrap, text=format_size_id(self.total_bytes), bg=card_bg, fg=fg_sec, font=self._size_font, anchor=tk.W)
         self.lbl_size.pack(fill=tk.X, pady=(scale_px(2, scale=s), 0))
 
-        self.lbl_path = tk.Label(self._meta_wrap, text=self.output_path, bg=card_bg, fg=fg_muted, font=FONT_SMALL, anchor=tk.W)
+        self.lbl_path = tk.Label(self._meta_wrap, text=self.folder_display, bg=card_bg, fg=fg_muted, font=self._folder_font, anchor=tk.W)
         self.lbl_path.pack(fill=tk.X, pady=(scale_px(2, scale=s), 0))
-        self._path_tip = Tooltip(self.lbl_path, self.output_path)
+        self._path_tip = Tooltip(self.lbl_path, self.folder_display)
 
         self.lbl_file_status = tk.Label(
             self._meta_wrap,
             text="",
             bg=card_bg,
             fg=THEME["danger"],
-            font=FONT_SMALL,
+            font=self._size_font,
             anchor=tk.W,
         )
         self._meta_wrap.bind("<Configure>", lambda _e: self._fit_card_labels(), add="+")
 
-        # 3. Hairline Divider + Footer Action Bar
+        # 3. Hairline Divider (1px rgba(255,255,255,.10)) + Footer Action Bar (rgba(0,0,0,.20))
         tk.Frame(self._root_panel, bg=self._pal["divider"], height=1).grid(row=2, column=0, sticky=tk.EW)
 
         self.btn_frame = tk.Frame(self._root_panel, bg=footer_bg, padx=pad_x, pady=scale_px(14, scale=s))
@@ -2002,23 +2074,34 @@ class DownloadCompleteDialog:
             text=tr("complete_dont_show"),
             variable=self.dont_show_var,
             parent_bg=footer_bg,
+            wraplength=scale_px(108, scale=s),
+            font=self._size_font,
         )
         self.cb_dont_show.pack(side=tk.LEFT, anchor=tk.CENTER)
 
         right_btns = tk.Frame(self.btn_frame, bg=footer_bg)
         right_btns.pack(side=tk.RIGHT)
 
-        # Packed left-to-right so Tab traversal matches visual order: Don't show -> Done/Next -> Open folder -> Open file
+        # Packed left-to-right so Tab order matches visual order: Don't show -> Done/Next -> Open folder -> Open file
         done_label = tr("complete_next") if len(self._items) > 1 else tr("complete_done")
+        sec_font = dialog_font(13, semibold=True, scale=s)
+        prim_font = dialog_font(13, weight="bold", scale=s)
+        btn_gap = scale_px(10, scale=s)
+
         self.btn_done = create_modern_button(
             right_btns,
             done_label,
             self._on_done_or_next,
             kind="secondary",
-            height=scale_px(38, scale=s),
-            padx=scale_px(14, scale=s),
+            height=scale_px(34, scale=s),
+            padx=scale_px(10, scale=s),
             pady=0,
-            radius=scale_px(RADIUS_BTN, scale=s),
+            radius=scale_px(10, scale=s),
+            font=sec_font,
+            surface_rgba=self._pal["btn_sec_rgba"],
+            hover_rgba=self._pal["btn_sec_hover_rgba"],
+            border_rgba=self._pal["btn_sec_border_rgba"],
+            specular=False,
         )
         self.btn_done.pack(side=tk.LEFT)
 
@@ -2028,12 +2111,18 @@ class DownloadCompleteDialog:
             self._on_open_folder,
             kind="secondary",
             icon="folder",
-            height=scale_px(38, scale=s),
-            padx=scale_px(14, scale=s),
+            height=scale_px(34, scale=s),
+            padx=scale_px(10, scale=s),
             pady=0,
-            radius=scale_px(RADIUS_BTN, scale=s),
+            radius=scale_px(10, scale=s),
+            font=sec_font,
+            surface_rgba=self._pal["btn_sec_rgba"],
+            hover_rgba=self._pal["btn_sec_hover_rgba"],
+            border_rgba=self._pal["btn_sec_border_rgba"],
+            specular=False,
+            icon_size=scale_px(15, scale=s),
         )
-        self.btn_folder.pack(side=tk.LEFT, padx=(scale_px(8, scale=s), 0))
+        self.btn_folder.pack(side=tk.LEFT, padx=(btn_gap, 0))
 
         self.btn_open = create_modern_button(
             right_btns,
@@ -2041,11 +2130,13 @@ class DownloadCompleteDialog:
             self._on_open,
             kind="primary",
             height=scale_px(38, scale=s),
-            padx=scale_px(16, scale=s),
+            padx=scale_px(14, scale=s),
             pady=0,
-            radius=scale_px(RADIUS_BTN, scale=s),
+            radius=scale_px(12, scale=s),
+            font=prim_font,
+            specular=False,
         )
-        self.btn_open.pack(side=tk.LEFT, padx=(scale_px(8, scale=s), 0))
+        self.btn_open.pack(side=tk.LEFT, padx=(btn_gap, 0))
 
         # Apply 500ms keyboard guard to all footer buttons to prevent accidental key activation on pop-up
         for b in (self.btn_done, self.btn_folder, self.btn_open):
@@ -2054,9 +2145,9 @@ class DownloadCompleteDialog:
         self._render_current_item(reset_guard=True)
 
         self.top.update_idletasks()
-        req_w = max(win_w, self._root_panel.winfo_reqwidth() + 4)
-        req_h = max(win_h, self._root_panel.winfo_reqheight() + 2)
-        self.top.minsize(max(min_w, req_w - scale_px(30, scale=s)), max(min_h, req_h - scale_px(20, scale=s)))
+        req_w = max(win_w, self._root_panel.winfo_reqwidth())
+        req_h = max(win_h, self._root_panel.winfo_reqheight())
+        self.top.minsize(req_w, max(min_h, req_h - scale_px(12, scale=s)))
         center_modal_on_parent(self.top, self.parent, req_w, req_h)
 
         bind_modal_keyboard_focus_navigation(
@@ -2067,37 +2158,47 @@ class DownloadCompleteDialog:
         )
         self.top.bind("<space>", self._on_top_space_guard, add="+")
 
-        # Non-focus-stealing presentation: NO focus_force(), NO grab_set(), NO permanent topmost
+        # Activate normally only when our own app is OS-foreground (500ms guard still prevents Enter/Space trigger).
+        # When user is in another application, never call focus_force() or steal OS focus.
+        own_fg = _is_own_process_foreground(self.parent)
         try:
             self.top.deiconify()
             self.top.lift()
+            if own_fg:
+                self.top.focus_force()
+                apply_dark_titlebar(self.top)
             self._shown_monotonic = time.monotonic()
         except Exception:
             pass
-        try:
-            if str(self.btn_open.cget("state")) != "disabled":
-                self.btn_open.focus_set()
-            else:
-                self.btn_folder.focus_set()
-        except Exception:
-            pass
+        target_btn = self.btn_open if str(self.btn_open.cget("state")) != "disabled" else self.btn_folder
+        set_programmatic_focus(self.top, target_btn)
 
     def _draw_check_badge(self, size: int):
         c = self._chk_canvas
         c.delete("all")
-        fill_col = "#132924" if not is_opaque_mode() else "#152d27"
-        ring_col = "#245c4b"
-        c.create_oval(2, 2, size - 2, size - 2, fill=fill_col, outline=ring_col, width=1.5)
+        bg = self._pal["modal"]
+        s = getattr(self, "_scale", 1.0)
+        fill_rgba = (79, 220, 154, 42) if is_opaque_mode() else (79, 220, 154, 36)
+        border_rgba = (79, 220, 154, 96) if is_opaque_mode() else (79, 220, 154, 87)
         try:
             from PIL import ImageTk
-            from idm_gui.theme import get_hd_icon_image
-            im = get_hd_icon_image("check", size=max(14, int(size * 0.44)))
+            im = render_check_badge_pil(
+                size=size,
+                fill_rgba=fill_rgba,
+                border_rgba=border_rgba,
+                check_color=THEME["success"],
+                check_size=scale_px(22, scale=s),
+                parent_bg=bg,
+            )
             if im is not None:
                 self._check_photo = ImageTk.PhotoImage(im, master=c)
-                c.create_image(size // 2, size // 2, image=self._check_photo)
+                c.create_image(0, 0, image=self._check_photo, anchor=tk.NW)
                 return
         except Exception:
             pass
+        fill_col = "#132924" if not is_opaque_mode() else "#152d27"
+        ring_col = "#245c4b"
+        c.create_oval(2, 2, size - 2, size - 2, fill=fill_col, outline=ring_col, width=1.5)
         p = size
         c.create_line([p * 0.30, p * 0.52, p * 0.44, p * 0.66, p * 0.72, p * 0.34], fill=THEME["success"], width=2)
 
@@ -2121,9 +2222,9 @@ class DownloadCompleteDialog:
         try:
             if not self._meta_wrap.winfo_exists():
                 return
-            w = max(200, self._meta_wrap.winfo_width() - 6)
-            self.lbl_name.config(text=middle_ellipsis(self.title, w, FONT_HEADING, widget=self.lbl_name))
-            self.lbl_path.config(text=middle_ellipsis(self.output_path, w, FONT_SMALL, widget=self.lbl_path))
+            w = max(180, self._meta_wrap.winfo_width() - 6)
+            self.lbl_name.config(text=middle_ellipsis(self.title, w, self._name_font, widget=self.lbl_name))
+            self.lbl_path.config(text=middle_ellipsis(self.folder_display, w, self._folder_font, widget=self.lbl_path))
         except Exception:
             pass
 
@@ -2133,9 +2234,9 @@ class DownloadCompleteDialog:
                 return
             self.top.update_idletasks()
             s = getattr(self, "_scale", 1.0)
-            cur_w = max(self.top.winfo_width(), self._root_panel.winfo_reqwidth() + 4, scale_px(568, scale=s))
-            req_h = max(scale_px(286, scale=s), self._root_panel.winfo_reqheight() + 2)
-            max_h = max(260, self.top.winfo_screenheight() - 60)
+            cur_w = max(scale_px(500, scale=s), self._root_panel.winfo_reqwidth())
+            req_h = max(scale_px(252, scale=s), self._root_panel.winfo_reqheight())
+            max_h = max(240, self.top.winfo_screenheight() - 60)
             self.top.geometry(f"{cur_w}x{min(req_h, max_h)}")
         except Exception:
             pass
@@ -2173,7 +2274,7 @@ class DownloadCompleteDialog:
         self._update_app_icon(self.title)
         self.lbl_size.config(text=format_size_id(self.total_bytes))
         self._name_tip.set_text(self.title)
-        self._path_tip.set_text(self.output_path)
+        self._path_tip.set_text(self.folder_display)
         self._fit_card_labels()
         self._sync_queue_controls()
         exists = self._sync_file_existence_state()

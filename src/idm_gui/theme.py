@@ -685,6 +685,247 @@ def draw_round_rectangle(canvas: tk.Canvas, x1: int, y1: int, x2: int, y2: int, 
     return canvas.create_polygon(points, fill=fill, outline=outline, width=width, smooth=True, **kwargs)
 
 
+def dialog_font(
+    size_px: int,
+    weight: str = "normal",
+    semibold: bool = False,
+    display: bool = False,
+    mono: bool = False,
+    scale: float = 1.0,
+) -> tuple[Any, ...]:
+    """Returns a pixel-exact scaled font spec matching mockup pixel typography."""
+    px = -scale_px(size_px, scale=scale)
+    if mono:
+        fam = "Consolas" if sys.platform == "win32" else "monospace"
+        return (fam, px) if weight == "normal" else (fam, px, weight)
+    if semibold and sys.platform == "win32":
+        return ("Segoe UI Variable Text Semibold", px)
+    if display:
+        fam = FONT_DISPLAY
+    else:
+        fam = FONT_FAMILY
+    return (fam, px) if weight == "normal" else (fam, px, weight)
+
+
+_ROUNDED_RECT_PIL_CACHE: "OrderedDict[tuple[Any, ...], Any]" = OrderedDict()
+_CHECK_BADGE_PIL_CACHE: "OrderedDict[tuple[Any, ...], Any]" = OrderedDict()
+
+
+def parse_rgba(color: Any, default_alpha: int = 255) -> tuple[int, int, int, int]:
+    """Parses '#rrggbb', '#rrggbbaa', or (r, g, b[, a]) into an (r, g, b, a) tuple (0..255)."""
+    if isinstance(color, (tuple, list)):
+        if len(color) >= 4:
+            a = color[3]
+            a_int = int(round(a * 255)) if isinstance(a, float) and a <= 1.0 else int(a)
+            return (int(color[0]), int(color[1]), int(color[2]), max(0, min(255, a_int)))
+        if len(color) == 3:
+            return (int(color[0]), int(color[1]), int(color[2]), max(0, min(255, int(default_alpha))))
+    if isinstance(color, str) and color.strip():
+        h = color.strip().lstrip("#")
+        if len(h) == 6:
+            return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16), max(0, min(255, int(default_alpha))))
+        if len(h) == 8:
+            return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16), int(h[6:8], 16))
+    return (0, 0, 0, 0)
+
+
+def composite_rgba_hex(fg_color: Any, bg_hex: str) -> str:
+    """Alpha-composites `fg_color` onto opaque `bg_hex` and returns '#rrggbb'."""
+    r, g, b, a = parse_rgba(fg_color)
+    br, bg_c, bb, _ = parse_rgba(bg_hex)
+    alpha = max(0.0, min(1.0, a / 255.0))
+    return (
+        f"#{max(0, min(255, round(r * alpha + br * (1.0 - alpha)))):02x}"
+        f"{max(0, min(255, round(g * alpha + bg_c * (1.0 - alpha)))):02x}"
+        f"{max(0, min(255, round(b * alpha + bb * (1.0 - alpha)))):02x}"
+    )
+
+
+def render_rounded_rect_pil(
+    width: int,
+    height: int,
+    radius: int,
+    fill: Any = None,
+    outline: Any = None,
+    outline_width: int = 1,
+    inset: int = 0,
+    outer_ring: Any = None,
+    outer_ring_width: int = 2,
+    outer_gap_color: Any = None,
+    parent_bg: Optional[str] = None,
+    supersample: Optional[int] = None,
+) -> Any:
+    """Renders an anti-aliased rounded rectangle via 2x-4x LANCZOS supersampling."""
+    from PIL import Image, ImageDraw
+
+    w = max(4, int(width))
+    h = max(4, int(height))
+    ss = int(supersample) if supersample is not None else (4 if min(w, h) <= 48 else 3)
+    ss = max(2, min(4, ss))
+
+    fill_t = parse_rgba(fill) if fill is not None and fill != "" else (0, 0, 0, 0)
+    out_t = parse_rgba(outline) if outline is not None and outline != "" else (0, 0, 0, 0)
+    ring_t = parse_rgba(outer_ring) if outer_ring is not None and outer_ring != "" else (0, 0, 0, 0)
+    gap_t = parse_rgba(outer_gap_color) if outer_gap_color is not None and outer_gap_color != "" else (0, 0, 0, 0)
+    bg_t = parse_rgba(parent_bg)[:3] if parent_bg else None
+
+    key = (w, h, int(radius), fill_t, out_t, int(outline_width), int(inset), ring_t, int(outer_ring_width), gap_t, bg_t, ss)
+    cached = _ROUNDED_RECT_PIL_CACHE.get(key)
+    if cached is not None:
+        _ROUNDED_RECT_PIL_CACHE.move_to_end(key)
+        return cached
+
+    if bg_t is not None:
+        bg_hex = f"#{bg_t[0]:02x}{bg_t[1]:02x}{bg_t[2]:02x}"
+        fill_draw = parse_rgba(composite_rgba_hex(fill_t, bg_hex), 255) if 0 < fill_t[3] < 255 else fill_t
+        out_draw = parse_rgba(composite_rgba_hex(out_t, bg_hex), 255) if 0 < out_t[3] < 255 else out_t
+    else:
+        fill_draw = fill_t
+        out_draw = out_t
+
+    sw, sh = w * ss, h * ss
+    ov = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
+    d = ImageDraw.Draw(ov)
+
+    if ring_t[3] > 0:
+        rw = max(1, int(outer_ring_width)) * ss
+        r_ring = min((min(w, h) - 2) // 2, max(2, int(radius) + 1)) * ss
+        d.rounded_rectangle([0, 0, sw - 1, sh - 1], radius=r_ring, outline=ring_t, width=rw)
+
+    ins = max(0, int(inset)) * ss
+    x1, y1 = ins, ins
+    x2, y2 = max(ins + 2, sw - ins - 1), max(ins + 2, sh - ins - 1)
+    if gap_t[3] > 0 and ring_t[3] > 0 and ins >= 2 * ss:
+        g = max(1, ins - ss)
+        r_gap = min((min(w, h) - 4) // 2, max(2, int(radius))) * ss
+        d.rounded_rectangle([g, g, sw - g - 1, sh - g - 1], radius=r_gap, fill=gap_t)
+
+    inner_min = max(4, min(w - 2 * max(0, int(inset)), h - 2 * max(0, int(inset))))
+    r_main = max(1, min(int(radius), (inner_min - 2) // 2)) * ss
+    ow_s = max(1, int(outline_width)) * ss if out_draw[3] > 0 else 0
+    d.rounded_rectangle(
+        [x1, y1, x2, y2],
+        radius=r_main,
+        fill=fill_draw if fill_draw[3] > 0 else None,
+        outline=out_draw if ow_s > 0 else None,
+        width=ow_s,
+    )
+
+    if bg_t is not None:
+        base = Image.new("RGB", (sw, sh), bg_t)
+        base.paste(ov, (0, 0), mask=ov.getchannel("A"))
+        out_im = base.resize((w, h), Image.Resampling.LANCZOS)
+    else:
+        out_im = ov.resize((w, h), Image.Resampling.LANCZOS)
+
+    _ROUNDED_RECT_PIL_CACHE[key] = out_im
+    if len(_ROUNDED_RECT_PIL_CACHE) > 192:
+        _ROUNDED_RECT_PIL_CACHE.popitem(last=False)
+    return out_im
+
+
+def render_rounded_rect_photo(canvas: tk.Widget, **kwargs) -> Optional[Any]:
+    """Creates a Tk PhotoImage bound to `canvas` from `render_rounded_rect_pil`."""
+    try:
+        from PIL import ImageTk
+        im = render_rounded_rect_pil(**kwargs)
+        return ImageTk.PhotoImage(im, master=canvas)
+    except Exception:
+        return None
+
+
+def is_keyboard_focus_visible(widget: Any) -> bool:
+    """Returns True when focus ring should render (keyboard nav active, or no tracker on top)."""
+    try:
+        top = widget.winfo_toplevel()
+        if hasattr(top, "_focus_visible_keyboard"):
+            return bool(getattr(top, "_focus_visible_keyboard", False))
+    except Exception:
+        pass
+    return True
+
+
+def mark_focus_visible(top: Any, visible: bool, refresh_widget: Any = None):
+    """Updates `_focus_visible_keyboard` on `top` and redraws the focused widget."""
+    try:
+        setattr(top, "_focus_visible_keyboard", bool(visible))
+        w = refresh_widget if refresh_widget is not None else top.focus_get()
+        if w is not None and w.winfo_exists():
+            if hasattr(w, "_on_focus"):
+                w._on_focus(True)
+            elif hasattr(w, "_draw_box"):
+                w._draw_box()
+            elif hasattr(w, "_redraw"):
+                w._redraw()
+    except Exception:
+        pass
+
+
+def render_check_badge_pil(
+    size: int = 44,
+    fill_rgba: Any = (79, 220, 154, 36),
+    border_rgba: Any = (79, 220, 154, 87),
+    check_color: Any = None,
+    check_size: int = 22,
+    parent_bg: Optional[str] = None,
+) -> Any:
+    """Renders a 4x supersampled emerald circle check badge with centered checkmark."""
+    from PIL import Image, ImageDraw
+
+    sz = max(20, int(size))
+    ss = 4
+    fill_t = parse_rgba(fill_rgba)
+    bord_t = parse_rgba(border_rgba)
+    chk_t = parse_rgba(check_color or THEME["success"], 255)
+    bg_t = parse_rgba(parent_bg)[:3] if parent_bg else None
+
+    key = (sz, fill_t, bord_t, chk_t, int(check_size), bg_t)
+    cached = _CHECK_BADGE_PIL_CACHE.get(key)
+    if cached is not None:
+        _CHECK_BADGE_PIL_CACHE.move_to_end(key)
+        return cached
+
+    s = sz * ss
+    ov = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    d = ImageDraw.Draw(ov)
+
+    if bg_t is not None:
+        bg_hex = f"#{bg_t[0]:02x}{bg_t[1]:02x}{bg_t[2]:02x}"
+        fill_draw = parse_rgba(composite_rgba_hex(fill_t, bg_hex), 255)
+        bord_draw = parse_rgba(composite_rgba_hex(bord_t, bg_hex), 255)
+    else:
+        fill_draw = fill_t
+        bord_draw = bord_t
+
+    d.ellipse([0, 0, s - 1, s - 1], fill=fill_draw, outline=bord_draw, width=ss)
+
+    cs = max(8, int(check_size)) * ss
+    ox = (s - cs) / 2.0
+    oy = (s - cs) / 2.0
+    pts = [
+        (ox + cs * 0.22, oy + cs * 0.53),
+        (ox + cs * 0.42, oy + cs * 0.73),
+        (ox + cs * 0.79, oy + cs * 0.30),
+    ]
+    sw_chk = max(2 * ss, round(cs * 0.11))
+    d.line(pts, fill=chk_t, width=sw_chk, joint="curve")
+    cap_r = sw_chk / 2.0
+    for px, py in pts:
+        d.ellipse([px - cap_r, py - cap_r, px + cap_r, py + cap_r], fill=chk_t)
+
+    if bg_t is not None:
+        base = Image.new("RGB", (s, s), bg_t)
+        base.paste(ov, (0, 0), mask=ov.getchannel("A"))
+        out_im = base.resize((sz, sz), Image.Resampling.LANCZOS)
+    else:
+        out_im = ov.resize((sz, sz), Image.Resampling.LANCZOS)
+
+    _CHECK_BADGE_PIL_CACHE[key] = out_im
+    if len(_CHECK_BADGE_PIL_CACHE) > 48:
+        _CHECK_BADGE_PIL_CACHE.popitem(last=False)
+    return out_im
+
+
 def draw_liquid_glass_panel(
     canvas: tk.Canvas,
     x1: int,
@@ -1081,6 +1322,12 @@ class RoundedButton(tk.Canvas):
         radius: int = RADIUS_MD,
         tooltip: Optional[str] = None,
         icon: Optional[str] = None,
+        font: Optional[Any] = None,
+        surface_rgba: Optional[Any] = None,
+        hover_rgba: Optional[Any] = None,
+        border_rgba: Optional[Any] = None,
+        specular: Optional[bool] = None,
+        icon_size: Optional[int] = None,
     ):
         self.parent = parent
         self.text = text
@@ -1093,7 +1340,16 @@ class RoundedButton(tk.Canvas):
         self.custom_width = width
         self.custom_height = height
         self.icon = icon
+        self.icon_size = max(12, int(icon_size)) if icon_size else 15
         self._icon_ref: Optional[Any] = None
+        self._bg_photo: Optional[Any] = None
+        self._modal_ssaa = bool(
+            (specular is False)
+            or (surface_rgba is not None)
+            or (hover_rgba is not None)
+            or (border_rgba is not None)
+            or (font is not None)
+        )
         self._anim_id: Optional[str] = None
         self._glow_alpha: float = 0.0
 
@@ -1110,38 +1366,38 @@ class RoundedButton(tk.Canvas):
             self.bg_normal = THEME["accent_primary"]
             self.bg_hover = THEME["accent_hover"]
             self.bg_active = THEME["accent_active"]
-            self.top_highlight = "#a7e8fb"
+            self.top_highlight = "" if self._modal_ssaa else "#a7e8fb"
             self.bot_shadow = THEME["glass_shadow_ambient"]
             self.border_col = THEME["accent_primary"]
             self.border_hover = THEME["accent_glow"]
             self.refraction_col = ""
             self.fg = THEME["accent_fg"]
-            self.font = FONT_HEADING
+            self.font = font or FONT_HEADING
         elif kind == "danger":
             self.bg_normal = THEME["danger_surface"]
             self.bg_hover = THEME["danger_hover"]
             self.bg_active = THEME["danger_active"]
-            self.top_highlight = THEME["danger_rim"]
+            self.top_highlight = "" if specular is False else THEME["danger_rim"]
             self.bot_shadow = THEME["glass_shadow_ambient"]
             self.border_col = THEME["danger_border"]
             self.border_hover = THEME["danger_glow"]
             self.refraction_col = ""
             self.fg = THEME["danger_text"]
-            self.font = FONT_BODY
+            self.font = font or FONT_BODY
         elif kind == "toolbar":
             self.bg_normal = THEME["surface"]
             self.bg_hover = THEME["secondary_hover"]
             self.bg_active = THEME["accent_active"]
-            self.top_highlight = THEME["border_light"]
+            self.top_highlight = "" if specular is False else THEME["border_light"]
             self.bot_shadow = THEME["glass_shadow_ambient"]
             self.border_col = THEME["glass_border"]
             self.border_hover = THEME["accent_glow"]
             self.refraction_col = ""
             self.fg = THEME["text_primary"]
-            self.font = FONT_BODY
+            self.font = font or FONT_BODY
         elif kind == "ghost":
             self.bg_normal = self.bg_parent
-            self.bg_hover = THEME["secondary_bg"]
+            self.bg_hover = composite_rgba_hex(hover_rgba, self.bg_parent) if hover_rgba else THEME["secondary_bg"]
             self.bg_active = THEME["surface_alt"]
             self.top_highlight = ""
             self.bot_shadow = ""
@@ -1149,28 +1405,35 @@ class RoundedButton(tk.Canvas):
             self.border_hover = THEME["glass_border"]
             self.refraction_col = ""
             self.fg = THEME["text_secondary"]
-            self.font = FONT_BODY
+            self.font = font or FONT_BODY
         else:  # secondary
-            self.bg_normal = THEME["secondary_bg"]
-            self.bg_hover = THEME["secondary_hover"]
-            self.bg_active = "#0f141e"
-            self.top_highlight = THEME["border_light"]
+            if surface_rgba is not None:
+                self.bg_normal = composite_rgba_hex(surface_rgba, self.bg_parent)
+                self.bg_hover = composite_rgba_hex(hover_rgba or (255, 255, 255, 28), self.bg_parent)
+                self.bg_active = composite_rgba_hex((255, 255, 255, 12), self.bg_parent)
+                self.border_col = composite_rgba_hex(border_rgba or (255, 255, 255, 26), self.bg_parent)
+                self.top_highlight = ""
+            else:
+                self.bg_normal = THEME["secondary_bg"]
+                self.bg_hover = THEME["secondary_hover"]
+                self.bg_active = "#0f141e"
+                self.top_highlight = "" if specular is False else THEME["border_light"]
+                self.border_col = THEME["border"]
             self.bot_shadow = THEME["glass_shadow_ambient"]
-            self.border_col = THEME["border"]
-            self.border_hover = THEME["accent_glow"]
+            self.border_hover = composite_rgba_hex((255, 255, 255, 46), self.bg_parent) if border_rgba is not None else THEME["accent_glow"]
             self.refraction_col = ""
             self.fg = THEME["text_primary"]
-            self.font = FONT_BODY
+            self.font = font or FONT_BODY
 
         try:
-            font_obj = tkfont.Font(font=self.font)
+            font_obj = tkfont.Font(root=parent, font=self.font)
             self.text_w = font_obj.measure(self.text) if self.text else 0
             self.text_h = font_obj.metrics("linespace")
         except Exception:
             self.text_w = max(40, len(self.text) * 8) if self.text else 0
             self.text_h = 18
 
-        icon_space = 22 if self.icon else 0
+        icon_space = (self.icon_size + 7) if self.icon else 0
         self.total_w = self.custom_width if self.custom_width else (self.text_w + icon_space + (self.padx * 2))
         self.total_h = self.custom_height if self.custom_height else max(28, self.text_h + (self.pady * 2))
 
@@ -1231,6 +1494,11 @@ class RoundedButton(tk.Canvas):
             pass
         return None
 
+    def _should_show_focus_ring(self) -> bool:
+        if not getattr(self, "is_focused", False):
+            return False
+        return is_keyboard_focus_visible(self)
+
     def _draw(self, fill_color: str, is_pressed: bool = False, glow_alpha: float = 0.0):
         self.delete("all")
         w, h = self.total_w, self.total_h
@@ -1238,52 +1506,117 @@ class RoundedButton(tk.Canvas):
         y_offset = 1 if is_pressed else 0
 
         border_active = interpolate_color(self.border_col, self.border_hover, glow_alpha) if glow_alpha > 0 else self.border_col
+        show_focus = self._should_show_focus_ring()
 
-        if self.state == "disabled":
-            if self.kind == "danger":
-                fill_color = "#13141d"
-                border_active = "#271b24"
-                text_fg = "#77414b"
-            else:
-                fill_color = THEME["disabled_bg"]
-                border_active = THEME["disabled_border"]
-                text_fg = THEME["disabled_text"]
-            # Main frosted disabled body
-            draw_round_rectangle(self, 2, 2, w - 3, h - 3, r=r, fill=fill_color, outline=border_active, width=1)
-        elif is_pressed:
-            text_fg = self.fg
-            # Pressed state: sinks down 1px with deepened core & contact border
-            draw_round_rectangle(self, 2, 3, w - 3, h - 2, r=r, fill=fill_color, outline=self.bot_shadow or border_active, width=1)
-        else:
-            text_fg = THEME["text_primary"] if (self.kind == "ghost" and glow_alpha > 0.35) else self.fg
-            # 1. Soft layered ambient drop shadow (kept inside canvas bounds)
-            if self.bot_shadow:
-                draw_round_rectangle(self, 2, 3, w - 3, h - 1, r=r, fill=self.bot_shadow, outline="")
-                draw_round_rectangle(self, 2, 2, w - 3, h - 2, r=r, fill=THEME["glass_shadow_contact"], outline="")
-            # 2. Focus ring if focused
-            if getattr(self, "is_focused", False):
-                draw_round_rectangle(self, 1, 1, w - 2, h - 2, r=r + 1, fill="", outline=THEME["focus_ring"], width=2)
-            # 3. Outer luminous glow ring when hovered
-            elif glow_alpha > 0.05 and self.kind != "ghost":
-                draw_round_rectangle(self, 1, 1, w - 2, h - 2, r=r + 1, fill="", outline=border_active, width=1)
-            # 4. Main frosted glass container with structural border
-            if self.kind != "ghost" or glow_alpha > 0.05:
+        if not getattr(self, "_modal_ssaa", False):
+            # Main-window buttons preserve 1:1 ResizeOverlay geometry & specular tokens
+            if self.state == "disabled":
+                if self.kind == "danger":
+                    fill_color = "#13141d"
+                    border_active = "#271b24"
+                    text_fg = "#77414b"
+                else:
+                    fill_color = THEME["disabled_bg"]
+                    border_active = THEME["disabled_border"]
+                    text_fg = THEME["disabled_text"]
                 draw_round_rectangle(self, 2, 2, w - 3, h - 3, r=r, fill=fill_color, outline=border_active, width=1)
-            # 5. Overhead specular highlight line across top curve (Apple Frosted Rim)
-            if self.top_highlight and w > 2 * r and h > 10:
-                self.create_line(r + 2, 3, w - r - 3, 3, fill=self.top_highlight, width=1)
-            # 6. Subtle bottom refraction sheen
-            if self.refraction_col and w > 2 * r:
-                self.create_line(r + 3, h - 4, w - r - 4, h - 4, fill=self.refraction_col, width=1)
+            elif is_pressed:
+                text_fg = self.fg
+                draw_round_rectangle(self, 2, 3, w - 3, h - 2, r=r, fill=fill_color, outline=self.bot_shadow or border_active, width=1)
+            else:
+                text_fg = THEME["text_primary"] if (self.kind == "ghost" and glow_alpha > 0.35) else self.fg
+                if self.bot_shadow:
+                    draw_round_rectangle(self, 2, 3, w - 3, h - 1, r=r, fill=self.bot_shadow, outline="")
+                    draw_round_rectangle(self, 2, 2, w - 3, h - 2, r=r, fill=THEME["glass_shadow_contact"], outline="")
+                if show_focus:
+                    draw_round_rectangle(self, 1, 1, w - 2, h - 2, r=r + 1, fill="", outline=THEME["focus_ring"], width=2)
+                elif glow_alpha > 0.05 and self.kind != "ghost":
+                    draw_round_rectangle(self, 1, 1, w - 2, h - 2, r=r + 1, fill="", outline=border_active, width=1)
+                if self.kind != "ghost" or glow_alpha > 0.05:
+                    draw_round_rectangle(self, 2, 2, w - 3, h - 3, r=r, fill=fill_color, outline=border_active, width=1)
+                if self.top_highlight and w > 2 * r and h > 10:
+                    self.create_line(r + 2, 3, w - r - 3, 3, fill=self.top_highlight, width=1)
+                if self.refraction_col and w > 2 * r:
+                    self.create_line(r + 3, h - 4, w - r - 4, h - 4, fill=self.refraction_col, width=1)
+        else:
+            if self.state == "disabled":
+                if self.kind == "danger":
+                    fill_draw = "#13141d"
+                    border_draw = "#271b24"
+                    text_fg = "#77414b"
+                else:
+                    fill_draw = THEME["disabled_bg"]
+                    border_draw = THEME["disabled_border"]
+                    text_fg = THEME["disabled_text"]
+                ring_draw = None
+                gap_draw = None
+                inset = 0
+            elif is_pressed:
+                text_fg = self.fg
+                fill_draw = fill_color
+                border_draw = border_active if self.kind != "primary" else fill_color
+                ring_draw = THEME["focus_ring"] if show_focus else None
+                gap_draw = self.bg_parent if (show_focus and self.kind == "primary") else None
+                inset = 3 if (show_focus and self.kind == "primary") else (2 if show_focus else 1)
+            else:
+                text_fg = THEME["text_primary"] if (self.kind == "ghost" and glow_alpha > 0.35) else self.fg
+                if self.kind == "ghost" and glow_alpha <= 0.05:
+                    fill_draw = None
+                    border_draw = None
+                else:
+                    fill_draw = fill_color
+                    border_draw = "" if self.kind == "primary" else border_active
+                ring_draw = THEME["focus_ring"] if show_focus else None
+                gap_draw = self.bg_parent if (show_focus and self.kind == "primary") else None
+                inset = 3 if (show_focus and self.kind == "primary") else (2 if show_focus else 0)
 
-        # 7. Icon and Text rendering
-        icon_photo = self._get_icon_photo(self.icon, size=15, dimmed=(self.state == "disabled")) if self.icon else None
+            photo = None
+            if fill_draw or border_draw or ring_draw:
+                photo = render_rounded_rect_photo(
+                    self,
+                    width=w,
+                    height=h,
+                    radius=r,
+                    fill=fill_draw,
+                    outline=border_draw,
+                    outline_width=1,
+                    inset=inset,
+                    outer_ring=ring_draw,
+                    outer_ring_width=2,
+                    outer_gap_color=gap_draw,
+                    parent_bg=self.bg_parent,
+                    supersample=3,
+                )
+            if photo is not None:
+                self._bg_photo = photo
+                self.create_image(0, 0, image=photo, anchor=tk.NW)
+            else:
+                self._bg_photo = None
+                if ring_draw:
+                    draw_round_rectangle(self, 1, 1, w - 2, h - 2, r=r + 1, fill="", outline=ring_draw, width=2)
+                if fill_draw or border_draw:
+                    draw_round_rectangle(
+                        self,
+                        inset,
+                        inset,
+                        max(inset + 2, w - inset - 1),
+                        max(inset + 2, h - inset - 1),
+                        r=r,
+                        fill=fill_draw or "",
+                        outline=border_draw or "",
+                        width=1,
+                    )
+
+        # Icon and Text rendering
+        icon_sz = getattr(self, "icon_size", 15)
+        icon_photo = self._get_icon_photo(self.icon, size=icon_sz, dimmed=(self.state == "disabled")) if self.icon else None
 
         if icon_photo and self.text:
-            content_w = 15 + 6 + self.text_w
+            gap = 6
+            content_w = icon_sz + gap + self.text_w
             x_start = max(self.padx, (w - content_w) // 2)
-            self.create_image(x_start + 7, (h // 2) + y_offset, image=icon_photo)
-            self.create_text(x_start + 15 + 6, (h // 2) + y_offset, text=self.text, fill=text_fg, font=self.font, anchor=tk.W)
+            self.create_image(x_start + (icon_sz // 2), (h // 2) + y_offset, image=icon_photo)
+            self.create_text(x_start + icon_sz + gap, (h // 2) + y_offset, text=self.text, fill=text_fg, font=self.font, anchor=tk.W)
             self._icon_ref = icon_photo
         elif icon_photo and not self.text:
             self.create_image(w // 2, (h // 2) + y_offset, image=icon_photo)
@@ -1469,6 +1802,12 @@ def create_modern_button(
     tooltip: Optional[str] = None,
     radius: int = RADIUS_MD,
     icon: Optional[str] = None,
+    font: Optional[Any] = None,
+    surface_rgba: Optional[Any] = None,
+    hover_rgba: Optional[Any] = None,
+    border_rgba: Optional[Any] = None,
+    specular: Optional[bool] = None,
+    icon_size: Optional[int] = None,
 ) -> RoundedButton:
     """Creates a tactile, beautifully styled rounded button with active hover animations."""
     return RoundedButton(
@@ -1483,6 +1822,12 @@ def create_modern_button(
         radius=radius,
         tooltip=tooltip,
         icon=icon,
+        font=font,
+        surface_rgba=surface_rgba,
+        hover_rgba=hover_rgba,
+        border_rgba=border_rgba,
+        specular=specular,
+        icon_size=icon_size,
     )
 
 

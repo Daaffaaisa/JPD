@@ -143,7 +143,7 @@ def _format_save_to_short(folder_path: str) -> str:
 
 
 def get_large_ext_tile_pil(ext_label: str, size: int = 52, badge_count: Optional[int] = None) -> Any:
-    """Generates and caches a crisp 2x-SSAA extension or multi-select tile PIL RGBA image."""
+    """Generates and caches a crisp 4x-SSAA extension or multi-select tile PIL RGBA image."""
     from PIL import Image, ImageDraw, ImageFont
 
     label = (ext_label or "FILE").upper()[:4]
@@ -152,9 +152,9 @@ def get_large_ext_tile_pil(ext_label: str, size: int = 52, badge_count: Optional
     if cached is not None:
         return cached
 
-    scale = 2
+    scale = 4
     s = size * scale
-    rad = min(RADIUS_TILE + 2, max(6, size // 4)) * scale
+    rad = max(6, round(12 * (size / 44.0))) * scale
     im = Image.new("RGBA", (s, s), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
 
@@ -178,10 +178,8 @@ def get_large_ext_tile_pil(ext_label: str, size: int = 52, badge_count: Optional
             width=scale,
         )
         disp = label
-        px_sz = (15 if len(disp) <= 3 else 12) * scale
-        if size <= 42:
-            px_sz = int(px_sz * 0.85)
-        txt_col = (170, 181, 199, 255)
+        px_sz = round((13 if len(disp) <= 3 else 11) * (size / 44.0)) * scale
+        txt_col = (186, 196, 212, 255)
 
     win_fonts = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
     font_obj = None
