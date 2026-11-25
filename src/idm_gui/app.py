@@ -6005,9 +6005,7 @@ class IDMGUIApp:
             pass
 
     def _trim_memory_if_idle(self):
-        """Reclaims unused working set memory when in tray or idle.
-        Zero impact on functionality or network performance; Windows pages in on demand.
-        """
+        """Releases cyclic Python objects via GC when in tray or idle."""
         try:
             if hasattr(self, "queue"):
                 active = any(
@@ -6019,24 +6017,6 @@ class IDMGUIApp:
 
             import gc
             gc.collect()
-
-            if sys.platform == "win32":
-                import ctypes
-                from ctypes import wintypes
-                kernel32 = ctypes.windll.kernel32
-                psapi = getattr(ctypes.windll, "psapi", None)
-                kernel32.GetCurrentProcess.restype = wintypes.HANDLE
-                h = kernel32.GetCurrentProcess()
-
-                if psapi and hasattr(psapi, "EmptyWorkingSet"):
-                    psapi.EmptyWorkingSet.argtypes = [wintypes.HANDLE]
-                    psapi.EmptyWorkingSet.restype = wintypes.BOOL
-                    psapi.EmptyWorkingSet(h)
-                else:
-                    SIZE_T = ctypes.c_size_t
-                    kernel32.SetProcessWorkingSetSize.argtypes = [wintypes.HANDLE, SIZE_T, SIZE_T]
-                    kernel32.SetProcessWorkingSetSize.restype = wintypes.BOOL
-                    kernel32.SetProcessWorkingSetSize(h, SIZE_T(-1), SIZE_T(-1))
         except Exception:
             pass
 
