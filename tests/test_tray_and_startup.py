@@ -39,10 +39,12 @@ def test_settings_manager_system_options():
         assert sm2.get_confirm_on_delete() is False
 
 
+@pytest.mark.unit_stub
 @patch("winreg.OpenKey")
 @patch("winreg.SetValueEx")
 @patch("winreg.DeleteValue")
 def test_windows_startup_helpers(mock_del, mock_set, mock_open):
+    """E2E pair: tests/test_app_options_e2e.py::test_e2e_setting_launch_on_windows_startup."""
     # Enable startup
     res = set_windows_startup(True)
     assert res is True
@@ -54,7 +56,9 @@ def test_windows_startup_helpers(mock_del, mock_set, mock_open):
     mock_del.assert_called()
 
 
+@pytest.mark.unit_stub
 def test_options_dialog_has_system_tray_options():
+    """E2E pair: tests/test_app_options_e2e.py::test_e2e_setting_minimize_to_tray."""
     import tkinter as tk
     from idm_gui.dialogs import OptionsDialog
 
@@ -83,7 +87,9 @@ def test_options_dialog_has_system_tray_options():
     root.destroy()
 
 
+@pytest.mark.unit_stub
 def test_app_close_to_tray_and_quit():
+    """E2E pair: tests/test_app_options_e2e.py::test_e2e_setting_minimize_to_tray."""
     import tkinter as tk
     from idm_gui.app import IDMGUIApp
 

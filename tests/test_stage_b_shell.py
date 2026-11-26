@@ -31,7 +31,9 @@ def gui_app():
         pass
 
 
+@pytest.mark.unit_stub
 def test_stage_b_header_gear_settings_and_no_legacy_toolbar(gui_app):
+    """E2E pair: test_e2e_single_instance_options_dialog_and_close_paths."""
     root, app = gui_app
     app.set_language("en")
     root.update()
@@ -62,7 +64,9 @@ def test_stage_b_header_gear_settings_and_no_legacy_toolbar(gui_app):
     assert app.btn_add.cget("text") == "Add URL"
 
 
+@pytest.mark.unit_stub
 def test_stage_b_transfer_strip_sparkline_primary_speed_color_and_small_window(gui_app):
+    """E2E pair: test_e2e_language_switch_id_to_en_and_en_to_id_via_real_settings_save."""
     root, app = gui_app
     app.set_language("en")
     t1 = app.queue.add_task("https://example.com/a.mp4", "a.mp4")
@@ -130,7 +134,9 @@ def test_stage_b_transfer_strip_sparkline_primary_speed_color_and_small_window(g
     assert app.btn_add.winfo_x() + app.btn_add.winfo_width() <= app.header_frame.winfo_width()
 
 
+@pytest.mark.unit_stub
 def test_stage_b_sidebar_library_categories_and_small_window_accessibility(gui_app, monkeypatch):
+    """E2E pair: test_e2e_setting_category_folders."""
     root, app = gui_app
     app.set_language("en")
     assert SIDEBAR_WIDTH_EXPANDED == 232
@@ -190,7 +196,9 @@ def test_stage_b_sidebar_library_categories_and_small_window_accessibility(gui_a
     assert app.storage_card.btn_open.winfo_rooty() + app.storage_card.btn_open.winfo_height() <= sb_bot
 
 
+@pytest.mark.unit_stub
 def test_stage_b_contextual_toolbar_states_and_statusbar(gui_app):
+    """E2E pair: test_e2e_language_switch_id_to_en_and_en_to_id_via_real_settings_save."""
     root, app = gui_app
     app.set_language("en")
 

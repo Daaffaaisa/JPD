@@ -75,7 +75,9 @@ def test_main_window_tooltips_exist(tk_root):
     assert app.storage_card.btn_open.tooltip_obj.text != ""
 
 
+@pytest.mark.unit_stub
 def test_open_add_url_dialog_structure_and_validation(tk_root, monkeypatch):
+    """E2E pair: test_e2e_add_url_new_download_start_to_complete."""
     app = IDMGUIApp(tk_root)
     # Ensure clipboard is clear so add_url dialog opens
     monkeypatch.setattr(app.root, "clipboard_get", lambda: "")
@@ -186,7 +188,9 @@ def test_main_window_sidebar_compact_toggle_and_phone_badges(tk_root):
     app.sidebar_items["all"].set_text_fade(1.0)
 
 
+@pytest.mark.unit_stub
 def test_main_window_table_modern_layout_and_tags(tk_root):
+    """E2E pair: test_e2e_language_switch_id_to_en_and_en_to_id_via_real_settings_save."""
     from idm_scheduler.queue import TaskStatus
 
     app = IDMGUIApp(tk_root)
@@ -313,7 +317,9 @@ def test_main_window_context_menu_and_url_clipboard(tk_root):
         pass
 
 
+@pytest.mark.unit_stub
 def test_main_window_language_switching_toolbar_and_menus(tk_root):
+    """E2E pair: test_e2e_language_switch_id_to_en_and_en_to_id_via_real_settings_save."""
     from idm_gui.i18n import tr
 
     app = IDMGUIApp(tk_root)

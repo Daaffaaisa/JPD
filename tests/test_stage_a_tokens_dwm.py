@@ -69,7 +69,9 @@ def test_stage_a_design_tokens_contract():
     assert RADIUS_TILE == 11
 
 
+@pytest.mark.unit_stub
 def test_stage_a_mesh_gradients_and_opaque_toggle(monkeypatch):
+    """E2E pair: tests/test_app_options_e2e.py::test_e2e_setting_opaque_mode."""
     eng = AmbientMeshEngine.get_shared()
     monkeypatch.setenv("OPAQUE_MODE", "0")
     eng.invalidate_caches()
@@ -95,7 +97,9 @@ def test_stage_a_mesh_gradients_and_opaque_toggle(monkeypatch):
     eng.invalidate_caches()
 
 
+@pytest.mark.unit_stub
 def test_stage_a_settings_and_options_dialog_persist_motion_and_opaque(tk_root, monkeypatch):
+    """E2E pair: tests/test_app_options_e2e.py::test_e2e_setting_opaque_mode & test_e2e_setting_reduced_motion."""
     with tempfile.TemporaryDirectory() as tmpdir:
         sm = SettingsManager(config_path=str(Path(tmpdir) / "settings.json"))
         assert sm.get_reduced_motion() is False

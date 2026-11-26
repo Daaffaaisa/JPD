@@ -67,7 +67,9 @@ def test_i18n_formatters_and_category_helpers():
     assert get_canonical_category_key("General") == "Umum"
 
 
+@pytest.mark.unit_stub
 def test_main_window_full_language_switching(tk_root):
+    """E2E pair: tests/test_app_options_e2e.py::test_e2e_language_switch_id_to_en_and_en_to_id_via_real_settings_save."""
     app = IDMGUIApp(tk_root)
 
     # Switch to English
@@ -153,7 +155,9 @@ def test_main_window_full_language_switching(tk_root):
     assert app.btn_clean.cget("text") == "Bersihkan selesai (0)"
 
 
+@pytest.mark.unit_stub
 def test_download_info_dialog_language(tk_root):
+    """E2E pair: tests/test_app_options_e2e.py::test_e2e_open_progress_queued_complete_and_new_dialogs_follow_language_save."""
     from idm_gui.settings import settings
 
     # Test in English
@@ -191,7 +195,9 @@ def test_download_info_dialog_language(tk_root):
     dlg2.top.destroy()
 
 
+@pytest.mark.unit_stub
 def test_download_progress_dialog_language(tk_root):
+    """E2E pair: tests/test_app_options_e2e.py::test_e2e_open_progress_queued_complete_and_new_dialogs_follow_language_save."""
     from idm_gui.settings import settings
 
     # Test in English
@@ -233,7 +239,9 @@ def test_download_progress_dialog_language(tk_root):
     dlg2.close()
 
 
+@pytest.mark.unit_stub
 def test_options_dialog_full_language_and_live_sync(tk_root):
+    """E2E pair: tests/test_app_options_e2e.py::test_e2e_language_switch_id_to_en_and_en_to_id_via_real_settings_save."""
     from idm_gui.settings import settings
 
     # Set to English and verify S2 Settings labels and Cancel discards changes

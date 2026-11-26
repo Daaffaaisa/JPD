@@ -3068,6 +3068,11 @@ class OptionsDialog:
         tab_body_h = scale_px(420, scale=s)
         dlg_h = scale_px(573, scale=s)
         self.top.minsize(dlg_w, dlg_h)
+        try:
+            if self.parent is not None and self.parent.winfo_exists() and self.parent.winfo_viewable():
+                self.top.transient(self.parent)
+        except Exception:
+            pass
         self._after = ModalAfterTracker(self.top)
         self.top.protocol("WM_DELETE_WINDOW", self._on_cancel)
 
@@ -3778,12 +3783,21 @@ class OptionsDialog:
     def _handle_enter(self):
         self._on_save()
 
-    def _on_cancel(self):
+    def _close_modal(self):
+        """Releases modal grab, restores parent keyboard focus, and destroys the dialog."""
         try:
             self.top.grab_release()
         except Exception:
             pass
+        try:
+            if self.parent is not None and self.parent.winfo_exists() and self.parent.winfo_viewable():
+                self.parent.focus_set()
+        except Exception:
+            pass
         self.top.destroy()
+
+    def _on_cancel(self):
+        self._close_modal()
 
     def _on_save(self):
         # Save all 7 category folders cleanly
@@ -3842,8 +3856,4 @@ class OptionsDialog:
         except Exception:
             pass
 
-        try:
-            self.top.grab_release()
-        except Exception:
-            pass
-        self.top.destroy()
+        self._close_modal()

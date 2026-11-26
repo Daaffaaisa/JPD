@@ -53,7 +53,6 @@ SCAN_EXPLICIT_EXCLUSIONS = {
     "Language / Bahasa",
     "Bahasa Indonesia",
     "English",
-    "Keluar (Exit)",
     "Video",
     "Status",
     "Format",
@@ -122,6 +121,9 @@ def _find_stale_strings_in_app(app: IDMGUIApp, target_lang: str) -> list[tuple[s
         # Remove leading icon glyphs and check if remaining string is excluded
         stripped = s.lstrip("✔▶⏸📂📁📋🗑❌⚙+•● ").strip()
         if not stripped or stripped in SCAN_EXPLICIT_EXCLUSIONS or stripped in _SHARED_EXACT:
+            return
+        # "Keluar (Exit)" is only valid in Indonesian mode; in English mode tray_exit must be "Exit"
+        if target_lang == "id" and (s == _ID_STRS.get("tray_exit") or stripped == _ID_STRS.get("tray_exit")):
             return
         if s in opposite_map:
             hits.append((location, opposite_map[s], s))
@@ -513,6 +515,12 @@ def test_e2e_language_switch_id_to_en_and_en_to_id_via_real_settings_save(tmp_pa
         assert app1.lbl_page_title.cget("text") == "All downloads"
         assert app1.tree.heading("name", "text") == "Name"
         assert app1.menubar.entrycget(0, "label") == "Tasks"
+        tray_texts = [
+            mi.text(mi) if callable(getattr(mi, "text", None)) else getattr(mi, "text", "")
+            for mi in (app1._build_tray_menu().items or [])
+        ]
+        assert "Exit" in tray_texts
+        assert "Keluar (Exit)" not in tray_texts
     finally:
         _destroy_app(root1, app1)
 
@@ -1281,4 +1289,476 @@ def test_e2e_setting_launch_on_windows_startup(tmp_path, monkeypatch):
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_subkey)
         except OSError:
             pass
+
+
+# ---------------------------------------------------------------------------
+# Stage S3 & Tk GC Verification E2E Tests
+# ---------------------------------------------------------------------------
+
+
+def test_threadsafe_tk_gc_contract(tmp_path):
+    """Proves bounded deferred Tk GC queue, off-thread no-op drain, failure isolation, tray/stop/destroy drains."""
+    from PIL import Image, ImageTk
+    from idm_gui import theme as theme_mod
+
+    theme_mod.drain_deferred_tk_gc()
+
+    # 1. Queue capacity is bounded (maxlen=4096) and never grows unboundedly
+    executed = []
+    with theme_mod._DEFERRED_TK_GC_LOCK:
+        theme_mod._DEFERRED_TK_GC_ACTIONS.clear()
+        for i in range(5000):
+            theme_mod._DEFERRED_TK_GC_ACTIONS.append(lambda idx=i: executed.append(idx))
+        assert len(theme_mod._DEFERRED_TK_GC_ACTIONS) == 4096
+    drained_count = theme_mod.drain_deferred_tk_gc()
+    assert drained_count == 4096
+    assert len(executed) == 4096
+
+    # 2. Failure of one cleanup callback does not abort draining remaining items
+    seq = []
+    with theme_mod._DEFERRED_TK_GC_LOCK:
+        theme_mod._DEFERRED_TK_GC_ACTIONS.append(lambda: seq.append("first"))
+        theme_mod._DEFERRED_TK_GC_ACTIONS.append(lambda: (_ for _ in ()).throw(RuntimeError("boom")))
+        theme_mod._DEFERRED_TK_GC_ACTIONS.append(lambda: seq.append("third"))
+    assert theme_mod.drain_deferred_tk_gc() == 3
+    assert seq == ["first", "third"]
+
+    # 3. Calling drain_deferred_tk_gc() from non-main thread is a safe no-op; main-thread __del__ is immediate
+    off_thread_res = []
+    with theme_mod._DEFERRED_TK_GC_LOCK:
+        theme_mod._DEFERRED_TK_GC_ACTIONS.append(lambda: seq.append("kept_for_main"))
+
+    th_off = threading.Thread(target=lambda: off_thread_res.append(theme_mod.drain_deferred_tk_gc()))
+    th_off.start()
+    th_off.join(timeout=2.0)
+    assert off_thread_res == [0]
+    assert len(theme_mod._DEFERRED_TK_GC_ACTIONS) == 1
+
+    root, app = _create_app(str(tmp_path), "en")
+    try:
+        # Drains pending item cleanly when minimized to tray (even with _tick_ui stopped)
+        if app._tick_ui_id is not None:
+            app.root.after_cancel(app._tick_ui_id)
+            app._tick_ui_id = None
+        tray_seq = []
+        with theme_mod._DEFERRED_TK_GC_LOCK:
+            theme_mod._DEFERRED_TK_GC_ACTIONS.append(lambda: tray_seq.append("tray_drained"))
+        app.minimize_to_tray()
+        app.root.update()
+        assert app.root.state() == "withdrawn"
+        assert tray_seq == ["tray_drained"]
+
+        # Main-thread deletion runs immediately without queueing into _DEFERRED_TK_GC_ACTIONS
+        before_q = len(theme_mod._DEFERRED_TK_GC_ACTIONS)
+        img = ImageTk.PhotoImage(Image.new("RGBA", (8, 8), (10, 20, 30, 255)), master=root)
+        var = tk.BooleanVar(master=root, value=True)
+        del img
+        del var
+        gc.collect()
+        assert len(theme_mod._DEFERRED_TK_GC_ACTIONS) == before_q
+
+        # Off-thread PhotoImage/Variable deletion queues safely instead of deadlocking Tcl, and drains on destroy even with _tick_ui stopped
+        img_bg = ImageTk.PhotoImage(Image.new("RGBA", (8, 8), (40, 50, 60, 255)), master=root)
+        var_bg = tk.BooleanVar(master=root, value=False)
+        holder = [img_bg, var_bg]
+        del img_bg, var_bg
+
+        def _drop_off_thread():
+            holder.clear()
+            gc.collect()
+
+        t_drop = threading.Thread(target=_drop_off_thread)
+        t_drop.start()
+        t_drop.join(timeout=3.0)
+        assert not t_drop.is_alive(), "Worker thread deadlocked during PhotoImage/Variable __del__"
+        assert len(theme_mod._DEFERRED_TK_GC_ACTIONS) >= 1
+    finally:
+        _destroy_app(root, app)
+    assert len(theme_mod._DEFERRED_TK_GC_ACTIONS) == 0
+
+
+def test_e2e_single_instance_options_dialog_and_close_paths(tmp_path):
+    """Opening OptionsDialog via button, menubar, Ctrl+, shortcut, or sidebar reuses single instance and clears on every close path."""
+    root, app = _create_app(str(tmp_path), "en")
+    try:
+        # 1. Open via Settings gear button -> single instance created
+        app.btn_opts.command()
+        app.root.update()
+        od1, top1 = _find_open_options_dialog(app)
+        assert app._options_dialog is od1
+
+        # 2. Trigger via Menubar Options command -> reuses same dialog without spawning a second Toplevel
+        downloads_menu_idx = app.menubar.index("Downloads")
+        sub_path = app.menubar.entrycget(downloads_menu_idx, "menu")
+        downloads_menu = app.root.nametowidget(sub_path)
+        downloads_menu.invoke(downloads_menu.index("end"))
+        app.root.update()
+        tops = [w for w in app.root.winfo_children() if isinstance(w, tk.Toplevel)]
+        assert len(tops) == 1
+        assert tops[0] is top1
+        assert app._options_dialog is od1
+
+        # 3. Trigger via Ctrl+, keyboard shortcut -> still single instance
+        app.root.event_generate("<Control-comma>")
+        app.root.update()
+        assert len([w for w in app.root.winfo_children() if isinstance(w, tk.Toplevel)]) == 1
+        assert app._options_dialog is od1
+
+        # 4. Trigger with category via sidebar double-click -> reuses single dialog and switches to save_to tab
+        app._on_sidebar_item_double_click("video")
+        app.root.update()
+        assert len([w for w in app.root.winfo_children() if isinstance(w, tk.Toplevel)]) == 1
+        assert app._options_dialog is od1
+        assert od1._active_tab == "save_to"
+
+        # Ensure 40ms modal _focus_first_widget fires before closing, then verify Cancel clears ref & restores shortcut focus
+        time.sleep(0.06)
+        app.root.update()
+        od1._on_cancel()
+        app.root.update()
+        assert app._options_dialog is None
+
+        # Reopen via Ctrl+, shortcut -> close via Escape
+        app.root.event_generate("<Control-comma>")
+        app.root.update()
+        od2, top2 = _find_open_options_dialog(app)
+        assert app._options_dialog is od2
+        od2._handle_escape()
+        app.root.update()
+        assert app._options_dialog is None
+
+        # Reopen via menubar -> close via WM_DELETE_WINDOW ("X")
+        downloads_menu.invoke(downloads_menu.index("end"))
+        app.root.update()
+        od3, _top3 = _find_open_options_dialog(app)
+        od3._on_cancel()
+        app.root.update()
+        assert app._options_dialog is None
+
+        # Reopen via gear button -> close via Save button click
+        app.btn_opts.command()
+        app.root.update()
+        od4, _top4 = _find_open_options_dialog(app)
+        buttons = []
+        def walk_btns(w: tk.Misc):
+            if isinstance(w, RoundedButton):
+                buttons.append(w)
+            for ch in w.winfo_children():
+                walk_btns(ch)
+        walk_btns(od4.top)
+        next(b for b in buttons if b.text in ("Save", "Simpan")).command()
+        app.root.update()
+        assert app._options_dialog is None
+
+        # Reopen and destroy directly -> <Destroy> clears reference cleanly
+        od5 = app.open_options_dialog()
+        app.root.update()
+        od5.top.destroy()
+        app.root.update()
+        assert app._options_dialog is None
+    finally:
+        _destroy_app(root, app)
+
+
+def test_e2e_add_url_new_download_start_to_complete(tmp_path):
+    """Real full flow: Add URL button -> AddUrlDialog -> New download dialog -> Start -> HTTP write -> Complete dialog -> Clear finished."""
+    payload = b"DEMO-MP4-REAL-FLOW-" * 1024
+    srv, th, _stats, _lock = _start_local_range_server(payload)
+    port = srv.server_address[1]
+    root, app = _create_app(str(tmp_path), "en")
+    try:
+        app.root.clipboard_clear()
+        app.root.update()
+
+        # 1. Click Add URL toolbar button -> opens AddUrlDialog cleanly
+        app.btn_add.command()
+        app.root.update()
+        add_top = [w for w in app.root.winfo_children() if isinstance(w, tk.Toplevel)][-1]
+        add_dlg = next(
+            o for o in gc.get_objects()
+            if isinstance(o, AddUrlDialog) and getattr(o, "top", None) is add_top
+        )
+        url = f"http://127.0.0.1:{port}/demo.mp4"
+        add_dlg.url_var.set(url)
+        add_dlg.top.update()
+        add_dlg.btn_ok.command()
+        app.root.update()
+
+        # 2. Real DownloadInfoDialog ("New download") opened -> click Start download
+        info_top = [w for w in app.root.winfo_children() if isinstance(w, tk.Toplevel)][-1]
+        info_dlg = next(
+            o for o in gc.get_objects()
+            if isinstance(o, DownloadInfoDialog) and getattr(o, "top", None) is info_top
+        )
+        out_path = info_dlg.resolved_output_path()
+        assert out_path.endswith(os.path.join("demo.mp4"))
+        info_dlg.btn_start.command()
+        app.root.update()
+
+        # 3. Wait until real HTTP download finishes & real DownloadCompleteDialog appears
+        deadline = time.perf_counter() + 12.0
+        while time.perf_counter() < deadline:
+            app.root.update()
+            if app._complete_dialog is not None and os.path.exists(out_path):
+                break
+            time.sleep(0.02)
+
+        assert os.path.exists(out_path), "Downloaded file was not written to disk"
+        assert open(out_path, "rb").read() == payload
+        assert app._complete_dialog is not None
+        assert app._complete_dialog.lbl_name.cget("text") == "demo.mp4"
+        app._complete_dialog.close()
+        app.root.update()
+
+        # 4. Clear finished button removes task from queue/table while preserving file on disk
+        assert len([t for t in app.queue.list_tasks() if t.url == url]) == 1
+        app.btn_clean.command()
+        app.root.update()
+        assert not [t for t in app.queue.list_tasks() if t.url == url]
+        assert os.path.exists(out_path)
+    finally:
+        _destroy_app(root, app)
+        srv.shutdown()
+        srv.server_close()
+        th.join(timeout=1.5)
+
+
+def test_e2e_cancel_from_new_download_leaves_clean_queue_and_disk(tmp_path):
+    """Add URL -> New download -> Cancel leaves empty queue, zero HTTP GETs, and no disk artifacts."""
+    payload = b"SHOULD-NOT-DOWNLOAD-" * 256
+    srv, th, stats, _lock = _start_local_range_server(payload)
+    port = srv.server_address[1]
+    root, app = _create_app(str(tmp_path), "en")
+    try:
+        before_files = set(os.listdir(tmp_path))
+        app.root.clipboard_clear()
+        app.root.update()
+
+        app.btn_add.command()
+        app.root.update()
+        add_top = [w for w in app.root.winfo_children() if isinstance(w, tk.Toplevel)][-1]
+        add_dlg = next(
+            o for o in gc.get_objects()
+            if isinstance(o, AddUrlDialog) and getattr(o, "top", None) is add_top
+        )
+        url = f"http://127.0.0.1:{port}/cancelled_item.mp4"
+        add_dlg.url_var.set(url)
+        add_dlg.btn_ok.command()
+        app.root.update()
+
+        info_top = [w for w in app.root.winfo_children() if isinstance(w, tk.Toplevel)][-1]
+        info_dlg = next(
+            o for o in gc.get_objects()
+            if isinstance(o, DownloadInfoDialog) and getattr(o, "top", None) is info_top
+        )
+        info_dlg.btn_cancel.command()
+        app.root.update()
+
+        assert [t for t in app.queue.list_tasks() if t.url == url] == []
+        assert int(stats["total_gets"]) == 0
+        assert set(os.listdir(tmp_path)) == before_files
+    finally:
+        _destroy_app(root, app)
+        srv.shutdown()
+        srv.server_close()
+        th.join(timeout=1.5)
+
+
+def test_e2e_synthetic_migration_via_real_app(tmp_path):
+    """Real IDMGUIApp reads synthetic legacy settings.json, migrates aliases with single backup, and downloads into migrated folder."""
+    import glob
+    import json
+
+    mig_prog = tmp_path / "MigratedPrograms"
+    old_dup = tmp_path / "OldProgramsDup"
+    mig_prog.mkdir()
+    old_dup.mkdir()
+    now = time.time()
+    os.utime(old_dup, (now - 100, now - 100))
+    os.utime(mig_prog, (now, now))
+
+    synthetic = {
+        "language": "en",
+        "legacy_custom_flag": "keep_me",
+        "show_complete_dialog": False,
+        "category_paths": {
+            "Programs": str(old_dup),
+            "Program": str(mig_prog),
+            "General": str(tmp_path),
+        },
+    }
+    cfg_dir = os.path.dirname(settings.config_path)
+    os.makedirs(cfg_dir, exist_ok=True)
+    with open(settings.config_path, "w", encoding="utf-8") as f:
+        json.dump(synthetic, f, indent=2)
+
+    settings.data = settings._load()
+    payload = b"MZ-SETUP-BINARY-" * 512
+    srv, th, _stats, _lock = _start_local_range_server(payload)
+    port = srv.server_address[1]
+    root = tk.Tk()
+    root.geometry("1120x680+50+50")
+    app = IDMGUIApp(root)
+    try:
+        app.root.deiconify()
+        app.root.update()
+
+        backups = glob.glob(settings.config_path + ".bak-*")
+        assert len(backups) == 1
+        assert settings.data["settings_version"] == 1
+        assert settings.data["legacy_custom_flag"] == "keep_me"
+        assert settings.get_category_path("Program") == str(mig_prog)
+        assert settings.get_category_path("Programs") == str(mig_prog)
+        assert not getattr(app, "_corrupt_notice_backup", None)
+
+        url = f"http://127.0.0.1:{port}/setup.exe"
+        app.root.clipboard_clear()
+        app.root.update()
+        app._show_download_info_for_url(url)
+        info_top = [w for w in app.root.winfo_children() if isinstance(w, tk.Toplevel)][-1]
+        dlg = next(
+            o for o in gc.get_objects()
+            if isinstance(o, DownloadInfoDialog) and getattr(o, "top", None) is info_top
+        )
+        assert dlg.cat_folder == str(mig_prog)
+        dlg.btn_start.command()
+        app.root.update()
+
+        expected = mig_prog / "setup.exe"
+        deadline = time.perf_counter() + 10.0
+        while time.perf_counter() < deadline:
+            app.root.update()
+            if expected.exists():
+                tasks = [t for t in app.queue.list_tasks() if t.url == url]
+                if tasks and tasks[0].status == TaskStatus.COMPLETED:
+                    break
+            time.sleep(0.02)
+        assert expected.exists()
+        assert expected.read_bytes() == payload
+    finally:
+        _destroy_app(root, app)
+        srv.shutdown()
+        srv.server_close()
+        th.join(timeout=1.5)
+
+
+def test_e2e_corrupt_settings_recovery_and_nonblocking_notice(tmp_path):
+    """Corrupt settings.json backs up to .corrupt-<ts>, starts from defaults cleanly, shows non-blocking notice that localizes & dismisses."""
+    import glob
+
+    cfg_dir = os.path.dirname(settings.config_path)
+    os.makedirs(cfg_dir, exist_ok=True)
+    with open(settings.config_path, "w", encoding="utf-8") as f:
+        f.write("{corrupt-json-content!!!")
+
+    settings.data = settings._load()
+    root = tk.Tk()
+    root.geometry("1120x680+50+50")
+    app = IDMGUIApp(root)
+    try:
+        app.root.deiconify()
+        app.root.update()
+
+        corrupts = glob.glob(settings.config_path + ".corrupt-*")
+        assert len(corrupts) == 1
+        assert open(corrupts[0], encoding="utf-8").read() == "{corrupt-json-content!!!"
+        assert app.lbl_settings_notice.winfo_ismapped()
+        bak_name = os.path.basename(corrupts[0])
+        assert bak_name in app.lbl_settings_notice.cget("text")
+        assert settings.get_max_connections() == 8
+        assert settings.get_language() == "id"
+
+        # Switching language ID -> EN via Settings Save updates the visible notice too
+        _switch_language_via_settings_save(app, "English")
+        assert "Corrupt settings backed up" in app.lbl_settings_notice.cget("text")
+        assert bak_name in app.lbl_settings_notice.cget("text")
+
+        # Clicking the non-blocking notice dismisses it cleanly
+        app._dismiss_settings_notice()
+        app.root.update()
+        assert not app.lbl_settings_notice.winfo_ismapped()
+    finally:
+        _destroy_app(root, app)
+
+
+@pytest.mark.xfail(strict=True, reason="pending (c3)")
+def test_e2e_setting_autoclose_progress_pending_c3(tmp_path):
+    """Contract for autoclose_progress: False keeps DownloadProgressDialog open at 100%, True auto-closes (pending c3)."""
+    payload = b"AUTOCLOSE-DATA-" * 1024
+    srv, th, _stats, _lock = _start_local_range_server(payload)
+    port = srv.server_address[1]
+    root, app = _create_app(str(tmp_path), "en")
+    try:
+        _apply_options_via_real_ui(
+            app,
+            lambda od: (
+                _set_switch_via_real_ui(od, od.cb_autoclose_progress_var, False),
+                _set_switch_via_real_ui(od, od.cb_show_complete_var, False),
+            ),
+        )
+        url_keep = f"http://127.0.0.1:{port}/keep_open.bin"
+        app._show_download_info_for_url(url_keep)
+        info_top = [w for w in app.root.winfo_children() if isinstance(w, tk.Toplevel)][-1]
+        dlg = next(
+            o for o in gc.get_objects()
+            if isinstance(o, DownloadInfoDialog) and getattr(o, "top", None) is info_top
+        )
+        dlg.btn_start.command()
+        app.root.update()
+
+        deadline = time.perf_counter() + 10.0
+        tid = None
+        while time.perf_counter() < deadline:
+            app.root.update()
+            tasks = [t for t in app.queue.list_tasks() if t.url == url_keep]
+            if tasks:
+                tid = tasks[0].task_id
+                if tasks[0].status == TaskStatus.COMPLETED:
+                    break
+            time.sleep(0.02)
+
+        assert tid is not None
+        for _ in range(10):
+            app.root.update()
+            time.sleep(0.02)
+
+        # Expect False => progress dialog stays open at 100% Completed (currently unconditionally closed in show_complete)
+        prog = app.progress_dialogs.get(tid)
+        assert prog is not None and prog.top.winfo_exists()
+
+        # Expect True => progress dialog auto-closes upon 100% completion
+        _apply_options_via_real_ui(
+            app,
+            lambda od: _set_switch_via_real_ui(od, od.cb_autoclose_progress_var, True),
+        )
+        url_close = f"http://127.0.0.1:{port}/auto_close.bin"
+        app._show_download_info_for_url(url_close)
+        info_top2 = [w for w in app.root.winfo_children() if isinstance(w, tk.Toplevel)][-1]
+        dlg2 = next(
+            o for o in gc.get_objects()
+            if isinstance(o, DownloadInfoDialog) and getattr(o, "top", None) is info_top2
+        )
+        dlg2.btn_start.command()
+        app.root.update()
+
+        deadline2 = time.perf_counter() + 10.0
+        tid2 = None
+        while time.perf_counter() < deadline2:
+            app.root.update()
+            tasks2 = [t for t in app.queue.list_tasks() if t.url == url_close]
+            if tasks2:
+                tid2 = tasks2[0].task_id
+                if tasks2[0].status == TaskStatus.COMPLETED:
+                    break
+            time.sleep(0.02)
+        for _ in range(10):
+            app.root.update()
+            time.sleep(0.02)
+        prog2 = app.progress_dialogs.get(tid2) if tid2 else None
+        assert prog2 is None or not prog2.top.winfo_exists()
+    finally:
+        _destroy_app(root, app)
+        srv.shutdown()
+        srv.server_close()
+        th.join(timeout=1.5)
 

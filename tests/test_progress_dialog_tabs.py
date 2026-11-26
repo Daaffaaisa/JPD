@@ -12,7 +12,9 @@ def tk_root():
     root.destroy()
 
 
+@pytest.mark.unit_stub
 def test_progress_dialog_tab_switching(tk_root):
+    """E2E pair: BELUM (pending (c) progress dialog revision)."""
     speed_changes = []
 
     dlg = DownloadProgressDialog(

@@ -35,7 +35,9 @@ def d_lite_app(monkeypatch, tmp_path):
         pass
 
 
+@pytest.mark.unit_stub
 def test_mixed_selection_pause_resume_remove_and_clear_rules(d_lite_app):
+    """E2E pair: BELUM (Pause/Resume E2E in S3b; Clear finished in test_e2e_add_url_new_download_start_to_complete)."""
     root, app, tmp_path = d_lite_app
 
     t_dl = app.queue.add_task("https://cdn.example.org/a.mp4", str(tmp_path / "a.mp4"))

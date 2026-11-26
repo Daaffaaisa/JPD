@@ -57,7 +57,9 @@ def _seed_completed_task(app: IDMGUIApp, file_path: str, size: int = 1024):
     return task
 
 
+@pytest.mark.unit_stub
 def test_f1b_complete_dialog_ui_tokens_dpi_i18n_opaque_reduced_motion_and_dwm(tk_root, tmp_path, monkeypatch):
+    """E2E pair: test_e2e_open_progress_queued_complete_and_new_dialogs_follow_language_save."""
     sample = tmp_path / "video_release_v2.mp4"
     sample.write_bytes(b"hello-world")
 
@@ -164,7 +166,9 @@ def test_f1b_complete_dialog_ui_tokens_dpi_i18n_opaque_reduced_motion_and_dwm(tk
             d_w10.close()
 
 
+@pytest.mark.unit_stub
 def test_f1b_complete_dialog_real_clicks_keyboard_tab_esc_and_500ms_guard(tk_root, tmp_path, monkeypatch):
+    """E2E pair: test_e2e_setting_show_complete_dialog."""
     settings.set_language("en")
     target = tmp_path / "movie_clip.mp4"
     target.write_bytes(b"payload")
@@ -263,7 +267,9 @@ def test_f1b_complete_dialog_real_clicks_keyboard_tab_esc_and_500ms_guard(tk_roo
     dlg_fg.close()
 
 
+@pytest.mark.unit_stub
 def test_f1b_complete_dialog_missing_file_inline_notice_and_nearest_folder(tk_root, tmp_path, monkeypatch):
+    """E2E pair: test_e2e_setting_show_complete_dialog."""
     settings.set_language("en")
     opened = []
     monkeypatch.setattr(os, "startfile", lambda p: opened.append(os.path.abspath(p)), raising=False)
@@ -303,7 +309,9 @@ def test_f1b_complete_dialog_missing_file_inline_notice_and_nearest_folder(tk_ro
             dlg2.close()
 
 
+@pytest.mark.unit_stub
 def test_f1b_dont_show_again_saves_on_close_re_enabled_in_options_and_sound_tray_stay_active(tk_root, tmp_path, monkeypatch):
+    """E2E pair: tests/test_app_options_e2e.py::test_e2e_setting_show_complete_dialog & test_e2e_setting_play_sound_on_complete."""
     app_win = tk.Toplevel(tk_root)
     app_win.geometry("1120x680+60+40")
     app = IDMGUIApp(app_win)
@@ -357,7 +365,9 @@ def test_f1b_dont_show_again_saves_on_close_re_enabled_in_options_and_sound_tray
         app.quit_app()
 
 
+@pytest.mark.unit_stub
 def test_f1b_modal_queueing_concurrent_batch_orphan_prevention_tray_and_quit(tk_root, tmp_path):
+    """E2E pair: tests/test_app_options_e2e.py::test_e2e_setting_show_complete_dialog & test_e2e_open_progress_queued_complete_and_new_dialogs_follow_language_save."""
     app_win = tk.Toplevel(tk_root)
     app_win.geometry("1120x680+60+40")
     app = IDMGUIApp(app_win)

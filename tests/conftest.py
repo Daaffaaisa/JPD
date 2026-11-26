@@ -127,10 +127,15 @@ def isolate_test_settings(monkeypatch, tmp_path):
 
     test_cfg_path = str(tmp_path / "test_settings.json")
     monkeypatch.setattr(settings, "config_path", test_cfg_path)
+    monkeypatch.setattr(settings, "last_corrupt_backup", None)
+    monkeypatch.setattr(settings, "last_migration_backup", None)
+    monkeypatch.setattr(settings, "_pending_corrupt_notice", None)
     monkeypatch.setattr(settings, "data", {
+        "settings_version": 1,
         "language": "id",
         "category_paths": {},
         "max_connections": 8,
+        "connection_type": "high",
         "browser_integration": {
             "chrome": True,
             "edge": True,

@@ -6,7 +6,9 @@ import pytest
 from idm_gui.settings import SettingsManager
 
 
+@pytest.mark.unit_stub
 def test_options_dialog_saves_category_path(monkeypatch):
+    """E2E pair: tests/test_app_options_e2e.py::test_e2e_setting_category_folders."""
     from idm_gui.dialogs import OptionsDialog
 
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -33,7 +35,9 @@ def test_options_dialog_saves_category_path(monkeypatch):
         root.destroy()
 
 
+@pytest.mark.unit_stub
 def test_options_dialog_saves_max_connections():
+    """E2E pair: tests/test_app_options_e2e.py::test_e2e_setting_max_parallel_connections."""
     from idm_gui.dialogs import OptionsDialog
 
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -95,7 +99,9 @@ def test_options_dialog_has_idm_tabs():
         root.destroy()
 
 
+@pytest.mark.unit_stub
 def test_options_dialog_saves_and_loads_browser_and_autorun_settings():
+    """E2E pair: tests/test_app_options_e2e.py::test_e2e_setting_launch_on_windows_startup (browser_integration pending S4)."""
     import json
     from idm_gui.dialogs import OptionsDialog
 
@@ -188,7 +194,9 @@ def test_options_dialog_modern_theme_and_buttons():
         root.destroy()
 
 
+@pytest.mark.unit_stub
 def test_options_dialog_language_selection():
+    """E2E pair: tests/test_app_options_e2e.py::test_e2e_saved_language_persists_across_app_restart."""
     from idm_gui.dialogs import OptionsDialog
 
     with tempfile.TemporaryDirectory() as tmpdir:

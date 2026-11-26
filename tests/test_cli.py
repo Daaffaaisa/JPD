@@ -26,8 +26,10 @@ def test_cli_parser_broker_arguments():
     assert args.command == "broker"
 
 
+@pytest.mark.unit_stub
 @patch("idm_clone.cli.DownloadEngine")
 def test_run_cli_download_command(mock_engine_cls):
+    """E2E pair: BELUM."""
     mock_instance = MagicMock()
     mock_instance.probe.return_value = (1024, True)
     mock_instance.download.return_value.success = True

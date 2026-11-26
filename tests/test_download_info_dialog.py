@@ -111,7 +111,9 @@ def test_download_info_dialog_browse_folder_button(tk_root, monkeypatch):
     assert settings.get_category_path("Program") == os.path.abspath(browsed_dir)
 
 
+@pytest.mark.unit_stub
 def test_download_info_dialog_cancel_calls_callback(tk_root):
+    """E2E pair: tests/test_app_options_e2e.py::test_e2e_cancel_from_new_download_leaves_clean_queue_and_disk."""
     from idm_gui.dialogs import DownloadInfoDialog, DialogAction
 
     actions_received = []

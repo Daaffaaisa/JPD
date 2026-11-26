@@ -323,7 +323,9 @@ def test_details_animations_slide_delay_crossfade_stress_and_reduced_motion(monk
         _close_app(root, app)
 
 
+@pytest.mark.unit_stub
 def test_details_i18n_en_and_id_at_narrow_and_medium_widths():
+    """E2E pair: test_e2e_details_panel_and_resize_overlay_active_during_language_switch."""
     root, app, tmp_dir = _create_app("840x500+30+30", lang="id")
     try:
         ids = _seed_tasks(app, tmp_dir)

@@ -78,7 +78,9 @@ def visible_app(monkeypatch):
         pass
 
 
+@pytest.mark.unit_stub
 def test_add_url_dialog_focus_tab_enter_esc_and_validation(visible_app):
+    """E2E pair: tests/test_app_options_e2e.py::test_e2e_add_url_new_download_start_to_complete."""
     root, app = visible_app
     submitted = []
 
@@ -137,7 +139,9 @@ def test_add_url_dialog_focus_tab_enter_esc_and_validation(visible_app):
     assert len(dlg2._timers._ids) == 0
 
 
+@pytest.mark.unit_stub
 def test_add_url_dialog_real_click_clipboard_and_modes(visible_app, monkeypatch):
+    """E2E pair: tests/test_app_options_e2e.py::test_e2e_add_url_new_download_start_to_complete."""
     root, app = visible_app
     seen_urls = []
     monkeypatch.setattr(app, "_show_download_info_for_url", lambda u: seen_urls.append(u))
@@ -175,7 +179,9 @@ def test_add_url_dialog_real_click_clipboard_and_modes(visible_app, monkeypatch)
         root.tk.call("tk", "scaling", 96 / 72.0)
 
 
+@pytest.mark.unit_stub
 def test_add_url_dialog_rejects_internal_whitespace_and_initial_invalid(visible_app):
+    """E2E pair: tests/test_app_options_e2e.py::test_e2e_add_url_new_download_start_to_complete."""
     from idm_gui.dialogs import AddUrlDialog
     from idm_gui.settings import settings
 

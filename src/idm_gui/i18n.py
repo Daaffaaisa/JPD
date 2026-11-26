@@ -148,6 +148,7 @@ STRINGS = {
         "statusbar_summary": "Total: {total} unduhan | Aktif: {active} | Total Kecepatan: {speed}",
         "statusbar_summary_v2": "{total} unduhan · {active} aktif · {speed}",
         "statusbar_ipc": "IPC 127.0.0.1:19900",
+        "settings_corrupt_notice": "Pengaturan rusak dicadangkan ke {backup}; default dimuat (klik tutup)",
         # Dialogs
         "dlg_info_title": "Unduhan baru",
         "dlg_info_url": "Tautan",
@@ -524,6 +525,7 @@ STRINGS = {
         "statusbar_summary": "Total: {total} downloads | Active: {active} | Total Speed: {speed}",
         "statusbar_summary_v2": "{total} downloads · {active} active · {speed}",
         "statusbar_ipc": "IPC 127.0.0.1:19900",
+        "settings_corrupt_notice": "Corrupt settings backed up to {backup}; defaults loaded (click dismiss)",
         # Dialogs
         "dlg_info_title": "New download",
         "dlg_info_url": "Link",

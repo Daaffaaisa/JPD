@@ -5595,6 +5595,9 @@ class IDMGUIApp:
         self._complete_dialog: Optional[DownloadCompleteDialog] = None
         self._complete_queue: list[dict[str, Any]] = []
         self._complete_wait_after_id: Optional[str] = None
+        self._options_dialog: Optional[OptionsDialog] = None
+        self._main_cb_lock = threading.Lock()
+        self._main_cb_queue: deque = deque(maxlen=256)
         self._minimized_to_tray: bool = False
         self._blocking_modal_depth: int = 0
 
@@ -5994,6 +5997,7 @@ class IDMGUIApp:
     def restore_from_tray(self, icon=None, item=None):
         """Restores and brings main window to front."""
         def _restore():
+            drain_deferred_tk_gc()
             try:
                 self._minimized_to_tray = False
                 self.root.deiconify()
@@ -6045,6 +6049,7 @@ class IDMGUIApp:
                 except Exception:
                     pass
             self.root.withdraw()
+            drain_deferred_tk_gc()
             if hasattr(self, "tray_icon") and self.tray_icon and hasattr(self.tray_icon, "notify"):
                 try:
                     self.tray_icon.notify(tr("tray_notify_minimized"), "Just Press Download")
@@ -6067,6 +6072,7 @@ class IDMGUIApp:
 
             import gc
             gc.collect()
+            drain_deferred_tk_gc()
         except Exception:
             pass
 
@@ -6088,6 +6094,7 @@ class IDMGUIApp:
 
     def quit_app(self):
         """Full exit: stops background services, tray icon, and destroys root window."""
+        drain_deferred_tk_gc()
         if hasattr(self, "_cancel_details_animations"):
             self._cancel_details_animations(commit=False)
         tid_ev = getattr(self, "_tick_ui_id", None)
@@ -6208,7 +6215,7 @@ class IDMGUIApp:
         downloads_menu.add_command(label=tr("menu_stop_all"), command=self.stop_all)
         downloads_menu.add_command(label=tr("menu_delete_completed"), command=self.delete_completed)
         downloads_menu.add_separator()
-        downloads_menu.add_command(label=tr("menu_options"), command=self.open_options_dialog)
+        downloads_menu.add_command(label=tr("menu_options"), accelerator="Ctrl+,", command=self.open_options_dialog)
         self.menubar.add_cascade(label=tr("menu_downloads"), menu=downloads_menu)
 
         # 4. Menu Lihat (View)
@@ -6314,6 +6321,7 @@ class IDMGUIApp:
     def _bind_keyboard_shortcuts(self):
         self.root.bind("<Control-n>", lambda _e: self.open_add_url_dialog())
         self.root.bind("<Control-N>", lambda _e: self.open_add_url_dialog())
+        self.root.bind("<Control-comma>", lambda _e: (self.open_options_dialog(), "break")[1])
         self.root.bind("<Delete>", self._on_shortcut_delete)
         self.root.bind("<Escape>", self._on_shortcut_escape)
         self.root.bind("<Control-a>", self._on_shortcut_select_all)
@@ -6764,6 +6772,44 @@ class IDMGUIApp:
             padx=0,
         )
         self.lbl_status_ipc.pack(side=tk.RIGHT)
+
+        self._corrupt_notice_backup: Optional[str] = None
+        self.lbl_settings_notice = tk.Label(
+            self.statusbar_container,
+            text="",
+            bd=0,
+            relief=tk.FLAT,
+            anchor=tk.E,
+            bg=THEME["bg_dark"],
+            fg="#fbbf24",
+            font=FONT_SMALL,
+            padx=8,
+            cursor="hand2",
+        )
+        self.lbl_settings_notice.bind("<Button-1>", lambda _e: self._dismiss_settings_notice())
+
+        notice_bak = settings.consume_corrupt_notice() if hasattr(settings, "consume_corrupt_notice") else None
+        if notice_bak:
+            self._show_settings_notice(notice_bak)
+
+    def _show_settings_notice(self, backup_path: str):
+        self._corrupt_notice_backup = backup_path
+        if hasattr(self, "lbl_settings_notice") and self.lbl_settings_notice:
+            bname = os.path.basename(backup_path)
+            self.lbl_settings_notice.config(text=tr("settings_corrupt_notice", backup=bname))
+            try:
+                self.lbl_settings_notice.pack(side=tk.RIGHT, padx=(0, 10))
+            except Exception:
+                pass
+
+    def _dismiss_settings_notice(self):
+        self._corrupt_notice_backup = None
+        if hasattr(self, "lbl_settings_notice") and self.lbl_settings_notice:
+            try:
+                self.lbl_settings_notice.pack_forget()
+                self.lbl_settings_notice.config(text="")
+            except Exception:
+                pass
 
     def _on_sidebar_header_configure(self, width: int):
         _apply_canvas_glass_backdrop(self.sidebar_header, tint_rgba=GLASS_FILL_RGBA)
@@ -7487,18 +7533,51 @@ class IDMGUIApp:
             pass
 
     def open_options_dialog(self, initial_category: Optional[str] = None):
+        drain_deferred_tk_gc()
+        existing = getattr(self, "_options_dialog", None)
+        if existing is not None:
+            try:
+                top = getattr(existing, "top", None)
+                if top is not None and top.winfo_exists():
+                    if initial_category:
+                        existing.select_tab("save_to", move_focus=False)
+                        disp_cat = get_category_display_name(get_canonical_category_key(initial_category))
+                        if disp_cat in existing.categories:
+                            existing.cat_var.set(disp_cat)
+                            existing._on_cat_change()
+                    top.deiconify()
+                    top.lift()
+                    top.focus_force()
+                    return existing
+            except Exception:
+                self._options_dialog = None
+
         dlg = OptionsDialog(
             self.root,
             settings_manager=settings,
             on_save_callback=self._on_options_saved,
             ipc_server=getattr(self, "server", None),
         )
+        self._options_dialog = dlg
+        top = getattr(dlg, "top", None)
+        if top is not None:
+            def _clear_opt_ref(event=None, owner_top=top, owner_dlg=dlg):
+                if event is None or getattr(event, "widget", None) is owner_top:
+                    if getattr(self, "_options_dialog", None) is owner_dlg:
+                        self._options_dialog = None
+
+            try:
+                top.bind("<Destroy>", _clear_opt_ref, add="+")
+            except Exception:
+                pass
+
         if initial_category:
             dlg.select_tab("save_to", move_focus=False)
             disp_cat = get_category_display_name(get_canonical_category_key(initial_category))
             if disp_cat in dlg.categories:
                 dlg.cat_var.set(disp_cat)
                 dlg._on_cat_change()
+        return dlg
 
     def _on_category_double_click(self, event=None):
         selected = self.category_tree.selection()
@@ -8117,8 +8196,41 @@ class IDMGUIApp:
         if created is not None and hasattr(created, "top"):
             self._complete_dialog = created
 
+    def _post_to_main(self, fn: Any) -> None:
+        """Schedules a callback on the main Tk thread with a lock-free queue fallback.
+
+        When Tk is pumped via root.update() instead of mainloop(), worker-thread
+        root.after(0, ...) raises RuntimeError ('main thread is not in main loop');
+        enqueueing onto _main_cb_queue ensures _tick_ui() never drops completions.
+        """
+        if getattr(self, "_is_destroyed", False) or not getattr(self, "root", None):
+            return
+        if threading.current_thread() is threading.main_thread():
+            try:
+                fn()
+            except Exception:
+                pass
+            return
+        try:
+            self.root.after(0, fn)
+        except Exception:
+            with self._main_cb_lock:
+                self._main_cb_queue.append(fn)
+
+    def _drain_main_callbacks(self) -> None:
+        while True:
+            with self._main_cb_lock:
+                if not self._main_cb_queue:
+                    break
+                fn = self._main_cb_queue.popleft()
+            try:
+                fn()
+            except Exception:
+                pass
+
     def _on_download_complete(self, task: DownloadTask, progress_dlg: Optional[DownloadProgressDialog] = None):
         def show_complete():
+            drain_deferred_tk_gc()
             self._sync_contextual_toolbar()
             if progress_dlg:
                 try:
@@ -8160,16 +8272,12 @@ class IDMGUIApp:
                     self.root.after(800, self._trim_memory_if_idle)
             except Exception:
                 pass
-        try:
-            if getattr(self, "_is_destroyed", False) or not getattr(self, "root", None):
-                return
-            self.root.after(0, show_complete)
-        except Exception:
-            pass
+        self._post_to_main(show_complete)
 
     def _tick_ui(self):
         self._tick_ui_id = None
         drain_deferred_tk_gc()
+        self._drain_main_callbacks()
         try:
             if not self.root.winfo_exists():
                 return
@@ -9032,6 +9140,9 @@ class IDMGUIApp:
             self.tray_icon = None
         if hasattr(self, "_complete_queue"):
             self._complete_queue.clear()
+        if hasattr(self, "_main_cb_queue"):
+            with self._main_cb_lock:
+                self._main_cb_queue.clear()
         self._uninstall_resize_wndproc_hook()
         drain_deferred_tk_gc()
 
@@ -9584,6 +9695,10 @@ class IDMGUIApp:
                 if hasattr(self, "btn_empty_add") and self.btn_empty_add:
                     self.btn_empty_add.config(text=tr("empty_btn", lang=norm_lang), tooltip=tr("tip_add", lang=norm_lang))
             self._tick_ui()
+            if hasattr(self, "lbl_settings_notice") and getattr(self, "_corrupt_notice_backup", None):
+                self.lbl_settings_notice.config(
+                    text=tr("settings_corrupt_notice", backup=os.path.basename(self._corrupt_notice_backup), lang=norm_lang)
+                )
             if hasattr(self, "tree") and hasattr(self.tree, "refresh_language"):
                 self.tree.refresh_language()
 

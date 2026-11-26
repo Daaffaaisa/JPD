@@ -16,7 +16,9 @@ def tk_root():
     root.destroy()
 
 
+@pytest.mark.unit_stub
 def test_download_complete_dialog_modern_ui(tk_root):
+    """E2E pair: test_e2e_setting_show_complete_dialog."""
     settings.set_language("id")
     dlg = DownloadCompleteDialog(
         parent=tk_root,

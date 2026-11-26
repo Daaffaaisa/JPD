@@ -60,7 +60,9 @@ def test_app_pause_and_cancel_signals_stop_event():
     app.quit_app()
 
 
+@pytest.mark.unit_stub
 def test_cancel_from_pre_download_dialog_removes_task_completely():
+    """E2E pair: test_e2e_cancel_from_new_download_leaves_clean_queue_and_disk."""
     from idm_gui.app import IDMGUIApp
     from idm_gui.dialogs import DialogAction, DownloadInfoDialog
     import tkinter as tk

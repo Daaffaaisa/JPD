@@ -186,7 +186,9 @@ root.destroy()
         assert max(ImageStat.Stat(da).mean) < 16.0
 
 
+@pytest.mark.unit_stub
 def test_f1a_modal_centering_and_hidden_incomplete_controls(tk_root, tmp_path):
+    """E2E pair: test_e2e_open_progress_queued_complete_and_new_dialogs_follow_language_save."""
     settings.set_language("en")
     dlg = DownloadInfoDialog(
         parent=tk_root,
@@ -218,7 +220,9 @@ def test_f1a_modal_centering_and_hidden_incomplete_controls(tk_root, tmp_path):
             dlg.top.destroy()
 
 
+@pytest.mark.unit_stub
 def test_f1a_inline_rename_hover_edit_enter_esc_clickout_reset_and_start(tk_root, tmp_path):
+    """E2E pair: tests/test_app_options_e2e.py::test_e2e_add_url_new_download_start_to_complete."""
     settings.set_language("en")
     actions = []
     dlg = DownloadInfoDialog(
@@ -319,7 +323,9 @@ def test_f1a_inline_rename_hover_edit_enter_esc_clickout_reset_and_start(tk_root
             dlg.top.destroy()
 
 
+@pytest.mark.unit_stub
 def test_f1a_inline_validation_error_during_edit_and_start_disabled(tk_root, tmp_path):
+    """E2E pair: test_e2e_add_url_new_download_start_to_complete."""
     settings.set_language("en")
     dlg = DownloadInfoDialog(
         parent=tk_root,
@@ -371,7 +377,9 @@ def test_f1a_inline_validation_error_during_edit_and_start_disabled(tk_root, tmp
             dlg.top.destroy()
 
 
+@pytest.mark.unit_stub
 def test_f1a_readonly_link_hover_copy_and_save_to_browse(tk_root, tmp_path, monkeypatch):
+    """E2E pair: test_e2e_setting_category_folders."""
     settings.set_language("en")
     long_url = (
         "https://cdn.example.com/releases/2026/very/deep/nested/folder/"
@@ -437,7 +445,9 @@ def test_f1a_readonly_link_hover_copy_and_save_to_browse(tk_root, tmp_path, monk
             dlg.top.destroy()
 
 
+@pytest.mark.unit_stub
 def test_f1a_keyboard_focus_start_first_and_exact_tab_order(tk_root, tmp_path):
+    """E2E pair: tests/test_app_options_e2e.py::test_e2e_add_url_new_download_start_to_complete."""
     settings.set_language("en")
     closed_root = []
     tk_root.protocol("WM_DELETE_WINDOW", lambda: closed_root.append(True))
@@ -512,7 +522,9 @@ def test_f1a_keyboard_focus_start_first_and_exact_tab_order(tk_root, tmp_path):
             dlg2.top.destroy()
 
 
+@pytest.mark.unit_stub
 def test_f1a_stream_hd_direct_unknown_ext_opaque_reduced_motion_and_dpis(tk_root, monkeypatch, tmp_path):
+    """E2E pair: tests/test_app_options_e2e.py::test_e2e_add_url_new_download_start_to_complete (Stream HD yt-dlp path pending)."""
     # 1. Stream HD: clean rest size, "Estimated .mp4" while editing, locked .mp4
     settings.set_language("en")
     dlg_stream = DownloadInfoDialog(

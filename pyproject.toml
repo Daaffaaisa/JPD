@@ -23,6 +23,7 @@ idm-gui = "idm_gui:main"
 pythonpath = ["src"]
 markers = [
     "desktop_focus: Win32 SC_SIZE / SetWinEventHook tests that enter OS modal drag loops and depend on active foreground desktop focus",
+    "unit_stub: isolated unit test using callback/app stubs paired with a real-app E2E test",
 ]
 
 [build-system]

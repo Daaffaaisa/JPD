@@ -24,7 +24,9 @@ def tk_root():
     settings.set_language("id")
 
 
+@pytest.mark.unit_stub
 def test_c1_progress_dialog_visual_skeleton_dpi_i18n_opaque_and_dwm(tk_root, monkeypatch):
+    """E2E pair: test_e2e_open_progress_queued_complete_and_new_dialogs_follow_language_save."""
     dwm_calls = []
     if hasattr(ctypes, "windll") and hasattr(ctypes.windll, "dwmapi"):
         orig_dwm = ctypes.windll.dwmapi.DwmSetWindowAttribute
@@ -116,7 +118,9 @@ def test_c1_progress_dialog_visual_skeleton_dpi_i18n_opaque_and_dwm(tk_root, mon
         settings.set_language("id")
 
 
+@pytest.mark.unit_stub
 def test_c1_progress_dialog_scroll_and_details_toggle(tk_root, monkeypatch):
+    """E2E pair: test_e2e_setting_autoclose_progress_pending_c3."""
     monkeypatch.setattr(dialogs_mod, "get_dpi_scale", lambda *_a, **_kw: 1.0)
     monkeypatch.setattr(dw_mod, "get_dpi_scale", lambda *_a, **_kw: 1.0)
     settings.set_language("en")
@@ -173,9 +177,11 @@ def test_c1_progress_dialog_scroll_and_details_toggle(tk_root, monkeypatch):
         dlg.close()
 
 
+@pytest.mark.unit_stub
 @pytest.mark.parametrize("lang", ["id", "en"])
 @pytest.mark.parametrize("scale", [1.0, 1.25, 1.5])
 def test_c1_collapsed_toggle_button_never_clipped_across_dpi_and_lang(tk_root, monkeypatch, lang, scale):
+    """E2E pair: test_e2e_open_progress_queued_complete_and_new_dialogs_follow_language_save."""
     settings.set_language(lang)
     monkeypatch.setattr(dialogs_mod, "get_dpi_scale", lambda *_a, s=scale, **_kw: s)
     monkeypatch.setattr(dw_mod, "get_dpi_scale", lambda *_a, s=scale, **_kw: s)

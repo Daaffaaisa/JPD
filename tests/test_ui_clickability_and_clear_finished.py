@@ -290,7 +290,9 @@ def test_real_clicks_hamburger_and_all_main_controls(real_mode_app, monkeypatch,
     assert not errors, f"Unexpected Tk callback errors in {lifecycle_state}: {errors}"
 
 
+@pytest.mark.unit_stub
 def test_clear_finished_comprehensive_contract(real_mode_app, monkeypatch, tmp_path):
+    """E2E pair: test_e2e_add_url_new_download_start_to_complete."""
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
     assert "PYTEST_CURRENT_TEST" not in os.environ
     root, app, errors = real_mode_app

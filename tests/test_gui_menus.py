@@ -113,7 +113,9 @@ def test_gui_multi_select_pause_and_resume(tk_root):
     assert app.queue.get_task(t2).status in (TaskStatus.DOWNLOADING, TaskStatus.QUEUED)
 
 
+@pytest.mark.unit_stub
 def test_gui_delete_selected_confirmation_and_multi(tk_root, monkeypatch):
+    """E2E pair: test_e2e_setting_confirm_on_delete."""
     from tkinter import messagebox
     app = IDMGUIApp(tk_root)
     t1 = app.queue.add_task("https://example.com/del1.bin", "del1.bin")
