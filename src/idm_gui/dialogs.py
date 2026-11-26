@@ -3800,57 +3800,63 @@ class OptionsDialog:
         self._close_modal()
 
     def _on_save(self):
-        # Save all 7 category folders cleanly
-        for canon_cat, pvar in self.cat_path_vars.items():
-            p = pvar.get().strip()
-            if p:
-                self.sm.set_category_path(canon_cat, os.path.abspath(p))
+        from contextlib import nullcontext
+        lock_ctx = self.sm.locked() if hasattr(self.sm, "locked") else nullcontext()
+        chosen_l = self.lang_var.get().strip().lower()
+        new_lang = "en" if "english" in chosen_l else "id"
+        with lock_ctx:
+            # Save all 7 category folders cleanly
+            for canon_cat, pvar in self.cat_path_vars.items():
+                p = pvar.get().strip()
+                if p:
+                    self.sm.set_category_path(canon_cat, os.path.abspath(p))
 
-        # Save normalized max parallel connections
+            # Save normalized max parallel connections
+            try:
+                val = int(self._normalize_max_connections(self.conn_var.get()))
+                self.sm.set_max_connections(val)
+            except Exception:
+                pass
+
+            # Save connection type preset key ("high" / "medium" / "low")
+            try:
+                chosen_ct = self.conn_type_var.get()
+                ct_idx = self._conn_type_labels.index(chosen_ct) if chosen_ct in self._conn_type_labels else 0
+                self.sm.data["connection_type"] = self._CONN_KEYS[ct_idx]
+            except Exception:
+                self.sm.data["connection_type"] = "high"
+
+            # Save browser integration, autorun, tray, appearance, and system settings
+            try:
+                self.sm.set_language(new_lang)
+                prev_bi = self.sm.data.get("browser_integration")
+                bi_out = dict(prev_bi) if isinstance(prev_bi, dict) else {}
+                bi_out.update({
+                    "chrome": bool(self.cb_chrome_var.get()),
+                    "edge": bool(self.cb_edge_var.get()),
+                    "firefox": bool(self.cb_firefox_var.get()),
+                    "opera": bool(self.cb_opera_var.get()),
+                    "brave": bool(self.cb_brave_var.get()),
+                })
+                self.sm.data["browser_integration"] = bi_out
+                self.sm.set_autorun_startup(bool(self.cb_startup_var.get()))
+                self.sm.set_close_to_tray(bool(self.cb_close_tray_var.get()))
+                self.sm.set_start_minimized(bool(self.cb_start_minimized_var.get()))
+                self.sm.set_play_sound_on_complete(bool(self.cb_sound_var.get()))
+                self.sm.set_confirm_on_delete(bool(self.cb_confirm_del_var.get()))
+                self.sm.set_autoclose_progress(bool(self.cb_autoclose_progress_var.get()))
+                self.sm.set_show_complete_dialog(bool(self.cb_show_complete_var.get()))
+                self.sm.data["monitor_clipboard"] = bool(self.cb_clipboard_var.get())
+                self.sm.data["reduced_motion"] = bool(self.cb_reduced_motion_var.get())
+                self.sm.data["opaque_mode"] = bool(self.cb_opaque_mode_var.get())
+                self.sm.data["file_types"] = self.exts_box.get_text()
+                self.sm.data["exceptions"] = self.exceptions_var.get().strip()
+                self.sm.data["temp_dir"] = self.temp_var.get().strip()
+                self.sm._save()
+            except Exception:
+                pass
+
         try:
-            val = int(self._normalize_max_connections(self.conn_var.get()))
-            self.sm.set_max_connections(val)
-        except Exception:
-            pass
-
-        # Save connection type preset key ("high" / "medium" / "low")
-        try:
-            chosen_ct = self.conn_type_var.get()
-            ct_idx = self._conn_type_labels.index(chosen_ct) if chosen_ct in self._conn_type_labels else 0
-            self.sm.data["connection_type"] = self._CONN_KEYS[ct_idx]
-        except Exception:
-            self.sm.data["connection_type"] = "high"
-
-        # Save browser integration, autorun, tray, appearance, and system settings
-        try:
-            chosen_l = self.lang_var.get().strip().lower()
-            new_lang = "en" if "english" in chosen_l else "id"
-            self.sm.set_language(new_lang)
-            prev_bi = self.sm.data.get("browser_integration")
-            bi_out = dict(prev_bi) if isinstance(prev_bi, dict) else {}
-            bi_out.update({
-                "chrome": bool(self.cb_chrome_var.get()),
-                "edge": bool(self.cb_edge_var.get()),
-                "firefox": bool(self.cb_firefox_var.get()),
-                "opera": bool(self.cb_opera_var.get()),
-                "brave": bool(self.cb_brave_var.get()),
-            })
-            self.sm.data["browser_integration"] = bi_out
-            self.sm.set_autorun_startup(bool(self.cb_startup_var.get()))
-            self.sm.set_close_to_tray(bool(self.cb_close_tray_var.get()))
-            self.sm.set_start_minimized(bool(self.cb_start_minimized_var.get()))
-            self.sm.set_play_sound_on_complete(bool(self.cb_sound_var.get()))
-            self.sm.set_confirm_on_delete(bool(self.cb_confirm_del_var.get()))
-            self.sm.set_autoclose_progress(bool(self.cb_autoclose_progress_var.get()))
-            self.sm.set_show_complete_dialog(bool(self.cb_show_complete_var.get()))
-            self.sm.data["monitor_clipboard"] = bool(self.cb_clipboard_var.get())
-            self.sm.data["reduced_motion"] = bool(self.cb_reduced_motion_var.get())
-            self.sm.data["opaque_mode"] = bool(self.cb_opaque_mode_var.get())
-            self.sm.data["file_types"] = self.exts_box.get_text()
-            self.sm.data["exceptions"] = self.exceptions_var.get().strip()
-            self.sm.data["temp_dir"] = self.temp_var.get().strip()
-            self.sm._save()
-
             if self.on_save_callback:
                 self.on_save_callback(new_lang)
         except Exception:

@@ -1377,6 +1377,23 @@ def test_threadsafe_tk_gc_contract(tmp_path):
     assert len(theme_mod._DEFERRED_TK_GC_ACTIONS) == 0
 
 
+def test_e2e_shutdown_flushes_or_discards_pending_main_callbacks(tmp_path):
+    """Pending main-thread UI callbacks are safely discarded on quit_app while essential cleanup runs cleanly."""
+    root, app = _create_app(str(tmp_path), "en")
+    seen = []
+    try:
+        with app._main_cb_lock:
+            app._main_cb_queue.append((lambda: seen.append("ui_modal"), True))
+            app._main_cb_queue.append((lambda: seen.append("state_cleanup"), False))
+        app.quit_app()
+        assert app._shutting_down is True
+        assert seen == ["state_cleanup"]
+        with app._main_cb_lock:
+            assert len(app._main_cb_queue) == 0
+    finally:
+        _destroy_app(root, app)
+
+
 def test_e2e_single_instance_options_dialog_and_close_paths(tmp_path):
     """Opening OptionsDialog via button, menubar, Ctrl+, shortcut, or sidebar reuses single instance and clears on every close path."""
     root, app = _create_app(str(tmp_path), "en")

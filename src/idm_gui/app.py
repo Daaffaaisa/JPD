@@ -5596,8 +5596,9 @@ class IDMGUIApp:
         self._complete_queue: list[dict[str, Any]] = []
         self._complete_wait_after_id: Optional[str] = None
         self._options_dialog: Optional[OptionsDialog] = None
+        self._shutting_down: bool = False
         self._main_cb_lock = threading.Lock()
-        self._main_cb_queue: deque = deque(maxlen=256)
+        self._main_cb_queue: deque = deque(maxlen=1024)
         self._minimized_to_tray: bool = False
         self._blocking_modal_depth: int = 0
 
@@ -6094,6 +6095,8 @@ class IDMGUIApp:
 
     def quit_app(self):
         """Full exit: stops background services, tray icon, and destroys root window."""
+        self._shutting_down = True
+        self._flush_main_callbacks_on_shutdown()
         drain_deferred_tk_gc()
         if hasattr(self, "_cancel_details_animations"):
             self._cancel_details_animations(commit=False)
@@ -8196,40 +8199,96 @@ class IDMGUIApp:
         if created is not None and hasattr(created, "top"):
             self._complete_dialog = created
 
-    def _post_to_main(self, fn: Any) -> None:
-        """Schedules a callback on the main Tk thread with a lock-free queue fallback.
+    def _post_to_main(self, fn: Any, *, drop_on_shutdown: bool = True) -> None:
+        """Schedules a callback on the main Tk thread with a lock-protected FIFO queue fallback.
 
-        When Tk is pumped via root.update() instead of mainloop(), worker-thread
-        root.after(0, ...) raises RuntimeError ('main thread is not in main loop');
-        enqueueing onto _main_cb_queue ensures _tick_ui() never drops completions.
+        When Tk is pumped via root.update() instead of mainloop() (or during startup/teardown),
+        worker-thread root.after(0, ...) raises RuntimeError ('main thread is not in main loop');
+        enqueueing onto _main_cb_queue preserves execution until _tick_ui() runs, and safely
+        flushes or discards pending items during shutdown.
         """
-        if getattr(self, "_is_destroyed", False) or not getattr(self, "root", None):
+        if getattr(self, "_is_destroyed", False) or getattr(self, "_shutting_down", False) or not getattr(self, "root", None):
             return
         if threading.current_thread() is threading.main_thread():
+            self._drain_main_callbacks()
+            if getattr(self, "_shutting_down", False) or getattr(self, "_is_destroyed", False):
+                return
             try:
                 fn()
             except Exception:
                 pass
             return
+        with self._main_cb_lock:
+            has_backlog = bool(self._main_cb_queue)
+            if has_backlog:
+                if len(self._main_cb_queue) == self._main_cb_queue.maxlen:
+                    import logging
+                    logging.getLogger(__name__).warning("Main-thread callback fallback queue full; dropping oldest callback")
+                self._main_cb_queue.append((fn, drop_on_shutdown))
+                return
         try:
-            self.root.after(0, fn)
+            def _run():
+                if getattr(self, "_shutting_down", False) or getattr(self, "_is_destroyed", False):
+                    if not drop_on_shutdown:
+                        try:
+                            fn()
+                        except Exception:
+                            pass
+                    return
+                self._drain_main_callbacks()
+                if not (getattr(self, "_shutting_down", False) or getattr(self, "_is_destroyed", False)):
+                    try:
+                        fn()
+                    except Exception:
+                        pass
+
+            self.root.after(0, _run)
         except Exception:
             with self._main_cb_lock:
-                self._main_cb_queue.append(fn)
+                if len(self._main_cb_queue) == self._main_cb_queue.maxlen:
+                    import logging
+                    logging.getLogger(__name__).warning("Main-thread callback fallback queue full; dropping oldest callback")
+                self._main_cb_queue.append((fn, drop_on_shutdown))
 
     def _drain_main_callbacks(self) -> None:
         while True:
+            if getattr(self, "_shutting_down", False) or getattr(self, "_is_destroyed", False):
+                self._flush_main_callbacks_on_shutdown()
+                return
             with self._main_cb_lock:
                 if not self._main_cb_queue:
                     break
-                fn = self._main_cb_queue.popleft()
+                entry = self._main_cb_queue.popleft()
+            fn, drop_on_shutdown = entry if isinstance(entry, tuple) and len(entry) == 2 else (entry, True)
+            if getattr(self, "_shutting_down", False) or getattr(self, "_is_destroyed", False):
+                if not drop_on_shutdown:
+                    try:
+                        fn()
+                    except Exception:
+                        pass
+                continue
             try:
                 fn()
             except Exception:
                 pass
 
+    def _flush_main_callbacks_on_shutdown(self) -> None:
+        """Executes essential state callbacks marked drop_on_shutdown=False and clears UI callbacks."""
+        with self._main_cb_lock:
+            pending = list(self._main_cb_queue)
+            self._main_cb_queue.clear()
+        for entry in pending:
+            fn, drop_on_shutdown = entry if isinstance(entry, tuple) and len(entry) == 2 else (entry, True)
+            if not drop_on_shutdown:
+                try:
+                    fn()
+                except Exception:
+                    pass
+
     def _on_download_complete(self, task: DownloadTask, progress_dlg: Optional[DownloadProgressDialog] = None):
         def show_complete():
+            if getattr(self, "_shutting_down", False) or getattr(self, "_is_destroyed", False):
+                return
             drain_deferred_tk_gc()
             self._sync_contextual_toolbar()
             if progress_dlg:

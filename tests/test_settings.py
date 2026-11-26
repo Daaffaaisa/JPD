@@ -217,3 +217,77 @@ def test_settings_corruption_recovery_normalization_and_backups(tmp_path):
     assert sm5.get_close_to_tray() is True
     assert sm5.get_show_complete_dialog() is True
 
+
+def test_settings_backup_retention_keeps_five_newest_per_type(tmp_path):
+    import glob
+    import json
+    import time
+
+    cfg_file = tmp_path / "settings.json"
+    bak_kept = []
+    for i in range(8):
+        legacy = {"language": "id", "category_paths": {"General": str(tmp_path / f"g{i}")}}
+        cfg_file.write_text(json.dumps(legacy), encoding="utf-8")
+        SettingsManager(config_path=str(cfg_file))
+        time.sleep(0.005)
+        bak_kept = sorted(glob.glob(str(tmp_path / "settings.json.bak-*")), key=lambda p: os.stat(p).st_mtime_ns)
+
+    assert len(bak_kept) == SettingsManager.MAX_BACKUPS_PER_TYPE
+    latest_payload = json.loads(open(bak_kept[-1], encoding="utf-8").read())
+    assert latest_payload["category_paths"]["General"] == str(tmp_path / "g7")
+
+    corrupt_kept = []
+    for i in range(7):
+        cfg_file.write_text(f"{{bad-{i}", encoding="utf-8")
+        SettingsManager(config_path=str(cfg_file))
+        time.sleep(0.005)
+        corrupt_kept = sorted(glob.glob(str(tmp_path / "settings.json.corrupt-*")), key=lambda p: os.stat(p).st_mtime_ns)
+
+    assert len(corrupt_kept) == SettingsManager.MAX_BACKUPS_PER_TYPE
+    assert open(corrupt_kept[-1], encoding="utf-8").read() == "{bad-6"
+    # Migration backups remain untouched at 5 (independent per-type limit)
+    assert len(glob.glob(str(tmp_path / "settings.json.bak-*"))) == SettingsManager.MAX_BACKUPS_PER_TYPE
+
+
+def test_settings_concurrent_writes_preserve_both_keys(tmp_path):
+    import json
+    import threading
+
+    cfg_file = tmp_path / "settings.json"
+    sm = SettingsManager(config_path=str(cfg_file))
+    barrier = threading.Barrier(2)
+    errors = []
+
+    def writer_lang():
+        try:
+            barrier.wait(timeout=3.0)
+            for idx in range(25):
+                sm.set_language("en" if idx % 2 == 0 else "id")
+            sm.set_language("en")
+        except Exception as exc:
+            errors.append(exc)
+
+    def writer_conns():
+        try:
+            barrier.wait(timeout=3.0)
+            for idx in range(25):
+                sm.set_max_connections(16 if idx % 2 == 0 else 24)
+            sm.set_max_connections(32)
+        except Exception as exc:
+            errors.append(exc)
+
+    t1 = threading.Thread(target=writer_lang)
+    t2 = threading.Thread(target=writer_conns)
+    t1.start()
+    t2.start()
+    t1.join(timeout=10.0)
+    t2.join(timeout=10.0)
+
+    assert not errors
+    reloaded = SettingsManager(config_path=str(cfg_file))
+    raw = json.loads(cfg_file.read_text(encoding="utf-8"))
+    assert raw["language"] == "en"
+    assert raw["max_connections"] == 32
+    assert reloaded.get_language() == "en"
+    assert reloaded.get_max_connections() == 32
+

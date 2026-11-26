@@ -1,6 +1,9 @@
+from contextlib import contextmanager
+import glob
 import json
 import logging
 import os
+import re
 import shutil
 import sys
 import threading
@@ -8,6 +11,19 @@ import time
 from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
+
+_CONFIG_LOCKS_GUARD = threading.Lock()
+_CONFIG_LOCKS: dict[str, threading.RLock] = {}
+
+
+def _get_config_lock(config_path: str) -> threading.RLock:
+    key = os.path.normcase(os.path.abspath(config_path))
+    with _CONFIG_LOCKS_GUARD:
+        lock = _CONFIG_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _CONFIG_LOCKS[key] = lock
+        return lock
 
 try:
     import winreg
@@ -76,6 +92,7 @@ class SettingsManager:
     """Manages persistent application settings, migration, atomic writes, and corruption recovery."""
 
     SETTINGS_VERSION = 1
+    MAX_BACKUPS_PER_TYPE = 5
     VALID_MAX_CONNECTIONS = (8, 16, 24, 32)
     VALID_CONNECTION_TYPES = ("high", "medium", "low")
 
@@ -178,10 +195,27 @@ class SettingsManager:
             os.makedirs(base_dir, exist_ok=True)
             self.config_path = os.path.join(base_dir, "settings.json")
 
+        self._lock = threading.RLock()
         self.last_corrupt_backup: Optional[str] = None
         self.last_migration_backup: Optional[str] = None
         self._pending_corrupt_notice: Optional[str] = None
         self.data: dict = self._load()
+
+    @property
+    def lock(self) -> threading.RLock:
+        return self._lock
+
+    @contextmanager
+    def locked(self):
+        """Serializes read-modify-write sequences across UI and IPC threads."""
+        with self._lock:
+            yield self.data
+
+    def update_fields(self, **kwargs: Any) -> None:
+        """Atomically updates one or more top-level settings fields and persists."""
+        with self._lock:
+            self.data.update(kwargs)
+            self._save()
 
     def get_tasks_filepath(self) -> str:
         base_dir = os.path.dirname(os.path.abspath(self.config_path))
@@ -189,9 +223,10 @@ class SettingsManager:
 
     def consume_corrupt_notice(self) -> Optional[str]:
         """Returns and clears any pending corrupt-settings backup path for UI notice."""
-        val = self._pending_corrupt_notice
-        self._pending_corrupt_notice = None
-        return val
+        with self._lock:
+            val = self._pending_corrupt_notice
+            self._pending_corrupt_notice = None
+            return val
 
     @classmethod
     def default_temp_dir(cls) -> str:
@@ -242,23 +277,54 @@ class SettingsManager:
                 return norm, False
         return default, True
 
+    @staticmethod
+    def _backup_sort_key(path: str) -> tuple[int, str, int]:
+        try:
+            mtime_ns = os.stat(path).st_mtime_ns
+        except Exception:
+            mtime_ns = 0
+        bname = os.path.basename(path)
+        m = re.search(r"-(\d{8}-\d{6})(?:-(\d+))?$", bname)
+        if m:
+            return (mtime_ns, m.group(1), int(m.group(2) or 0))
+        return (mtime_ns, bname, 0)
+
+    def _prune_old_backups(self, abs_cfg: str, suffix: str, keep: Optional[int] = None) -> None:
+        limit = self.MAX_BACKUPS_PER_TYPE if keep is None else max(1, int(keep))
+        pattern = f"{glob.escape(abs_cfg)}.{suffix}-*"
+        matches = [p for p in glob.glob(pattern) if os.path.isfile(p)]
+        if len(matches) <= limit:
+            return
+        matches.sort(key=self._backup_sort_key, reverse=True)
+        for stale in matches[limit:]:
+            try:
+                os.remove(stale)
+            except Exception as exc:
+                logger.warning("Failed to prune stale %s backup %s: %s", suffix, stale, exc)
+
     def _backup_config_file(self, suffix: str) -> Optional[str]:
-        """Creates a non-destructive timestamped copy of config_path before writing."""
+        """Creates a non-destructive timestamped copy of config_path and keeps the 5 newest per type."""
         abs_cfg = os.path.abspath(self.config_path)
         if not os.path.exists(abs_cfg):
             return None
-        ts = time.strftime("%Y%m%d-%H%M%S")
-        candidate = f"{abs_cfg}.{suffix}-{ts}"
-        idx = 1
-        while os.path.exists(candidate):
-            candidate = f"{abs_cfg}.{suffix}-{ts}-{idx}"
-            idx += 1
-        try:
-            shutil.copy2(abs_cfg, candidate)
-            return candidate
-        except Exception as exc:
-            logger.warning("Failed to create %s backup of %s: %s", suffix, abs_cfg, exc)
-            return None
+        with _get_config_lock(abs_cfg):
+            ts = time.strftime("%Y%m%d-%H%M%S")
+            candidate = f"{abs_cfg}.{suffix}-{ts}"
+            idx = 1
+            while os.path.exists(candidate):
+                candidate = f"{abs_cfg}.{suffix}-{ts}-{idx}"
+                idx += 1
+            try:
+                shutil.copy2(abs_cfg, candidate)
+                try:
+                    os.utime(candidate, None)
+                except Exception:
+                    pass
+                self._prune_old_backups(abs_cfg, suffix)
+                return candidate
+            except Exception as exc:
+                logger.warning("Failed to create %s backup of %s: %s", suffix, abs_cfg, exc)
+                return None
 
     @classmethod
     def _default_category_norms(cls, canon_key: str) -> set[str]:
@@ -437,206 +503,229 @@ class SettingsManager:
         return clean
 
     def _load(self) -> dict:
-        if os.path.exists(self.config_path):
-            try:
-                with open(self.config_path, "r", encoding="utf-8") as f:
-                    raw_obj = json.load(f)
-            except Exception as exc:
-                logger.warning("Corrupt settings JSON at %s: %s", self.config_path, exc)
-                bak = self._backup_config_file("corrupt")
-                self.last_corrupt_backup = bak
-                self._pending_corrupt_notice = bak
-                clean = self._default_data()
-                self._save_dict(clean)
-                return clean
+        with self._lock, _get_config_lock(self.config_path):
+            if os.path.exists(self.config_path):
+                try:
+                    with open(self.config_path, "r", encoding="utf-8") as f:
+                        raw_obj = json.load(f)
+                except Exception as exc:
+                    logger.warning("Corrupt settings JSON at %s: %s", self.config_path, exc)
+                    bak = self._backup_config_file("corrupt")
+                    self.last_corrupt_backup = bak
+                    self._pending_corrupt_notice = bak
+                    clean = self._default_data()
+                    self._save_dict(clean)
+                    return clean
 
-            if not isinstance(raw_obj, dict):
-                logger.warning("Settings JSON root is not an object at %s (%s)", self.config_path, type(raw_obj).__name__)
-                bak = self._backup_config_file("corrupt")
-                self.last_corrupt_backup = bak
-                self._pending_corrupt_notice = bak
-                clean = self._default_data()
-                self._save_dict(clean)
-                return clean
+                if not isinstance(raw_obj, dict):
+                    logger.warning("Settings JSON root is not an object at %s (%s)", self.config_path, type(raw_obj).__name__)
+                    bak = self._backup_config_file("corrupt")
+                    self.last_corrupt_backup = bak
+                    self._pending_corrupt_notice = bak
+                    clean = self._default_data()
+                    self._save_dict(clean)
+                    return clean
 
-            clean, had_corrupt, needs_migration = self._normalize_and_validate(raw_obj)
-            if had_corrupt:
-                bak = self._backup_config_file("corrupt")
-                self.last_corrupt_backup = bak
-                self._pending_corrupt_notice = bak
-                self._save_dict(clean)
-            elif needs_migration:
-                if raw_obj.get("settings_version") != self.SETTINGS_VERSION:
-                    mig_bak = self._backup_config_file("bak")
-                    self.last_migration_backup = mig_bak
-                self._save_dict(clean)
-            return clean
-        return self._default_data()
+                clean, had_corrupt, needs_migration = self._normalize_and_validate(raw_obj)
+                if had_corrupt:
+                    bak = self._backup_config_file("corrupt")
+                    self.last_corrupt_backup = bak
+                    self._pending_corrupt_notice = bak
+                    self._save_dict(clean)
+                elif needs_migration:
+                    if raw_obj.get("settings_version") != self.SETTINGS_VERSION:
+                        mig_bak = self._backup_config_file("bak")
+                        self.last_migration_backup = mig_bak
+                    self._save_dict(clean)
+                return clean
+            return self._default_data()
 
     def get_browser_integration(self) -> dict[str, bool]:
         """Returns browser integration flags with safe defaults while preserving legacy keys."""
-        raw = self.data.get("browser_integration")
-        out = dict(self.DEFAULT_BROWSER_INTEGRATION)
-        if isinstance(raw, dict):
-            for k, v in raw.items():
-                if k in out and isinstance(v, bool):
-                    out[k] = v
-        return out
+        with self._lock:
+            raw = self.data.get("browser_integration")
+            out = dict(self.DEFAULT_BROWSER_INTEGRATION)
+            if isinstance(raw, dict):
+                for k, v in raw.items():
+                    if k in out and isinstance(v, bool):
+                        out[k] = v
+            return out
 
     def _save_dict(self, payload: dict) -> None:
         abs_cfg = os.path.abspath(self.config_path)
         parent_dir = os.path.dirname(abs_cfg)
-        tmp_path = f"{abs_cfg}.tmp.{os.getpid()}.{threading.get_ident()}"
-        try:
-            os.makedirs(parent_dir, exist_ok=True)
-            with open(tmp_path, "w", encoding="utf-8") as f:
-                json.dump(payload, f, indent=2)
-                f.flush()
+        with _get_config_lock(abs_cfg):
+            snapshot = json.loads(json.dumps(payload))
+            tmp_path = f"{abs_cfg}.tmp.{os.getpid()}.{threading.get_ident()}"
+            try:
+                os.makedirs(parent_dir, exist_ok=True)
+                with open(tmp_path, "w", encoding="utf-8") as f:
+                    json.dump(snapshot, f, indent=2)
+                    f.flush()
+                    try:
+                        os.fsync(f.fileno())
+                    except Exception:
+                        pass
+                os.replace(tmp_path, abs_cfg)
+            except Exception:
                 try:
-                    os.fsync(f.fileno())
+                    if os.path.exists(tmp_path):
+                        os.remove(tmp_path)
                 except Exception:
                     pass
-            os.replace(tmp_path, abs_cfg)
-        except Exception:
-            try:
-                if os.path.exists(tmp_path):
-                    os.remove(tmp_path)
-            except Exception:
-                pass
 
     def _save(self) -> None:
-        self._save_dict(self.data)
+        with self._lock:
+            self._save_dict(self.data)
 
     def get_category_path(self, category: str, default_base: Optional[str] = None) -> str:
-        cat_paths = self.data.get("category_paths", {})
-        if not isinstance(cat_paths, dict):
-            cat_paths = {}
-        canon = self.normalize_category_key(category)
-        if canon in cat_paths and isinstance(cat_paths[canon], str):
-            return cat_paths[canon]
-        if category in cat_paths and isinstance(cat_paths[category], str):
-            return cat_paths[category]
-        aliases = self._CATEGORY_CANONICAL_ALIASES.get(str(category or "").strip().lower(), ())
-        for alias in aliases:
-            if alias in cat_paths and isinstance(cat_paths[alias], str):
-                return cat_paths[alias]
+        with self._lock:
+            cat_paths = self.data.get("category_paths", {})
+            if not isinstance(cat_paths, dict):
+                cat_paths = {}
+            canon = self.normalize_category_key(category)
+            if canon in cat_paths and isinstance(cat_paths[canon], str):
+                return cat_paths[canon]
+            if category in cat_paths and isinstance(cat_paths[category], str):
+                return cat_paths[category]
+            aliases = self._CATEGORY_CANONICAL_ALIASES.get(str(category or "").strip().lower(), ())
+            for alias in aliases:
+                if alias in cat_paths and isinstance(cat_paths[alias], str):
+                    return cat_paths[alias]
 
-        base = default_base or os.path.join(os.path.expanduser("~"), "Downloads")
-        sub = self.DEFAULT_CATEGORIES.get(canon, category)
-        return os.path.join(base, sub)
+            base = default_base or os.path.join(os.path.expanduser("~"), "Downloads")
+            sub = self.DEFAULT_CATEGORIES.get(canon, category)
+            return os.path.join(base, sub)
 
     def set_category_path(self, category: str, folder: str) -> None:
-        if "category_paths" not in self.data or not isinstance(self.data["category_paths"], dict):
-            self.data["category_paths"] = {}
-        canon = self.normalize_category_key(category)
-        abs_folder = os.path.abspath(folder)
-        try:
-            os.makedirs(abs_folder, exist_ok=True)
-        except Exception:
-            pass
-        # Remove any stale EN/ID alias keys for this category when saving canonical key
-        for k in list(self.data["category_paths"].keys()):
-            if k != canon and self.normalize_category_key(k) == canon and canon in self.DEFAULT_CATEGORIES:
-                del self.data["category_paths"][k]
-        self.data["category_paths"][canon] = abs_folder
-        self._save()
+        with self._lock:
+            if "category_paths" not in self.data or not isinstance(self.data["category_paths"], dict):
+                self.data["category_paths"] = {}
+            canon = self.normalize_category_key(category)
+            abs_folder = os.path.abspath(folder)
+            try:
+                os.makedirs(abs_folder, exist_ok=True)
+            except Exception:
+                pass
+            # Remove any stale EN/ID alias keys for this category when saving canonical key
+            for k in list(self.data["category_paths"].keys()):
+                if k != canon and self.normalize_category_key(k) == canon and canon in self.DEFAULT_CATEGORIES:
+                    del self.data["category_paths"][k]
+            self.data["category_paths"][canon] = abs_folder
+            self._save()
 
     def _get_bool(self, key: str, default: bool) -> bool:
-        val = self.data.get(key, default)
-        return val if isinstance(val, bool) else default
+        with self._lock:
+            val = self.data.get(key, default)
+            return val if isinstance(val, bool) else default
 
     def get_max_connections(self) -> int:
-        val, _ = self.normalize_max_connections(self.data.get("max_connections", 8), default=8)
-        return val
+        with self._lock:
+            val, _ = self.normalize_max_connections(self.data.get("max_connections", 8), default=8)
+            return val
 
     def set_max_connections(self, count: int) -> None:
-        norm, _ = self.normalize_max_connections(count, default=8)
-        self.data["max_connections"] = norm
-        self._save()
+        with self._lock:
+            norm, _ = self.normalize_max_connections(count, default=8)
+            self.data["max_connections"] = norm
+            self._save()
 
     def get_connection_type(self) -> str:
-        ct, _ = self.normalize_connection_type(self.data.get("connection_type", "high"), default="high")
-        return ct
+        with self._lock:
+            ct, _ = self.normalize_connection_type(self.data.get("connection_type", "high"), default="high")
+            return ct
 
     def set_connection_type(self, conn_type: str) -> None:
-        ct, _ = self.normalize_connection_type(conn_type, default="high")
-        self.data["connection_type"] = ct
-        self._save()
+        with self._lock:
+            ct, _ = self.normalize_connection_type(conn_type, default="high")
+            self.data["connection_type"] = ct
+            self._save()
 
     def get_close_to_tray(self) -> bool:
         return self._get_bool("close_to_tray", True)
 
     def set_close_to_tray(self, val: bool) -> None:
-        self.data["close_to_tray"] = bool(val)
-        self._save()
+        with self._lock:
+            self.data["close_to_tray"] = bool(val)
+            self._save()
 
     def get_autorun_startup(self) -> bool:
         return self._get_bool("autorun_startup", True)
 
     def set_autorun_startup(self, val: bool) -> None:
-        self.data["autorun_startup"] = bool(val)
-        self._save()
+        with self._lock:
+            self.data["autorun_startup"] = bool(val)
+            self._save()
         set_windows_startup(bool(val))
 
     def get_start_minimized(self) -> bool:
         return self._get_bool("start_minimized", False)
 
     def set_start_minimized(self, val: bool) -> None:
-        self.data["start_minimized"] = bool(val)
-        self._save()
+        with self._lock:
+            self.data["start_minimized"] = bool(val)
+            self._save()
 
     def get_play_sound_on_complete(self) -> bool:
         return self._get_bool("play_sound_on_complete", True)
 
     def set_play_sound_on_complete(self, val: bool) -> None:
-        self.data["play_sound_on_complete"] = bool(val)
-        self._save()
+        with self._lock:
+            self.data["play_sound_on_complete"] = bool(val)
+            self._save()
 
     def get_confirm_on_delete(self) -> bool:
         return self._get_bool("confirm_on_delete", True)
 
     def set_confirm_on_delete(self, val: bool) -> None:
-        self.data["confirm_on_delete"] = bool(val)
-        self._save()
+        with self._lock:
+            self.data["confirm_on_delete"] = bool(val)
+            self._save()
 
     def get_autoclose_progress(self) -> bool:
         return self._get_bool("autoclose_progress", False)
 
     def set_autoclose_progress(self, val: bool) -> None:
-        self.data["autoclose_progress"] = bool(val)
-        self._save()
+        with self._lock:
+            self.data["autoclose_progress"] = bool(val)
+            self._save()
 
     def get_show_complete_dialog(self) -> bool:
         return self._get_bool("show_complete_dialog", True)
 
     def set_show_complete_dialog(self, val: bool) -> None:
-        self.data["show_complete_dialog"] = bool(val)
-        self._save()
+        with self._lock:
+            self.data["show_complete_dialog"] = bool(val)
+            self._save()
 
     def get_reduced_motion(self) -> bool:
         return self._get_bool("reduced_motion", False)
 
     def set_reduced_motion(self, val: bool) -> None:
-        self.data["reduced_motion"] = bool(val)
-        self._save()
+        with self._lock:
+            self.data["reduced_motion"] = bool(val)
+            self._save()
 
     def get_opaque_mode(self) -> bool:
         return self._get_bool("opaque_mode", False)
 
     def set_opaque_mode(self, val: bool) -> None:
-        self.data["opaque_mode"] = bool(val)
-        self._save()
+        with self._lock:
+            self.data["opaque_mode"] = bool(val)
+            self._save()
 
     def get_language(self) -> str:
-        val = self.data.get("language", "id")
-        if isinstance(val, str) and val.strip().lower().startswith("en"):
-            return "en"
-        return "id"
+        with self._lock:
+            val = self.data.get("language", "id")
+            if isinstance(val, str) and val.strip().lower().startswith("en"):
+                return "en"
+            return "id"
 
     def set_language(self, lang: str) -> None:
-        val = "en" if str(lang).lower().startswith("en") else "id"
-        self.data["language"] = val
-        self._save()
+        with self._lock:
+            val = "en" if str(lang).lower().startswith("en") else "id"
+            self.data["language"] = val
+            self._save()
 
 
 # Global default instance
