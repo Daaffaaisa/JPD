@@ -40,17 +40,25 @@ def test_download_complete_dialog_modern_ui(tk_root):
 
 
 def test_options_dialog_theme_tokens_and_notebook(tk_root):
+    from idm_gui.dialog_widgets import GlassSegmentedTabButton, GlassSegmentedSelector
+    from idm_gui.i18n import CATEGORY_KEYS
+
     dlg = OptionsDialog(parent=tk_root)
+    try:
+        assert dlg.top is not None
+        assert dlg.top.cget("bg") == modal_surface_palette()["modal"]
+        assert dlg.top.title() in ("Settings", "Pengaturan")
+        assert len(dlg._tab_buttons) == 4
+        assert all(isinstance(b, GlassSegmentedTabButton) for b in dlg._tab_buttons.values())
+        assert hasattr(dlg, "cb_brave_var")
+        assert isinstance(dlg.conn_selector, GlassSegmentedSelector)
+        assert dlg.conn_selector.values == ["8", "16", "24", "32"]
 
-    assert dlg.top is not None
-    assert dlg.top.cget("bg") == THEME["surface"]
-    assert hasattr(dlg, "notebook")
-    assert len(dlg.notebook.tabs()) == 4
-
-    # Check that browse buttons exist as modern buttons
-    assert hasattr(dlg, "btn_browse")
-    assert hasattr(dlg, "btn_temp_browse")
-    assert hasattr(dlg, "btn_save")
-    assert hasattr(dlg, "btn_cancel")
-
-    dlg.top.destroy()
+        # Check all 7 category path fields + temp browse button + action buttons
+        assert len(dlg.cat_path_fields) == len(CATEGORY_KEYS)
+        assert len(dlg._browse_btns) == len(CATEGORY_KEYS) + 1
+        assert hasattr(dlg, "btn_temp_browse")
+        assert hasattr(dlg, "btn_save")
+        assert hasattr(dlg, "btn_cancel")
+    finally:
+        dlg.top.destroy()

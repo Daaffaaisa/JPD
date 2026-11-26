@@ -204,15 +204,13 @@ def test_download_progress_dialog_language(tk_root):
         total_bytes=1000000,
         parts=4,
     )
-    assert dlg.lbl_tab1.cget("text") == "Download status"
-    assert dlg.lbl_tab2.cget("text") == "Speed Limiter"
-    assert dlg.lbl_tab3.cget("text") == "Completion Options"
+    assert dlg.lbl_tab1.cget("text") == "Status"
+    assert dlg.lbl_tab2.cget("text") == "Speed limit"
+    assert dlg.lbl_tab3.cget("text") == "When done"
     assert dlg.btn_cancel.cget("text") == "Cancel"
     assert dlg.btn_pause.cget("text") == "Pause"
-    assert dlg.btn_toggle.cget("text") == "<< Hide details"
-    assert dlg.conn_tree.heading("num", "text") == "Connection"
-    assert dlg.conn_tree.heading("dl", "text") == "Downloaded"
-    assert dlg.conn_tree.heading("info", "text") == "Status"
+    assert dlg.btn_toggle.cget("text") == "Hide details"
+    assert tuple(dlg.conn_table._headers) == ("NAME", "PROGRESS", "SIZE", "STATUS")
     dlg.close()
 
     # Test in Indonesian
@@ -225,41 +223,76 @@ def test_download_progress_dialog_language(tk_root):
         total_bytes=1000000,
         parts=4,
     )
-    assert dlg2.lbl_tab1.cget("text") == "Status unduhan"
-    assert dlg2.lbl_tab2.cget("text") == "Pembatas Kecepatan"
-    assert dlg2.lbl_tab3.cget("text") == "Opsi saat selesai"
+    assert dlg2.lbl_tab1.cget("text") == "Status"
+    assert dlg2.lbl_tab2.cget("text") == "Batas kecepatan"
+    assert dlg2.lbl_tab3.cget("text") == "Saat selesai"
     assert dlg2.btn_cancel.cget("text") == "Batal"
     assert dlg2.btn_pause.cget("text") == "Jeda"
-    assert dlg2.btn_toggle.cget("text") == "<< Sembunyikan detail"
-    assert dlg2.conn_tree.heading("num", "text") == "Koneksi"
+    assert dlg2.btn_toggle.cget("text") == "Sembunyikan detail"
+    assert tuple(dlg2.conn_table._headers) == ("NAMA", "PROGRES", "UKURAN", "STATUS")
     dlg2.close()
 
 
 def test_options_dialog_full_language_and_live_sync(tk_root):
     from idm_gui.settings import settings
 
-    # Set to English and check OptionsDialog
+    # Set to English and verify S2 Settings labels and Cancel discards changes
     settings.set_language("en")
-    dlg = OptionsDialog(parent=tk_root, settings_manager=settings)
-    assert dlg.top.title() == "Just Press Download Configuration Options"
-    assert dlg.btn_save.cget("text") == "Save"
-    assert dlg.btn_cancel.cget("text") == "Cancel"
-    assert dlg.notebook.tab(0, "text") == "General"
-    assert dlg.notebook.tab(1, "text") == "File Types"
-    assert dlg.notebook.tab(2, "text") == "Save To"
-    assert dlg.notebook.tab(3, "text") == "Connection"
-    assert "Music" in dlg.cat_combo["values"]
-    assert "Compressed" in dlg.cat_combo["values"]
-    dlg.top.destroy()
+    settings.set_reduced_motion(False)
+    settings.set_opaque_mode(False)
 
-    # Set to Indonesian and check OptionsDialog
-    settings.set_language("id")
+    dlg = OptionsDialog(parent=tk_root, settings_manager=settings)
+    try:
+        assert dlg.top.title() == "Settings"
+        assert dlg.btn_save.cget("text") == "Save"
+        assert dlg.btn_cancel.cget("text") == "Cancel"
+        assert dlg._tab_buttons["general"].cget("text") == "General"
+        assert dlg._tab_buttons["file_types"].cget("text") == "File types"
+        assert dlg._tab_buttons["save_to"].cget("text") == "Save to"
+        assert dlg._tab_buttons["connection"].cget("text") == "Connection"
+        assert "Music" in dlg.categories
+        assert "Compressed" in dlg.categories
+        assert set(dlg.cat_path_fields.keys()) == set(CATEGORY_KEYS)
+
+        # Modify language/reduced_motion/opaque_mode then Cancel -> nothing persists
+        dlg.lang_var.set("Bahasa Indonesia")
+        dlg.cb_reduced_motion_var.set(True)
+        dlg.cb_opaque_mode_var.set(True)
+        dlg._on_cancel()
+    finally:
+        if dlg.top.winfo_exists():
+            dlg.top.destroy()
+
+    assert settings.get_language() == "en"
+    assert settings.get_reduced_motion() is False
+    assert settings.get_opaque_mode() is False
+
+    # Open again, change values and Save -> applies cleanly on Save
+    saved_langs = []
+    dlg_save = OptionsDialog(
+        parent=tk_root,
+        settings_manager=settings,
+        on_save_callback=lambda lang: saved_langs.append(lang),
+    )
+    dlg_save.lang_var.set("Bahasa Indonesia")
+    dlg_save.cb_reduced_motion_var.set(True)
+    dlg_save.cb_opaque_mode_var.set(True)
+    dlg_save._on_save()
+
+    assert saved_langs == ["id"]
+    assert settings.get_language() == "id"
+    assert settings.get_reduced_motion() is True
+    assert settings.get_opaque_mode() is True
+
+    # Reopen in Indonesian and check localized labels
     dlg2 = OptionsDialog(parent=tk_root, settings_manager=settings)
-    assert dlg2.top.title() == "Opsi Konfigurasi Just Press Download"
-    assert dlg2.btn_save.cget("text") == "Simpan"
-    assert dlg2.btn_cancel.cget("text") == "Batal"
-    assert dlg2.notebook.tab(0, "text") == "Umum"
-    assert dlg2.notebook.tab(1, "text") == "Jenis Berkas"
-    assert dlg2.notebook.tab(2, "text") == "Simpan ke"
-    assert dlg2.notebook.tab(3, "text") == "Koneksi"
-    dlg2.top.destroy()
+    try:
+        assert dlg2.top.title() == "Pengaturan"
+        assert dlg2.btn_save.cget("text") == "Simpan"
+        assert dlg2.btn_cancel.cget("text") == "Batal"
+        assert dlg2._tab_buttons["general"].cget("text") == "Umum"
+        assert dlg2._tab_buttons["file_types"].cget("text") == "Jenis berkas"
+        assert dlg2._tab_buttons["save_to"].cget("text") == "Simpan ke"
+        assert dlg2._tab_buttons["connection"].cget("text") == "Koneksi"
+    finally:
+        dlg2.top.destroy()

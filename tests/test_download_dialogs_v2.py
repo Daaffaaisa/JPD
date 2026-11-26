@@ -86,8 +86,8 @@ def test_download_progress_dialog_functional_tabs(tk_root):
     )
     assert hasattr(dlg, "lbl_tab2")
     assert hasattr(dlg, "lbl_tab3")
-    assert "Pembatas Kecepatan" in dlg.lbl_tab2.cget("text")
-    assert "Opsi saat selesai" in dlg.lbl_tab3.cget("text")
+    assert "Batas kecepatan" in dlg.lbl_tab2.cget("text")
+    assert "Saat selesai" in dlg.lbl_tab3.cget("text")
     assert dlg.lbl_tab2.cget("cursor") == "hand2"
     assert dlg.lbl_tab3.cget("cursor") == "hand2"
 

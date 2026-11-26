@@ -1,11 +1,34 @@
 import faulthandler
+import functools
 import gc
 import os
 import sys
 import threading
+import tkinter as tk
+import weakref
 import _thread
 import pytest
 from idm_gui.settings import settings
+
+_LIVE_TK_WINDOWS: "weakref.WeakSet[tk.Misc]" = weakref.WeakSet()
+_ORIG_TOPLEVEL_INIT = tk.Toplevel.__init__
+_ORIG_TK_INIT = tk.Tk.__init__
+
+
+@functools.wraps(_ORIG_TOPLEVEL_INIT)
+def _tracked_toplevel_init(self, *args, **kwargs):
+    _ORIG_TOPLEVEL_INIT(self, *args, **kwargs)
+    _LIVE_TK_WINDOWS.add(self)
+
+
+@functools.wraps(_ORIG_TK_INIT)
+def _tracked_tk_init(self, *args, **kwargs):
+    _ORIG_TK_INIT(self, *args, **kwargs)
+    _LIVE_TK_WINDOWS.add(self)
+
+
+tk.Toplevel.__init__ = _tracked_toplevel_init  # type: ignore[method-assign]
+tk.Tk.__init__ = _tracked_tk_init  # type: ignore[method-assign]
 
 
 def pytest_configure(config):
@@ -51,12 +74,55 @@ def pytest_pyfunc_call(pyfuncitem):
     return True
 
 
+def _cleanup_orphan_tk_toplevels(pre_existing: set[int]) -> None:
+    """Releases any active Tk grab and closes orphan Toplevel/Tk windows created during a test."""
+    candidates: list[tk.Misc] = list(_LIVE_TK_WINDOWS)
+    try:
+        def_root = getattr(tk, "_default_root", None)
+        if def_root is not None and def_root not in candidates:
+            candidates.append(def_root)
+    except Exception:
+        pass
+
+    # Release any active grab on any live window first
+    for w in list(candidates):
+        try:
+            if w.winfo_exists():
+                cur = w.grab_current()
+                if cur is not None:
+                    cur.grab_release()
+        except Exception:
+            pass
+
+    # Destroy newly spawned orphan Toplevels first, then orphan Tk roots
+    for cls in (tk.Toplevel, tk.Tk):
+        for w in list(candidates):
+            if not isinstance(w, cls) or id(w) in pre_existing:
+                continue
+            try:
+                if w.winfo_exists():
+                    w.destroy()
+            except Exception:
+                pass
+
+    for w in list(candidates):
+        if id(w) in pre_existing:
+            try:
+                if w.winfo_exists():
+                    w.update_idletasks()
+            except Exception:
+                pass
+
+
 @pytest.fixture(autouse=True)
 def isolate_test_settings(monkeypatch, tmp_path):
     """
     Guarantees that no test execution ever reads from or writes to the user's
-    actual production settings in ~/.idm_clone/settings.json or tasks.json.
+    actual production settings in ~/.idm_clone/settings.json or tasks.json,
+    and ensures any orphan modal Toplevel/grab is always torn down even on failure.
     """
+    pre_existing: set[int] = {id(w) for w in list(_LIVE_TK_WINDOWS)}
+
     test_cfg_path = str(tmp_path / "test_settings.json")
     monkeypatch.setattr(settings, "config_path", test_cfg_path)
     monkeypatch.setattr(settings, "data", {
@@ -67,6 +133,7 @@ def isolate_test_settings(monkeypatch, tmp_path):
             "edge": True,
             "firefox": True,
             "opera": False,
+            "brave": True,
         },
         "autorun_startup": False,
         "close_to_tray": True,
@@ -82,6 +149,9 @@ def isolate_test_settings(monkeypatch, tmp_path):
         "exceptions": "*.speedtest.net *.fast.com",
         "temp_dir": os.path.join(str(tmp_path), "Temp"),
     })
-    yield
-    # Flush orphan Tk variables/images on main thread before background workers run GC.
-    gc.collect()
+    try:
+        yield
+    finally:
+        _cleanup_orphan_tk_toplevels(pre_existing)
+        # Flush orphan Tk variables/images on main thread before background workers run GC.
+        gc.collect()

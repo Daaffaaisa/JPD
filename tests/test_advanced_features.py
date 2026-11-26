@@ -36,11 +36,19 @@ def test_download_complete_dialog_modern_theme(tk_root):
 
 
 def test_options_dialog_modern_theme(tk_root):
+    from idm_gui.dialog_widgets import GlassSegmentedTabButton, GlassSegmentedSelector
+
     dlg = OptionsDialog(parent=tk_root)
-    assert dlg.top.cget("bg") == THEME["surface"]
-    assert hasattr(dlg, "btn_save")
-    assert hasattr(dlg, "btn_cancel")
-    dlg.top.destroy()
+    try:
+        assert dlg.top.cget("bg") == modal_surface_palette()["modal"]
+        assert dlg.top.title() in ("Settings", "Pengaturan")
+        assert len(dlg._tab_buttons) == 4
+        assert all(isinstance(btn, GlassSegmentedTabButton) for btn in dlg._tab_buttons.values())
+        assert isinstance(dlg.conn_selector, GlassSegmentedSelector)
+        assert hasattr(dlg, "btn_save")
+        assert hasattr(dlg, "btn_cancel")
+    finally:
+        dlg.top.destroy()
 
 
 def test_engine_granular_per_thread_progress_callback():
