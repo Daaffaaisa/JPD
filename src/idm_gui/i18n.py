@@ -149,6 +149,11 @@ STRINGS = {
         "statusbar_summary_v2": "{total} unduhan · {active} aktif · {speed}",
         "statusbar_ipc": "IPC 127.0.0.1:19900",
         "settings_corrupt_notice": "Pengaturan rusak dicadangkan ke {backup}; default dimuat (klik tutup)",
+        "resume_notice_file_changed": "File di server berubah, mengunduh ulang",
+        "resume_notice_not_supported": "Server tidak mendukung resume, mengunduh ulang",
+        "resume_notice_stream_restarts": "Lanjutkan akan mengulang unduhan ini dari awal",
+        "resume_notice_disk_full": "Disk penuh — kosongkan ruang untuk melanjutkan",
+        "resume_notice_network_error": "Gangguan jaringan — progres tersimpan, klik Lanjutkan untuk mengulang",
         # Dialogs
         "dlg_info_title": "Unduhan baru",
         "dlg_info_url": "Tautan",
@@ -526,6 +531,11 @@ STRINGS = {
         "statusbar_summary_v2": "{total} downloads · {active} active · {speed}",
         "statusbar_ipc": "IPC 127.0.0.1:19900",
         "settings_corrupt_notice": "Corrupt settings backed up to {backup}; defaults loaded (click dismiss)",
+        "resume_notice_file_changed": "File changed on server, restarting",
+        "resume_notice_not_supported": "Server does not support resume, restarting",
+        "resume_notice_stream_restarts": "Resume restarts this download",
+        "resume_notice_disk_full": "Disk full — free space needed to continue",
+        "resume_notice_network_error": "Network error — partial progress saved, click Resume to retry",
         # Dialogs
         "dlg_info_title": "New download",
         "dlg_info_url": "Link",

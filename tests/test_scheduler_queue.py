@@ -108,3 +108,30 @@ def test_queue_save_and_load_file():
         # Tasks that were DOWNLOADING when closed should safely restore as PAUSED
         assert loaded_t2.status == TaskStatus.PAUSED
         assert loaded_t2.bytes_downloaded == 250
+
+
+def test_queue_loads_legacy_v0_list_and_ignores_missing_parts_safely(tmp_path):
+    import json
+
+    legacy_json = tmp_path / "tasks.json"
+    legacy_payload = [
+        {
+            "task_id": "leg1",
+            "url": "https://example.com/legacy.bin",
+            "output_path": str(tmp_path / "legacy.bin"),
+            "status": "DOWNLOADING",
+            "priority": 1,
+            "bytes_downloaded": 5000,
+            "total_bytes": 10000,
+            "error": None,
+        }
+    ]
+    legacy_json.write_text(json.dumps(legacy_payload), encoding="utf-8")
+
+    q = DownloadQueue()
+    assert q.load_from_file(str(legacy_json)) is True
+    t = q.get_task("leg1")
+    assert t is not None
+    assert t.status == TaskStatus.PAUSED
+    assert t.bytes_downloaded == 5000
+    assert t.part_ranges is None

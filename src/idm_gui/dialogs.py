@@ -2061,6 +2061,32 @@ class DownloadProgressDialog:
         if hasattr(self, "status_badge"):
             self.status_badge.config(text=txt, fill=p_fill, border=p_bd, fg=p_fg)
 
+    def set_resume_supported(self, supported: Optional[bool]):
+        """Updates internal resume-support capability state and existing badge (no layout changes)."""
+        self.resume_supported = supported if isinstance(supported, bool) else None
+        if self.resume_supported is True:
+            res_state, res_txt = "yes", tr("prog_yes")
+        elif self.resume_supported is False:
+            res_state, res_txt = "no", tr("prog_no")
+        else:
+            res_state, res_txt = "checking", tr("prog_resume_checking")
+        if hasattr(self, "resume_badge") and self.resume_badge is not None:
+            r_fill, r_bd, r_fg = self._status_pill_tokens(res_state)
+            try:
+                self.resume_badge.config(text=res_txt, fill=r_fill, border=r_bd, fg=r_fg)
+            except Exception:
+                pass
+
+    def set_notice(self, message: Optional[str]):
+        """Stores a non-blocking resume/restart notice and notifies attached listener hooks."""
+        self.notice_text = message
+        cb = getattr(self, "on_notice_changed", None)
+        if cb is not None:
+            try:
+                cb(message)
+            except Exception:
+                pass
+
     def _on_pause_click(self):
         pause_labels = ("Jeda", "Pause", tr("tb_pause"), tr("prog_pause"))
         resume_labels = ("Lanjutkan", "Resume", tr("tb_resume"), tr("prog_resume"))

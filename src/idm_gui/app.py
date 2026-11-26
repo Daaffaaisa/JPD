@@ -2,6 +2,7 @@ import ctypes
 import logging
 import os
 import re
+import shutil
 import sys
 import math
 import threading
@@ -5552,11 +5553,25 @@ class IDMGUIApp:
         self.queue = DownloadQueue()
         self.settings = settings
         self._active_lang: str = self.settings.get_language()
-        if not os.environ.get("PYTEST_CURRENT_TEST"):
-            try:
-                self.queue.load_from_file(self.settings.get_tasks_filepath())
-            except Exception:
-                pass
+        self._task_ctrl_lock = threading.RLock()
+        self._task_gen: dict[str, int] = {}
+        self._task_phases: dict[str, str] = {}
+        self._last_queue_save_ts: float = 0.0
+        try:
+            self.queue.load_from_file(self.settings.get_tasks_filepath())
+        except Exception:
+            pass
+        try:
+            search_dirs = [
+                os.path.dirname(t.output_path)
+                for t in self.queue.list_tasks()
+                if getattr(t, "output_path", None)
+            ]
+            for cname in ("Umum", "Video", "Musik", "Gambar", "Program", "Dokumen", "Berkas Terkompresi"):
+                search_dirs.append(self.settings.get_category_path(cname))
+            self.queue.cleanup_orphan_part_dirs(search_dirs)
+        except Exception:
+            pass
         self.active_threads: dict[str, threading.Thread] = {}
         self.stop_events: dict[str, threading.Event] = {}
         self.task_referers: dict[str, str] = {}
@@ -5700,6 +5715,8 @@ class IDMGUIApp:
             except Exception:
                 pass
             self._tick_ui_id = None
+        if getattr(self, "_shutting_down", False) or getattr(self, "_is_destroyed", False):
+            return
         try:
             if self.root.winfo_exists():
                 self._tick_ui_id = self.root.after(delay_ms, self._tick_ui)
@@ -6121,19 +6138,24 @@ class IDMGUIApp:
             except Exception:
                 pass
             self._complete_dialog = None
-        # Stop all running tasks
+        # Stop all running tasks cleanly and wait briefly for chunk flush+fsync before persisting queue
         for event in list(self.stop_events.values()):
             try:
                 event.set()
             except Exception:
                 pass
-
-        # Save persistent task queue
-        if not os.environ.get("PYTEST_CURRENT_TEST"):
+        for th in list(self.active_threads.values()):
             try:
-                self.queue.save_to_file(self.settings.get_tasks_filepath())
+                if th is not None and th.is_alive() and th is not threading.current_thread():
+                    th.join(timeout=2.0)
             except Exception:
                 pass
+
+        # Save persistent task queue
+        try:
+            self.queue.save_to_file(self.settings.get_tasks_filepath())
+        except Exception:
+            pass
 
         if hasattr(self, "tray_icon") and self.tray_icon:
             try:
@@ -6791,9 +6813,70 @@ class IDMGUIApp:
         )
         self.lbl_settings_notice.bind("<Button-1>", lambda _e: self._dismiss_settings_notice())
 
+        self._resume_notice_raw: Optional[str] = None
+        self.lbl_resume_notice = tk.Label(
+            self.statusbar_container,
+            text="",
+            bd=0,
+            relief=tk.FLAT,
+            anchor=tk.E,
+            bg=THEME["bg_dark"],
+            fg="#fbbf24",
+            font=FONT_SMALL,
+            padx=8,
+            cursor="hand2",
+        )
+        self.lbl_resume_notice.bind("<Button-1>", lambda _e: self._dismiss_resume_notice())
+
         notice_bak = settings.consume_corrupt_notice() if hasattr(settings, "consume_corrupt_notice") else None
         if notice_bak:
             self._show_settings_notice(notice_bak)
+
+    def _persist_queue(self, force: bool = False):
+        if not hasattr(self, "queue") or not hasattr(self, "settings"):
+            return
+        now = time.monotonic()
+        if not force and (now - getattr(self, "_last_queue_save_ts", 0.0)) < 0.45:
+            return
+        self._last_queue_save_ts = now
+        try:
+            self.queue.save_to_file(self.settings.get_tasks_filepath())
+        except Exception:
+            pass
+
+    @staticmethod
+    def _translate_resume_notice(raw_msg: str, lang: Optional[str] = None) -> str:
+        low = (raw_msg or "").strip().lower()
+        if "file changed on server" in low:
+            return tr("resume_notice_file_changed", lang=lang)
+        if "does not support resume" in low:
+            return tr("resume_notice_not_supported", lang=lang)
+        if "restarts this download" in low:
+            return tr("resume_notice_stream_restarts", lang=lang)
+        if "disk full" in low or "insufficient disk space" in low:
+            return tr("resume_notice_disk_full", lang=lang)
+        return raw_msg
+
+    def _show_resume_notice(self, raw_msg: Optional[str]):
+        if not raw_msg:
+            return
+        self._resume_notice_raw = raw_msg
+        if hasattr(self, "lbl_resume_notice") and self.lbl_resume_notice:
+            try:
+                disp = self._translate_resume_notice(raw_msg, lang=getattr(self, "_active_lang", None))
+                self.lbl_resume_notice.config(text=disp)
+                self.lbl_resume_notice.pack(side=tk.RIGHT, padx=(0, 10))
+            except Exception:
+                pass
+
+    def _dismiss_resume_notice(self):
+        self._resume_notice_raw = None
+        if hasattr(self, "lbl_resume_notice") and self.lbl_resume_notice:
+            try:
+                self.lbl_resume_notice.pack_forget()
+                self.lbl_resume_notice.config(text="")
+            except Exception:
+                pass
 
     def _show_settings_notice(self, backup_path: str):
         self._corrupt_notice_backup = backup_path
@@ -6902,8 +6985,8 @@ class IDMGUIApp:
         try:
             if threading.current_thread() is threading.main_thread():
                 self._sync_contextual_toolbar()
-            elif hasattr(self, "root") and self.root.winfo_exists():
-                self.root.after(0, self._sync_contextual_toolbar)
+            else:
+                self._post_to_main(self._sync_contextual_toolbar)
         except Exception:
             pass
 
@@ -7700,12 +7783,27 @@ class IDMGUIApp:
             self._show_download_info_for_url(clipboard_url)
 
     def pause_task_by_id(self, task_id: str):
-        task = self.queue.get_task(task_id)
-        if task and task.status in (TaskStatus.DOWNLOADING, TaskStatus.QUEUED):
-            task.status = TaskStatus.PAUSED
-        if task_id in self.stop_events:
-            self.stop_events[task_id].set()
-        self.task_speeds[task_id] = 0.0
+        with self._task_ctrl_lock:
+            task = self.queue.get_task(task_id)
+            if not task:
+                return
+            # Defer/ignore pause once final atomic verification merge is in flight
+            if self._task_phases.get(task_id) == "merging":
+                return
+            if task.status in (TaskStatus.DOWNLOADING, TaskStatus.QUEUED, TaskStatus.PAUSED):
+                task.status = TaskStatus.PAUSED
+            ev = self.stop_events.get(task_id)
+            if ev is not None:
+                ev.set()
+            th = self.active_threads.get(task_id)
+            self.task_speeds[task_id] = 0.0
+
+        if th is not None and th.is_alive() and th is not threading.current_thread():
+            try:
+                th.join(timeout=0.4)
+            except Exception:
+                pass
+
         if task_id in self.progress_dialogs:
             try:
                 dlg = self.progress_dialogs[task_id]
@@ -7718,13 +7816,27 @@ class IDMGUIApp:
                 dlg.btn_pause.config(text=tr("prog_resume"), icon="resume")
             except Exception:
                 pass
+        self._persist_queue(force=True)
         self._notify_task_state_changed()
 
     def resume_task_by_id(self, task_id: str):
-        task = self.queue.get_task(task_id)
-        if task and task.status in (TaskStatus.PAUSED, TaskStatus.FAILED, TaskStatus.QUEUED, TaskStatus.CANCELLED):
-            if task_id in self.stop_events:
-                self.stop_events[task_id].clear()
+        with self._task_ctrl_lock:
+            task = self.queue.get_task(task_id)
+            if not task:
+                self._notify_task_state_changed()
+                return
+            # Idempotent guard against duplicate rapid Resume clicks while worker is running
+            if task.status == TaskStatus.DOWNLOADING:
+                cur_th = self.active_threads.get(task_id)
+                cur_ev = self.stop_events.get(task_id)
+                if cur_th is not None and cur_th.is_alive() and (cur_ev is None or not cur_ev.is_set()):
+                    return
+            if task.status not in (TaskStatus.PAUSED, TaskStatus.FAILED, TaskStatus.QUEUED, TaskStatus.CANCELLED):
+                self._notify_task_state_changed()
+                return
+
+            task.error = None
+            task.resume_notice = None
             dlg = self.progress_dialogs.get(task_id)
             if dlg:
                 try:
@@ -7735,17 +7847,34 @@ class IDMGUIApp:
                         dlg.lbl_status.config(text=tr("prog_status_receiving"))
                 except Exception:
                     pass
-            conns = settings.get_max_connections()
+            saved_ranges = getattr(task, "part_ranges", None)
+            if isinstance(saved_ranges, list) and len(saved_ranges) > 0:
+                conns = len(saved_ranges)
+            elif getattr(task, "num_parts", 0) > 0 and getattr(task, "parts_dir", None):
+                conns = int(task.num_parts)
+            else:
+                conns = settings.get_max_connections()
             self._run_task_thread(task_id, parts=conns, progress_dlg=dlg)
-        else:
-            self._notify_task_state_changed()
 
     def delete_task_by_id(self, task_id: str):
-        task = self.queue.get_task(task_id)
-        if task:
-            task.status = TaskStatus.CANCELLED
-        if task_id in self.stop_events:
-            self.stop_events[task_id].set()
+        with self._task_ctrl_lock:
+            task = self.queue.get_task(task_id)
+            was_incomplete = task is not None and task.status != TaskStatus.COMPLETED
+            self._task_gen[task_id] = self._task_gen.get(task_id, 0) + 1
+            self._task_phases.pop(task_id, None)
+            if task:
+                task.status = TaskStatus.CANCELLED
+            ev = self.stop_events.get(task_id)
+            if ev is not None:
+                ev.set()
+            th = self.active_threads.get(task_id)
+
+        if th is not None and th.is_alive() and th is not threading.current_thread():
+            try:
+                th.join(timeout=2.0)
+            except Exception:
+                pass
+
         self.queue.delete_task(task_id)
         self._cleanup_task_tracking(task_id)
         self._complete_queue = [it for it in self._complete_queue if it.get("task_id") != task_id]
@@ -7757,22 +7886,44 @@ class IDMGUIApp:
         if self.tree.exists(task_id):
             self.tree.delete(task_id)
         if task and task.output_path:
-            out_dir = os.path.dirname(os.path.abspath(task.output_path))
-            target_base = os.path.splitext(os.path.basename(task.output_path))[0]
+            abs_out = os.path.abspath(task.output_path)
+            out_dir = os.path.dirname(abs_out)
+            target_base = os.path.splitext(os.path.basename(abs_out))[0]
             try:
-                # Clean up only partial or temp files belonging to this specific task
-                for f in os.listdir(out_dir):
-                    if f.startswith(target_base) and (f.endswith(".part") or f.endswith(".ytdl")):
-                        p = os.path.join(out_dir, f)
-                        if os.path.exists(p):
-                            os.remove(p)
+                # Remove task-specific part directory (.jpd_<task_id>) and merge temp files
+                candidate_dirs = set()
+                if getattr(task, "parts_dir", None):
+                    candidate_dirs.add(task.parts_dir)
+                candidate_dirs.add(self.engine.part_dir_for_task(abs_out, task_id))
+                for pdir in candidate_dirs:
+                    if pdir and os.path.exists(pdir):
+                        shutil.rmtree(pdir, ignore_errors=True)
+
+                merge_tmp = os.path.join(out_dir, f".{os.path.basename(abs_out)}.{task_id}.merging.tmp")
+                if os.path.isfile(merge_tmp):
+                    os.remove(merge_tmp)
+
+                # Clean partial output file on Cancel/Remove if task had not completed (never clobber another completed task's output)
+                if was_incomplete and os.path.isfile(abs_out):
+                    abs_norm = os.path.normcase(abs_out)
+                    shared_completed = any(
+                        other.status == TaskStatus.COMPLETED
+                        and other.output_path
+                        and os.path.normcase(os.path.abspath(other.output_path)) == abs_norm
+                        for other in self.queue.list_tasks()
+                    )
+                    if not shared_completed:
+                        os.remove(abs_out)
+
+                if os.path.isdir(out_dir):
+                    for f in os.listdir(out_dir):
+                        if f.startswith(target_base) and (f.endswith(".part") or f.endswith(".ytdl")):
+                            p = os.path.join(out_dir, f)
+                            if os.path.exists(p):
+                                os.remove(p)
             except Exception:
                 pass
-        if not os.environ.get("PYTEST_CURRENT_TEST"):
-            try:
-                self.queue.save_to_file(self.settings.get_tasks_filepath())
-            except Exception:
-                pass
+        self._persist_queue(force=True)
         try:
             if self.root.state() == "withdrawn":
                 self.root.after(300, self._trim_memory_if_idle)
@@ -7887,18 +8038,33 @@ class IDMGUIApp:
         th.start()
 
     def _run_task_thread(self, task_id: str, parts: Optional[int] = None, progress_dlg: Optional[DownloadProgressDialog] = None):
-        task = self.queue.get_task(task_id)
-        if not task:
-            return
+        with self._task_ctrl_lock:
+            task = self.queue.get_task(task_id)
+            if not task:
+                return
 
-        active_parts = parts or settings.get_max_connections()
-        task.status = TaskStatus.DOWNLOADING
-        stop_event = threading.Event()
-        self.stop_events[task_id] = stop_event
+            active_parts = parts or settings.get_max_connections()
+            my_gen = self._task_gen.get(task_id, 0) + 1
+            self._task_gen[task_id] = my_gen
+            prev_ev = self.stop_events.get(task_id)
+            if prev_ev is not None:
+                prev_ev.set()
+            prev_th = self.active_threads.get(task_id)
+
+            is_resuming_prior = bool(
+                (task.bytes_downloaded or 0) > 0
+                or getattr(task, "part_ranges", None)
+                or getattr(task, "parts_dir", None)
+            )
+            task.status = TaskStatus.DOWNLOADING
+            stop_event = threading.Event()
+            self.stop_events[task_id] = stop_event
+            self._task_phases[task_id] = "downloading"
+            self.last_bytes[task_id] = int(task.bytes_downloaded or 0)
+            self.last_time[task_id] = time.time()
+
+        self._persist_queue(force=True)
         self._notify_task_state_changed()
-
-        self.last_bytes[task_id] = 0
-        self.last_time[task_id] = time.time()
 
         class DownloadAborted(Exception):
             pass
@@ -7910,13 +8076,16 @@ class IDMGUIApp:
                 task.speed_limit_bps = bps
             progress_dlg.on_speed_limit_change = _on_speed_limit
 
+        def _is_stale() -> bool:
+            return self._task_gen.get(task_id) != my_gen or getattr(self, "_shutting_down", False) or getattr(self, "_is_destroyed", False)
+
         def update_ui_progress():
             now = time.time()
-            prev_b = self.last_bytes.get(task_id, 0)
+            prev_b = self.last_bytes.get(task_id, int(task.bytes_downloaded or 0))
             prev_t = self.last_time.get(task_id, now)
             dt = now - prev_t
             if dt >= 0.25:
-                speed = (task.bytes_downloaded - prev_b) / dt if dt > 0 else 0.0
+                speed = max(0.0, (task.bytes_downloaded - prev_b) / dt) if dt > 0 else 0.0
                 self.task_speeds[task_id] = speed
                 self.last_bytes[task_id] = task.bytes_downloaded
                 self.last_time[task_id] = now
@@ -7925,22 +8094,71 @@ class IDMGUIApp:
                     tot_b = task.total_bytes
                     dlg = progress_dlg
                     part_snap = getattr(task, "latest_part_progress", None)
-                    self.root.after(0, lambda b=curr_b, t=tot_b, s=speed, d=dlg, p=part_snap: d.update_progress(b, t, s, part_progress=p))
+                    self._post_to_main(lambda b=curr_b, t=tot_b, s=speed, d=dlg, p=part_snap: d.update_progress(b, t, s, part_progress=p))
 
         def progress_cb(chunk_len: int):
+            if _is_stale():
+                return
             with progress_lock:
                 if chunk_len < 0:
                     task.bytes_downloaded = 0
+                    self.last_bytes[task_id] = 0
                 else:
                     task.bytes_downloaded += chunk_len
                 update_ui_progress()
+            self._persist_queue(force=False)
 
         def part_cb(parts_data: list[dict]):
+            if _is_stale():
+                return
             with progress_lock:
                 task.latest_part_progress = [dict(x) for x in parts_data]
             update_ui_progress()
 
+        def metadata_cb(meta: dict):
+            if _is_stale():
+                return
+            with progress_lock:
+                self.queue.update_task_metadata(task_id, **meta)
+                if "bytes_downloaded" in meta:
+                    self.last_bytes[task_id] = int(meta["bytes_downloaded"] or 0)
+            if "resume_supported" in meta and progress_dlg:
+                rs = meta.get("resume_supported")
+                self._post_to_main(lambda d=progress_dlg, v=rs: d.set_resume_supported(v))
+            self._persist_queue(force=False)
+
+        def notice_cb(raw_msg: str):
+            if _is_stale():
+                return
+            task.resume_notice = raw_msg
+            self._post_to_main(lambda m=raw_msg: self._show_resume_notice(m))
+            if progress_dlg:
+                self._post_to_main(lambda d=progress_dlg, m=raw_msg: d.set_notice(self._translate_resume_notice(m)))
+
+        def phase_cb(phase: str):
+            if _is_stale():
+                return
+            with self._task_ctrl_lock:
+                if self._task_gen.get(task_id) == my_gen:
+                    self._task_phases[task_id] = phase
+
+        def _connection_preset_params() -> tuple[tuple[float, float], int, float]:
+            ct = settings.get_connection_type() if hasattr(settings, "get_connection_type") else "high"
+            if ct == "low":
+                return (15.0, 60.0), 8, 1.5
+            if ct == "medium":
+                return (10.0, 30.0), 5, 0.75
+            return (8.0, 15.0), 3, 0.3
+
         def worker():
+            if prev_th is not None and prev_th is not threading.current_thread() and prev_th.is_alive():
+                try:
+                    prev_th.join(timeout=5.0)
+                except Exception:
+                    pass
+            if _is_stale() or stop_event.is_set() or task.status != TaskStatus.DOWNLOADING:
+                return
+
             referer = self.task_referers.get(task_id, "")
             stream_url = task.url
             if "googlevideo.com" in task.url and "youtube.com" in referer:
@@ -7952,14 +8170,27 @@ class IDMGUIApp:
 
             is_stream_site = any(d in stream_url for d in ["youtube.com", "youtu.be", "vimeo.com", "tiktok.com"]) or any(d in referer for d in ["tiktok.com", "instagram.com"])
             if is_stream_site:
+                task.is_stream = True
+                task.resume_supported = False
+                if is_resuming_prior:
+                    notice_cb("Resume restarts this download")
+                    task.bytes_downloaded = 0
                 try:
                     import yt_dlp
                     out_abs = os.path.abspath(task.output_path)
                     out_dir = os.path.dirname(out_abs)
                     out_stem = os.path.splitext(os.path.basename(out_abs))[0] or "video"
                     safe_stem = out_stem.replace("%", "%%")
+                    if is_resuming_prior and os.path.isdir(out_dir):
+                        for stale_f in os.listdir(out_dir):
+                            if stale_f.startswith(out_stem) and (stale_f.endswith(".part") or stale_f.endswith(".ytdl")):
+                                try:
+                                    os.remove(os.path.join(out_dir, stale_f))
+                                except Exception:
+                                    pass
+
                     def ydl_hook(d):
-                        if stop_event.is_set() or task.status in (TaskStatus.PAUSED, TaskStatus.CANCELLED):
+                        if stop_event.is_set() or _is_stale() or task.status in (TaskStatus.PAUSED, TaskStatus.CANCELLED):
                             raise DownloadAborted("Download stopped by user")
 
                         if d.get("status") == "downloading":
@@ -7974,7 +8205,7 @@ class IDMGUIApp:
                                 curr_b = task.bytes_downloaded
                                 tot_b = task.total_bytes
                                 dlg = progress_dlg
-                                self.root.after(0, lambda b=curr_b, t=tot_b, s=float(speed), d=dlg: d.update_progress(b, t, s))
+                                self._post_to_main(lambda b=curr_b, t=tot_b, s=float(speed), dl=dlg: dl.update_progress(b, t, s))
                         elif d.get("status") == "finished":
                             task.bytes_downloaded = task.total_bytes
 
@@ -7986,6 +8217,8 @@ class IDMGUIApp:
                     ydl_opts = {
                         "outtmpl": os.path.join(out_dir, f"{safe_stem}.%(ext)s"),
                         "http_headers": headers,
+                        "continuedl": False,
+                        "overwrites": True,
                         # Prioritize H.264 (avc1) video + AAC (mp4a) audio so video displays perfectly on Windows
                         "format": (
                             "bestvideo[vcodec^=avc1]+bestaudio[acodec^=mp4a]/"
@@ -8003,7 +8236,7 @@ class IDMGUIApp:
                     }
                     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                         info = ydl.extract_info(stream_url, download=True)
-                        if stop_event.is_set() or task.status in (TaskStatus.PAUSED, TaskStatus.CANCELLED):
+                        if stop_event.is_set() or _is_stale() or task.status in (TaskStatus.PAUSED, TaskStatus.CANCELLED):
                             raise DownloadAborted("Download stopped by user")
                         if info:
                             downloaded_file = ydl.prepare_filename(info)
@@ -8017,26 +8250,35 @@ class IDMGUIApp:
                             if os.path.exists(downloaded_file):
                                 task.total_bytes = os.path.getsize(downloaded_file)
                                 task.bytes_downloaded = task.total_bytes
+                    if _is_stale():
+                        return
                     task.status = TaskStatus.COMPLETED
                     self.task_speeds[task_id] = 0.0
+                    self._persist_queue(force=True)
                     self._on_download_complete(task, progress_dlg)
                 except DownloadAborted:
-                    self.task_speeds[task_id] = 0.0
-                    if task.status == TaskStatus.PAUSED and progress_dlg:
-                        def _mark_paused(d=progress_dlg):
-                            if hasattr(d, "set_status_state"):
-                                d.set_status_state("paused")
-                            else:
-                                d.lbl_status.config(text=f"{tr('status_paused')}")
-                        self.root.after(0, _mark_paused)
+                    if self._task_gen.get(task_id) == my_gen:
+                        self.task_speeds[task_id] = 0.0
+                        self._persist_queue(force=True)
+                        if task.status == TaskStatus.PAUSED and progress_dlg:
+                            def _mark_paused(d=progress_dlg):
+                                if hasattr(d, "set_status_state"):
+                                    d.set_status_state("paused")
+                                else:
+                                    d.lbl_status.config(text=f"{tr('status_paused')}")
+                            self._post_to_main(_mark_paused)
                     return
                 except Exception as e:
+                    if _is_stale():
+                        return
                     if stop_event.is_set() or task.status in (TaskStatus.PAUSED, TaskStatus.CANCELLED):
                         self.task_speeds[task_id] = 0.0
+                        self._persist_queue(force=True)
                         return
                     task.status = TaskStatus.FAILED
                     task.error = str(e)
                     self.task_speeds[task_id] = 0.0
+                    self._persist_queue(force=True)
                     self._notify_task_state_changed()
                     if progress_dlg:
                         def _mark_failed(d=progress_dlg, err=str(e)):
@@ -8044,7 +8286,7 @@ class IDMGUIApp:
                                 d.set_status_state("failed", err)
                             else:
                                 d.lbl_status.config(text=f"{tr('status_failed')}: {err}")
-                        self.root.after(0, _mark_failed)
+                        self._post_to_main(_mark_failed)
             else:
                 req_headers = dict(self.task_headers.get(task_id) or {})
                 if any(k in task.url for k in ["tiktokcdn.com", "byteoversea.com", "ibytedtos.com"]) or "tiktok.com" in referer:
@@ -8053,6 +8295,18 @@ class IDMGUIApp:
                     if "User-Agent" not in req_headers:
                         req_headers["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
 
+                resume_state = {
+                    "final_url": task.final_url,
+                    "etag": task.etag,
+                    "last_modified": task.last_modified,
+                    "total_bytes": task.total_bytes,
+                    "bytes_downloaded": task.bytes_downloaded,
+                    "resume_supported": task.resume_supported,
+                    "num_parts": task.num_parts,
+                    "parts_dir": task.parts_dir,
+                    "part_ranges": task.part_ranges,
+                }
+                req_timeout, req_retries, req_backoff = _connection_preset_params()
                 res: DownloadResult = self.engine.download(
                     task.url,
                     task.output_path,
@@ -8060,31 +8314,70 @@ class IDMGUIApp:
                     progress_callback=progress_cb,
                     stop_event=stop_event,
                     headers=req_headers,
-                    known_size=task.total_bytes if task.total_bytes > 0 else None,
+                    known_size=task.total_bytes if (task.total_bytes > 0 and not is_resuming_prior) else None,
                     part_progress_callback=part_cb,
                     speed_limit_bps=getattr(task, "speed_limit_bps", 0),
+                    task_id=task_id,
+                    resume_state=resume_state,
+                    metadata_callback=metadata_cb,
+                    notice_callback=notice_cb,
+                    phase_callback=phase_cb,
+                    timeout=req_timeout,
+                    max_retries=req_retries,
+                    backoff_factor=req_backoff,
                 )
+
+                if self._task_gen.get(task_id) != my_gen:
+                    return
+
+                self._task_phases.pop(task_id, None)
+                meta_patch = {
+                    "final_url": res.final_url or task.final_url,
+                    "etag": res.etag if res.etag is not None else task.etag,
+                    "last_modified": res.last_modified if res.last_modified is not None else task.last_modified,
+                    "num_parts": res.num_parts or task.num_parts,
+                    "parts_dir": res.parts_dir if res.parts_dir is not None else task.parts_dir,
+                    "part_ranges": res.part_ranges if res.part_ranges is not None else task.part_ranges,
+                }
+                if res.resume_supported is not None:
+                    meta_patch["resume_supported"] = res.resume_supported
+                self.queue.update_task_metadata(task_id, **meta_patch)
+
                 if stop_event.is_set() or task.status in (TaskStatus.PAUSED, TaskStatus.CANCELLED) or (not res.success and "stopped" in (res.error or "").lower()):
+                    if task.status == TaskStatus.DOWNLOADING:
+                        task.status = TaskStatus.PAUSED
+                    if res.bytes_downloaded >= 0 and (res.parts_dir or res.bytes_downloaded > 0):
+                        task.bytes_downloaded = res.bytes_downloaded
                     self.task_speeds[task_id] = 0.0
+                    self._persist_queue(force=True)
                     if task.status == TaskStatus.PAUSED and progress_dlg:
                         def _mark_paused_http(d=progress_dlg):
                             if hasattr(d, "set_status_state"):
                                 d.set_status_state("paused")
                             else:
                                 d.lbl_status.config(text=f"{tr('status_paused')}")
-                        self.root.after(0, _mark_paused_http)
+                        self._post_to_main(_mark_paused_http)
+                    self._notify_task_state_changed()
                     return
 
                 if res.success:
                     task.status = TaskStatus.COMPLETED
                     task.bytes_downloaded = res.bytes_downloaded
                     task.total_bytes = res.bytes_downloaded
+                    task.parts_dir = None
+                    task.part_ranges = None
                     self.task_speeds[task_id] = 0.0
+                    self._persist_queue(force=True)
                     self._on_download_complete(task, progress_dlg)
                 else:
                     task.status = TaskStatus.FAILED
                     task.error = res.error
+                    if res.bytes_downloaded >= 0:
+                        task.bytes_downloaded = res.bytes_downloaded
                     self.task_speeds[task_id] = 0.0
+                    if res.error and ("disk full" in res.error.lower() or "insufficient disk space" in res.error.lower()):
+                        notice_cb(res.error)
+                    self._persist_queue(force=True)
                     self._notify_task_state_changed()
                     if progress_dlg:
                         def _mark_failed_http(d=progress_dlg, err=str(res.error)):
@@ -8092,10 +8385,11 @@ class IDMGUIApp:
                                 d.set_status_state("failed", err)
                             else:
                                 d.lbl_status.config(text=f"{tr('status_failed')}: {err}")
-                        self.root.after(0, _mark_failed_http)
+                        self._post_to_main(_mark_failed_http)
 
         th = threading.Thread(target=worker, daemon=True)
-        self.active_threads[task_id] = th
+        with self._task_ctrl_lock:
+            self.active_threads[task_id] = th
         th.start()
 
     def _is_blocking_modal_open(self) -> bool:
@@ -8334,7 +8628,15 @@ class IDMGUIApp:
         self._post_to_main(show_complete)
 
     def _tick_ui(self):
-        self._tick_ui_id = None
+        tid_ev = getattr(self, "_tick_ui_id", None)
+        if tid_ev is not None:
+            try:
+                self.root.after_cancel(tid_ev)
+            except Exception:
+                pass
+            self._tick_ui_id = None
+        if getattr(self, "_shutting_down", False) or getattr(self, "_is_destroyed", False):
+            return
         drain_deferred_tk_gc()
         self._drain_main_callbacks()
         try:
@@ -9154,7 +9456,24 @@ class IDMGUIApp:
     def _on_root_destroy(self, event=None):
         if event is not None and getattr(event, "widget", None) is not self.root:
             return
+        was_shutting_down = getattr(self, "_shutting_down", False)
+        self._shutting_down = True
         self._is_destroyed = True
+        if hasattr(self, "stop_events"):
+            for ev in list(self.stop_events.values()):
+                try:
+                    ev.set()
+                except Exception:
+                    pass
+        if not was_shutting_down:
+            if hasattr(self, "active_threads"):
+                for th in list(self.active_threads.values()):
+                    try:
+                        if th is not None and th.is_alive() and th is not threading.current_thread():
+                            th.join(timeout=1.5)
+                    except Exception:
+                        pass
+            self._persist_queue(force=True)
         self._cancel_resize_settle()
         self._cancel_resize_watchdog()
         self._cancel_resize_poll()
@@ -9757,6 +10076,10 @@ class IDMGUIApp:
             if hasattr(self, "lbl_settings_notice") and getattr(self, "_corrupt_notice_backup", None):
                 self.lbl_settings_notice.config(
                     text=tr("settings_corrupt_notice", backup=os.path.basename(self._corrupt_notice_backup), lang=norm_lang)
+                )
+            if hasattr(self, "lbl_resume_notice") and getattr(self, "_resume_notice_raw", None):
+                self.lbl_resume_notice.config(
+                    text=self._translate_resume_notice(self._resume_notice_raw, lang=norm_lang)
                 )
             if hasattr(self, "tree") and hasattr(self.tree, "refresh_language"):
                 self.tree.refresh_language()
