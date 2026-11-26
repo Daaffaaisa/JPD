@@ -7435,17 +7435,30 @@ class IDMGUIApp:
         self.refresh_theme_surfaces()
 
     def refresh_theme_surfaces(self):
-        """Invalidates mesh/glass caches and refreshes panels (e.g. opaque_mode toggle)."""
+        """Invalidates mesh/glass/motion/storage caches and refreshes panels after Settings Save."""
         try:
             AmbientMeshEngine.get_shared().invalidate_caches()
             self._refresh_sidebar_glass(force=True)
+            if hasattr(self, "storage_card") and hasattr(self.storage_card, "refresh_path"):
+                self.storage_card.refresh_path()
             self._refresh_right_glass(force=True)
+            det = getattr(self, "details_panel", None)
+            if det is not None and det.cur_width <= 0:
+                det._panel_cache_key = None
+                det._bg_alpha_key = None
+                det._paint_state.pop("static_sig", None)
+            if hasattr(self, "search_entry_capsule") and hasattr(self.search_entry_capsule, "_draw_bg"):
+                self.search_entry_capsule._draw_bg()
             if hasattr(self, "tree"):
                 self.tree._header_glass_key = None
                 self.tree._viewport_glass_key = None
                 self.tree._empty_card_key = None
                 self.tree._redraw_header()
                 self.tree._render_viewport()
+                if is_reduced_motion():
+                    self.tree._clear_all_shimmers()
+                else:
+                    self.tree._schedule_shimmer()
         except Exception:
             pass
 

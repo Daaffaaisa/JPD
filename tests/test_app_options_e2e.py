@@ -11,16 +11,16 @@ import logging
 import os
 import re
 import tkinter as tk
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 from idm_gui import i18n
 from idm_gui.app import IDMGUIApp
-from idm_gui.dialog_widgets import GlassSelectBox
+from idm_gui.dialog_widgets import GlassSelectBox, GlassSwitch
 from idm_gui.dialogs import AddUrlDialog, DownloadCompleteDialog, DownloadInfoDialog, DownloadProgressDialog, OptionsDialog
 from idm_gui.settings import settings
-from idm_gui.theme import RoundedButton
+from idm_gui.theme import RoundedButton, is_opaque_mode, is_reduced_motion
 from idm_scheduler.queue import TaskStatus
 
 
@@ -602,3 +602,290 @@ def test_e2e_apply_language_component_error_isolation(tmp_path, caplog):
         assert app.tree.heading("name", "text") == "Name"
     finally:
         _destroy_app(root, app)
+
+
+# ---------------------------------------------------------------------------
+# Stage S2b Step 5: Real-app E2E tests for all visible application Settings
+# ---------------------------------------------------------------------------
+
+
+def _apply_options_via_real_ui(app: IDMGUIApp, mutator):
+    app.open_options_dialog()
+    od, _ = _find_open_options_dialog(app)
+    buttons: list[RoundedButton] = []
+
+    def walk(w: tk.Misc):
+        if isinstance(w, RoundedButton):
+            buttons.append(w)
+        for ch in w.winfo_children():
+            walk(ch)
+
+    walk(od.top)
+    mutator(od)
+    save_btn = next(b for b in buttons if b.text in ("Simpan", "Save"))
+    save_btn.command()
+    app.root.update()
+
+
+def _set_switch_via_real_ui(od: OptionsDialog, var: tk.BooleanVar, target: bool):
+    switches: list[GlassSwitch] = []
+
+    def walk(w: tk.Misc):
+        if isinstance(w, GlassSwitch):
+            switches.append(w)
+        for ch in w.winfo_children():
+            walk(ch)
+
+    walk(od.top)
+    sw = next(s for s in switches if getattr(s, "_var", None) is var)
+    if sw.get() != bool(target):
+        sw._on_click(None)
+    od.top.update()
+
+
+def test_e2e_setting_reduced_motion(tmp_path):
+    """Reduce motion toggled via real OptionsDialog Save controls live sidebar motion & shimmer."""
+    root, app = _create_app(str(tmp_path), "en")
+    try:
+        tid = app.queue.add_task("https://example.com/movie.mp4", str(tmp_path / "movie.mp4"))
+        t = app.queue.get_task(tid)
+        t.total_bytes = 1000
+        t.bytes_downloaded = 500
+        t.status = TaskStatus.DOWNLOADING
+        app._tick_ui()
+        app.root.update()
+
+        _apply_options_via_real_ui(app, lambda od: _set_switch_via_real_ui(od, od.cb_reduced_motion_var, True))
+        assert is_reduced_motion() is True
+        app.toggle_sidebar()
+        app.root.update()
+        assert getattr(app, "_sidebar_anim_id", None) is None
+        assert app.sidebar_visible is False
+        app.toggle_sidebar()
+        app.root.update()
+
+        _apply_options_via_real_ui(app, lambda od: _set_switch_via_real_ui(od, od.cb_reduced_motion_var, False))
+        assert is_reduced_motion() is False
+    finally:
+        _destroy_app(root, app)
+
+
+def test_e2e_setting_opaque_mode(tmp_path):
+    """Opaque mode toggled via real OptionsDialog Save invalidates & re-renders UI glass caches."""
+    root, app = _create_app(str(tmp_path), "en")
+    try:
+        tid = app.queue.add_task("https://example.com/movie.mp4", str(tmp_path / "movie.mp4"))
+        app.queue.get_task(tid).status = TaskStatus.PAUSED
+        app._tick_ui()
+        app.tree.selection_set(tid)
+        app._sync_contextual_toolbar(allow_animate=False)
+        app.root.update()
+
+        _apply_options_via_real_ui(app, lambda od: _set_switch_via_real_ui(od, od.cb_opaque_mode_var, True))
+        assert is_opaque_mode() is True
+        assert app.stat_bar._cache_key[-1] is True
+        assert app.storage_card._card_cache_key[-2] is True
+        assert app.details_panel._panel_cache_key[-1] is True
+        assert app.tree._viewport_glass_key is not None and app.tree._viewport_glass_key[-1] is True
+
+        _apply_options_via_real_ui(app, lambda od: _set_switch_via_real_ui(od, od.cb_opaque_mode_var, False))
+        assert is_opaque_mode() is False
+        assert app.stat_bar._cache_key[-1] is False
+        assert app.details_panel._panel_cache_key[-1] is False
+    finally:
+        _destroy_app(root, app)
+
+
+def test_e2e_setting_minimize_to_tray(tmp_path):
+    """Minimize to tray toggled via real OptionsDialog Save governs real _on_close behavior."""
+    root, app = _create_app(str(tmp_path), "en")
+    try:
+        _apply_options_via_real_ui(app, lambda od: _set_switch_via_real_ui(od, od.cb_close_tray_var, True))
+        with patch.object(app, "quit_app") as mock_quit:
+            app._on_close()
+            assert app.root.state() == "withdrawn"
+            assert not mock_quit.called
+
+        app.restore_from_tray()
+        app.root.update()
+        _apply_options_via_real_ui(app, lambda od: _set_switch_via_real_ui(od, od.cb_close_tray_var, False))
+        with patch.object(app, "quit_app") as mock_quit:
+            app._on_close()
+            assert mock_quit.called
+    finally:
+        _destroy_app(root, app)
+
+
+def test_e2e_setting_start_minimized(tmp_path):
+    """Start minimized saved via real OptionsDialog controls initial state of a newly launched IDMGUIApp."""
+    root1, app1 = _create_app(str(tmp_path), "en")
+    try:
+        _apply_options_via_real_ui(app1, lambda od: _set_switch_via_real_ui(od, od.cb_start_minimized_var, True))
+    finally:
+        _destroy_app(root1, app1)
+
+    settings._load()
+    root2 = tk.Tk()
+    app2 = IDMGUIApp(root2)
+    try:
+        root2.update()
+        assert root2.state() == "withdrawn"
+        _apply_options_via_real_ui(app2, lambda od: _set_switch_via_real_ui(od, od.cb_start_minimized_var, False))
+    finally:
+        _destroy_app(root2, app2)
+
+    settings._load()
+    root3 = tk.Tk()
+    app3 = IDMGUIApp(root3)
+    try:
+        root3.update()
+        assert root3.state() != "withdrawn"
+    finally:
+        _destroy_app(root3, app3)
+
+
+def test_e2e_setting_play_sound_on_complete(tmp_path):
+    """Play sound toggled via real OptionsDialog Save controls MessageBeep on completion."""
+    root, app = _create_app(str(tmp_path), "en")
+    try:
+        f = tmp_path / "a.bin"
+        f.write_bytes(b"ok")
+        tid = app.queue.add_task("https://example.com/a.bin", str(f))
+        t = app.queue.get_task(tid)
+        t.status = TaskStatus.COMPLETED
+        t.total_bytes = 2
+
+        _apply_options_via_real_ui(
+            app,
+            lambda od: (
+                _set_switch_via_real_ui(od, od.cb_sound_var, True),
+                _set_switch_via_real_ui(od, od.cb_show_complete_var, False),
+            ),
+        )
+        with patch("winsound.MessageBeep") as mock_beep:
+            app._on_download_complete(t)
+            app.root.update()
+            assert mock_beep.called
+
+        _apply_options_via_real_ui(app, lambda od: _set_switch_via_real_ui(od, od.cb_sound_var, False))
+        with patch("winsound.MessageBeep") as mock_beep:
+            app._on_download_complete(t)
+            app.root.update()
+            assert not mock_beep.called
+    finally:
+        _destroy_app(root, app)
+
+
+def test_e2e_setting_confirm_on_delete(tmp_path):
+    """Confirm on delete toggled via real OptionsDialog Save controls confirmation prompt on deletion."""
+    root, app = _create_app(str(tmp_path), "en")
+    try:
+        tid = app.queue.add_task("https://example.com/movie.mp4", str(tmp_path / "movie.mp4"))
+        app._tick_ui()
+        app.tree.selection_set(tid)
+
+        _apply_options_via_real_ui(app, lambda od: _set_switch_via_real_ui(od, od.cb_confirm_del_var, True))
+        with patch("idm_gui.app.messagebox.askyesno", return_value=False) as mock_ask:
+            app.delete_selected()
+            assert mock_ask.called
+            assert app.queue.get_task(tid) is not None
+
+        _apply_options_via_real_ui(app, lambda od: _set_switch_via_real_ui(od, od.cb_confirm_del_var, False))
+        with patch("idm_gui.app.messagebox.askyesno") as mock_ask2:
+            app.delete_selected()
+            assert not mock_ask2.called
+            assert app.queue.get_task(tid) is None
+    finally:
+        _destroy_app(root, app)
+
+
+def test_e2e_setting_show_complete_dialog(tmp_path):
+    """Show complete dialog toggled via real OptionsDialog Save controls DownloadCompleteDialog popup."""
+    root, app = _create_app(str(tmp_path), "en")
+    try:
+        f = tmp_path / "done2.bin"
+        f.write_bytes(b"ok")
+        tid = app.queue.add_task("https://example.com/done2.bin", str(f))
+        t = app.queue.get_task(tid)
+        t.status = TaskStatus.COMPLETED
+        t.total_bytes = 2
+
+        _apply_options_via_real_ui(app, lambda od: _set_switch_via_real_ui(od, od.cb_show_complete_var, False))
+        app._on_download_complete(t)
+        app.root.update()
+        assert app._complete_dialog is None
+        assert app._complete_queue == []
+
+        _apply_options_via_real_ui(app, lambda od: _set_switch_via_real_ui(od, od.cb_show_complete_var, True))
+        app._on_download_complete(t)
+        app.root.update()
+        assert app._complete_dialog is not None
+    finally:
+        _destroy_app(root, app)
+
+
+def test_e2e_setting_category_folders(tmp_path):
+    """Category folders saved via real OptionsDialog update storage card, canonical lookup, and DownloadInfoDialog."""
+    root, app = _create_app(str(tmp_path), "en")
+    try:
+        custom_gen = str(tmp_path / "CustomGen")
+        custom_vid = str(tmp_path / "CustomVid")
+        os.makedirs(custom_gen, exist_ok=True)
+        os.makedirs(custom_vid, exist_ok=True)
+
+        def edit_folders(od: OptionsDialog):
+            od.select_tab("save_to", move_focus=False)
+            od.cat_path_vars["Umum"].set(custom_gen)
+            od.cat_path_vars["Video"].set(custom_vid)
+
+        _apply_options_via_real_ui(app, edit_folders)
+
+        assert settings.get_category_path("General") == os.path.abspath(custom_gen)
+        assert settings.get_category_path("Umum") == os.path.abspath(custom_gen)
+        assert settings.get_category_path("Video") == os.path.abspath(custom_vid)
+        assert app.storage_card._display_path.endswith("/CustomGen")
+
+        dlg = DownloadInfoDialog(
+            app.root,
+            url="https://example.com/clip.mp4",
+            title="clip.mp4",
+            category=app._detect_category("https://example.com/clip.mp4", "clip.mp4"),
+        )
+        assert dlg.cat_folder == os.path.abspath(custom_vid)
+        dlg.top.destroy()
+    finally:
+        _destroy_app(root, app)
+
+
+def test_e2e_setting_max_parallel_connections(tmp_path):
+    """Max parallel connections changed via real OptionsDialog segmented selector propagates to download engine."""
+    root, app = _create_app(str(tmp_path), "en")
+    try:
+        def select_16(od: OptionsDialog):
+            od.select_tab("connection", move_focus=False)
+            od.conn_selector.select("16")
+
+        _apply_options_via_real_ui(app, select_16)
+        assert settings.get_max_connections() == 16
+
+        tid = app.queue.add_task("https://example.com/iso.bin", str(tmp_path / "iso.bin"))
+        app.queue.get_task(tid).status = TaskStatus.PAUSED
+
+        spawned = []
+
+        def fake_thread(*args, **kwargs):
+            tgt = kwargs.get("target")
+            if tgt:
+                spawned.append(tgt)
+            return MagicMock()
+
+        with patch("idm_gui.app.threading.Thread", side_effect=fake_thread):
+            app.resume_task_by_id(tid)
+        assert spawned
+        with patch.object(app.engine, "download", return_value=MagicMock(success=False, error="stop")) as mock_dl:
+            spawned[0]()
+            mock_dl.assert_called()
+            assert mock_dl.call_args.kwargs.get("num_parts") == 16
+    finally:
+        _destroy_app(root, app)
+

@@ -141,10 +141,40 @@ class SettingsManager:
         except Exception:
             pass
 
+    _CATEGORY_CANONICAL_ALIASES = {
+        "video": ("Video",),
+        "musik": ("Musik", "Music"),
+        "music": ("Musik", "Music"),
+        "audio": ("Musik", "Music"),
+        "gambar": ("Gambar", "Pictures"),
+        "pictures": ("Gambar", "Pictures"),
+        "picture": ("Gambar", "Pictures"),
+        "images": ("Gambar", "Pictures"),
+        "image": ("Gambar", "Pictures"),
+        "foto": ("Gambar", "Pictures"),
+        "photo": ("Gambar", "Pictures"),
+        "program": ("Program", "Programs"),
+        "programs": ("Program", "Programs"),
+        "dokumen": ("Dokumen", "Documents"),
+        "documents": ("Dokumen", "Documents"),
+        "document": ("Dokumen", "Documents"),
+        "berkas terkompresi": ("Berkas Terkompresi", "Compressed", "Terkompresi"),
+        "terkompresi": ("Berkas Terkompresi", "Compressed", "Terkompresi"),
+        "compressed": ("Berkas Terkompresi", "Compressed", "Terkompresi"),
+        "archive": ("Berkas Terkompresi", "Compressed", "Terkompresi"),
+        "zip": ("Berkas Terkompresi", "Compressed", "Terkompresi"),
+        "umum": ("Umum", "General"),
+        "general": ("Umum", "General"),
+    }
+
     def get_category_path(self, category: str, default_base: Optional[str] = None) -> str:
         cat_paths = self.data.get("category_paths", {})
         if category in cat_paths:
             return cat_paths[category]
+        aliases = self._CATEGORY_CANONICAL_ALIASES.get(str(category or "").strip().lower(), ())
+        for alias in aliases:
+            if alias in cat_paths:
+                return cat_paths[alias]
 
         base = default_base or os.path.join(os.path.expanduser("~"), "Downloads")
         sub = self.DEFAULT_CATEGORIES.get(category, category)
