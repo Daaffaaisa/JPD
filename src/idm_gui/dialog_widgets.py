@@ -2367,8 +2367,8 @@ class GlassSegmentedTabButton(tk.Canvas):
         opaque = is_opaque_mode()
         show_ring = self._focused and is_keyboard_focus_visible(self)
         if self._active:
-            fill_col = "#122736" if opaque else "#182e3c"
-            outline_col = "#285d74" if opaque else "#2d647a"
+            fill_col = "#122736" if opaque else "#193040"
+            outline_col = "#285d74" if opaque else "#2d657d"
             fg_col = THEME["text_primary"]
         elif self._hovered:
             fill_col = "#172030" if opaque else "#151d2b"
@@ -2686,3 +2686,987 @@ class ConnectionTableViewport(tk.Frame):
 
     def hidden_below_count(self) -> int:
         return max(0, len(self._rows) - (self._scroll_offset + self.VISIBLE_ROWS))
+
+
+class GlassSwitch(tk.Canvas):
+    """4x-SSAA 34x20 pill toggle switch with keyboard-only cyan focus ring."""
+
+    def __init__(
+        self,
+        parent: tk.Widget,
+        variable: tk.BooleanVar,
+        command: Optional[Callable[[], None]] = None,
+        parent_bg: Optional[str] = None,
+        dimmed: bool = False,
+        on_track_hex: Optional[str] = None,
+    ):
+        self._pal = modal_surface_palette()
+        self._parent_bg = parent_bg or self._pal["card"]
+        self._var = variable
+        self._command = command
+        self._dimmed = bool(dimmed)
+        self._on_track_hex = on_track_hex
+        self._scale = get_dpi_scale(parent)
+        self._pill_w = scale_px(34, scale=self._scale)
+        self._pill_h = scale_px(20, scale=self._scale)
+        self._ring_pad = scale_px(2, scale=self._scale)
+        self._canvas_w = self._pill_w + self._ring_pad * 2
+        self._canvas_h = self._pill_h + self._ring_pad * 2
+        self._focused = False
+        self._hovered = False
+        self._photo: Optional[Any] = None
+
+        super().__init__(
+            parent,
+            width=self._canvas_w,
+            height=self._canvas_h,
+            bg=self._parent_bg,
+            highlightthickness=0,
+            bd=0,
+            cursor="hand2",
+            takefocus=True,
+        )
+
+        self._trace_id = self._var.trace_add("write", lambda *_: self._schedule_redraw())
+        self.bind("<Button-1>", self._on_click, add="+")
+        self.bind("<space>", self._on_key_toggle, add="+")
+        self.bind("<Return>", self._on_key_toggle, add="+")
+        self.bind("<Enter>", lambda _e: self._set_hover(True), add="+")
+        self.bind("<Leave>", lambda _e: self._set_hover(False), add="+")
+        self.bind("<FocusIn>", lambda _e: self._set_focus(True), add="+")
+        self.bind("<FocusOut>", lambda _e: self._set_focus(False), add="+")
+        self.bind("<Destroy>", self._on_destroy, add="+")
+        self._redraw()
+
+    def _on_destroy(self, event=None):
+        if event is not None and getattr(event, "widget", None) is not self:
+            return
+        try:
+            if self._trace_id:
+                self._var.trace_remove("write", self._trace_id)
+                self._trace_id = ""
+        except Exception:
+            pass
+
+    def _schedule_redraw(self):
+        try:
+            if self.winfo_exists():
+                self._redraw()
+        except Exception:
+            pass
+
+    def _set_hover(self, state: bool):
+        if self._hovered != state:
+            self._hovered = state
+            self._redraw()
+
+    def _set_focus(self, state: bool):
+        self._focused = state
+        self._redraw()
+
+    def _on_click(self, _event=None):
+        try:
+            top = self.winfo_toplevel()
+            mark_focus_visible(top, False)
+            self.focus_set()
+        except Exception:
+            pass
+        self.toggle()
+        return "break"
+
+    def _on_key_toggle(self, _event=None):
+        try:
+            top = self.winfo_toplevel()
+            mark_focus_visible(top, True)
+        except Exception:
+            pass
+        self.toggle()
+        return "break"
+
+    def get(self) -> bool:
+        try:
+            return bool(self._var.get())
+        except Exception:
+            return False
+
+    def set(self, value: bool):
+        self._var.set(bool(value))
+        self._redraw()
+
+    def toggle(self):
+        self._var.set(not self.get())
+        if self._command:
+            try:
+                self._command()
+            except Exception:
+                pass
+        self._redraw()
+
+    def set_dimmed(self, dimmed: bool):
+        if self._dimmed != bool(dimmed):
+            self._dimmed = bool(dimmed)
+            self._redraw()
+
+    def _redraw(self):
+        self.delete("all")
+        checked = self.get()
+        show_ring = self._focused and is_keyboard_focus_visible(self)
+        s = self._scale
+
+        if checked:
+            if self._on_track_hex:
+                track_hex = self._on_track_hex
+            elif self._dimmed:
+                track_hex = composite_rgba_hex((86, 204, 242, 118), self._parent_bg)
+            else:
+                track_hex = THEME["accent_hover"] if self._hovered else THEME["accent_primary"]
+            knob_hex = "#06151e" if self._dimmed else "#04141c"
+        else:
+            alpha_track = 32 if self._dimmed else (56 if self._hovered else 41)
+            track_hex = composite_rgba_hex((255, 255, 255, alpha_track), self._parent_bg)
+            knob_hex = "#7a8598" if self._dimmed else "#aab5c7"
+
+        try:
+            from PIL import Image, ImageDraw, ImageTk
+
+            ss = 4
+            cw, ch = self._canvas_w * ss, self._canvas_h * ss
+            im = Image.new("RGBA", (cw, ch), self._parent_bg)
+            d = ImageDraw.Draw(im)
+
+            p = self._ring_pad * ss
+            pw = self._pill_w * ss
+            ph = self._pill_h * ss
+            r = ph // 2
+
+            if show_ring:
+                ring_w = max(2, int(round(scale_px(2, scale=s) * ss)))
+                d.rounded_rectangle(
+                    [1, 1, cw - 2, ch - 2],
+                    radius=(ch - 2) // 2,
+                    outline=THEME["accent_primary"],
+                    width=ring_w,
+                )
+
+            d.rounded_rectangle([p, p, p + pw - 1, p + ph - 1], radius=r, fill=track_hex)
+
+            knob_d = scale_px(14, scale=s) * ss
+            knob_left = scale_px(17 if checked else 3, scale=s) * ss
+            knob_top = (ph - knob_d) // 2
+            d.ellipse(
+                [p + knob_left, p + knob_top, p + knob_left + knob_d - 1, p + knob_top + knob_d - 1],
+                fill=knob_hex,
+            )
+
+            out = im.resize((self._canvas_w, self._canvas_h), Image.Resampling.LANCZOS)
+            photo = ImageTk.PhotoImage(out, master=self)
+            self._photo = photo
+            self.create_image(0, 0, image=photo, anchor=tk.NW)
+        except Exception:
+            p = self._ring_pad
+            if show_ring:
+                draw_round_rectangle(self, 1, 1, self._canvas_w - 2, self._canvas_h - 2, r=self._canvas_h // 2, fill="", outline=THEME["accent_primary"], width=2)
+            draw_round_rectangle(
+                self, p, p, p + self._pill_w - 1, p + self._pill_h - 1, r=self._pill_h // 2, fill=track_hex, outline=track_hex
+            )
+            kd = scale_px(14, scale=s)
+            kx = p + scale_px(17 if checked else 3, scale=s)
+            ky = p + (self._pill_h - kd) // 2
+            self.create_oval(kx, ky, kx + kd, ky + kd, fill=knob_hex, outline=knob_hex)
+
+
+class GlassSegmentedSelector(tk.Canvas):
+    """4x-SSAA horizontal segmented selector (`8 | 16 | 24 | 32`) with keyboard navigation."""
+
+    def __init__(
+        self,
+        parent: tk.Widget,
+        values: list[str] | tuple[str, ...],
+        textvariable: tk.StringVar,
+        on_select: Optional[Callable[[str], None]] = None,
+        parent_bg: Optional[str] = None,
+        pad_px: int = 3,
+        btn_height_px: int = 30,
+        btn_min_w_px: int = 60,
+        container_radius: int = 12,
+        item_radius: int = 9,
+        font: Optional[Any] = None,
+    ):
+        self._pal = modal_surface_palette()
+        self._parent_bg = parent_bg or self._pal["modal"]
+        self._values = [str(v) for v in values]
+        self._var = textvariable
+        self._on_select = on_select
+        self._scale = get_dpi_scale(parent)
+        self._pad = scale_px(pad_px, scale=self._scale)
+        self._btn_h = scale_px(btn_height_px, scale=self._scale)
+        self._btn_min_w = scale_px(btn_min_w_px, scale=self._scale)
+        self._cont_r = scale_px(container_radius, scale=self._scale)
+        self._item_r = scale_px(item_radius, scale=self._scale)
+        self._ring_pad = scale_px(2, scale=self._scale)
+        self._font_norm = font or dialog_font(13, scale=self._scale)
+        self._font_bold = dialog_font(13, weight="bold", scale=self._scale)
+        self._focused = False
+        self._hover_idx: Optional[int] = None
+        self._photo: Optional[Any] = None
+
+        # Equal width buttons sized to >= min_w_px and longest value text
+        try:
+            f_b = tkfont.Font(root=parent, font=self._font_bold)
+            max_tw = max((f_b.measure(v) for v in self._values), default=24)
+        except Exception:
+            max_tw = 24
+        self._btn_w = max(self._btn_min_w, max_tw + scale_px(24, scale=self._scale))
+        self._border_px = 1
+        self._inner_w = self._border_px * 2 + self._pad * 2 + self._btn_w * len(self._values)
+        self._inner_h = self._border_px * 2 + self._pad * 2 + self._btn_h
+        self._canvas_w = self._inner_w + self._ring_pad * 2
+        self._canvas_h = self._inner_h + self._ring_pad * 2
+
+        super().__init__(
+            parent,
+            width=self._canvas_w,
+            height=self._canvas_h,
+            bg=self._parent_bg,
+            highlightthickness=0,
+            bd=0,
+            cursor="hand2",
+            takefocus=True,
+        )
+
+        self._trace_id = self._var.trace_add("write", lambda *_: self._schedule_redraw())
+        self.bind("<Button-1>", self._on_click, add="+")
+        self.bind("<Motion>", self._on_motion, add="+")
+        self.bind("<Leave>", lambda _e: self._set_hover(None), add="+")
+        self.bind("<Left>", lambda _e: self._move_selection(-1), add="+")
+        self.bind("<Right>", lambda _e: self._move_selection(1), add="+")
+        self.bind("<Up>", lambda _e: self._move_selection(-1), add="+")
+        self.bind("<Down>", lambda _e: self._move_selection(1), add="+")
+        self.bind("<space>", self._on_key_confirm, add="+")
+        self.bind("<Return>", self._on_key_confirm, add="+")
+        self.bind("<FocusIn>", lambda _e: self._set_focus(True), add="+")
+        self.bind("<FocusOut>", lambda _e: self._set_focus(False), add="+")
+        self.bind("<Destroy>", self._on_destroy, add="+")
+        self._redraw()
+
+    @property
+    def values(self) -> list[str]:
+        return list(self._values)
+
+    def _on_destroy(self, event=None):
+        if event is not None and getattr(event, "widget", None) is not self:
+            return
+        try:
+            if self._trace_id:
+                self._var.trace_remove("write", self._trace_id)
+                self._trace_id = ""
+        except Exception:
+            pass
+
+    def _schedule_redraw(self):
+        try:
+            if self.winfo_exists():
+                self._redraw()
+        except Exception:
+            pass
+
+    def _active_idx(self) -> int:
+        cur = str(self._var.get()).strip()
+        if cur in self._values:
+            return self._values.index(cur)
+        return len(self._values) - 1 if self._values else 0
+
+    def get(self) -> str:
+        cur = str(self._var.get()).strip()
+        return cur if cur in self._values else (self._values[-1] if self._values else "")
+
+    def select(self, val: str):
+        v = str(val).strip()
+        if v not in self._values:
+            return
+        self._var.set(v)
+        if self._on_select:
+            try:
+                self._on_select(v)
+            except Exception:
+                pass
+        self._redraw()
+
+    def _idx_from_x(self, x: int) -> Optional[int]:
+        lx = x - self._ring_pad - self._border_px - self._pad
+        if lx < 0:
+            return None
+        idx = lx // self._btn_w
+        if 0 <= idx < len(self._values):
+            return int(idx)
+        return None
+
+    def _on_motion(self, event):
+        idx = self._idx_from_x(event.x)
+        self._set_hover(idx)
+
+    def _set_hover(self, idx: Optional[int]):
+        if self._hover_idx != idx:
+            self._hover_idx = idx
+            self._redraw()
+
+    def _set_focus(self, state: bool):
+        self._focused = state
+        self._redraw()
+
+    def _on_click(self, event):
+        try:
+            top = self.winfo_toplevel()
+            mark_focus_visible(top, False)
+            self.focus_set()
+        except Exception:
+            pass
+        idx = self._idx_from_x(event.x)
+        if idx is not None:
+            self.select(self._values[idx])
+        return "break"
+
+    def _move_selection(self, delta: int):
+        if not self._values:
+            return "break"
+        try:
+            mark_focus_visible(self.winfo_toplevel(), True)
+        except Exception:
+            pass
+        idx = (self._active_idx() + delta) % len(self._values)
+        self.select(self._values[idx])
+        return "break"
+
+    def _on_key_confirm(self, _event=None):
+        try:
+            mark_focus_visible(self.winfo_toplevel(), True)
+        except Exception:
+            pass
+        if self._hover_idx is not None:
+            self.select(self._values[self._hover_idx])
+        return "break"
+
+    def _redraw(self):
+        self.delete("all")
+        active_idx = self._active_idx()
+        show_ring = self._focused and is_keyboard_focus_visible(self)
+        s = self._scale
+
+        cont_fill = composite_rgba_hex((0, 0, 0, 72), self._parent_bg)  # rgba(0,0,0,.28) -> #0a0e16
+        cont_border = self._pal["card_border"]
+        active_fill = composite_rgba_hex((86, 204, 242, 36), cont_fill)  # rgba(86,204,242,.14) -> (21,41,53)
+        active_border = composite_rgba_hex((86, 204, 242, 110), cont_fill)  # ~rgba(86,204,242,.43) -> (42,96,117)
+        hover_fill = composite_rgba_hex((255, 255, 255, 14), cont_fill)
+
+        try:
+            from PIL import Image, ImageDraw, ImageTk
+
+            ss = 4
+            cw, ch = self._canvas_w * ss, self._canvas_h * ss
+            im = Image.new("RGBA", (cw, ch), self._parent_bg)
+            d = ImageDraw.Draw(im)
+
+            rp = self._ring_pad * ss
+            iw = self._inner_w * ss
+            ih = self._inner_h * ss
+            if show_ring:
+                d.rounded_rectangle(
+                    [1, 1, cw - 2, ch - 2],
+                    radius=self._cont_r * ss,
+                    outline=THEME["accent_primary"],
+                    width=max(2, int(round(scale_px(2, scale=s) * ss))),
+                )
+
+            d.rounded_rectangle(
+                [rp, rp, rp + iw - 1, rp + ih - 1],
+                radius=self._cont_r * ss,
+                fill=cont_fill,
+                outline=cont_border,
+                width=ss,
+            )
+
+            base_x = rp + (self._border_px + self._pad) * ss
+            by0 = rp + (self._border_px + self._pad) * ss
+            by1 = by0 + self._btn_h * ss - 1
+            for i in range(len(self._values)):
+                bx0 = base_x + i * self._btn_w * ss
+                bx1 = bx0 + self._btn_w * ss - 1
+                if i == active_idx:
+                    d.rounded_rectangle(
+                        [bx0, by0, bx1, by1],
+                        radius=self._item_r * ss,
+                        fill=active_fill,
+                        outline=active_border,
+                        width=ss,
+                    )
+                elif self._hover_idx == i:
+                    d.rounded_rectangle(
+                        [bx0, by0, bx1, by1],
+                        radius=self._item_r * ss,
+                        fill=hover_fill,
+                    )
+
+            out = im.resize((self._canvas_w, self._canvas_h), Image.Resampling.LANCZOS)
+            photo = ImageTk.PhotoImage(out, master=self)
+            self._photo = photo
+            self.create_image(0, 0, image=photo, anchor=tk.NW)
+        except Exception:
+            rp = self._ring_pad
+            draw_round_rectangle(
+                self, rp, rp, rp + self._inner_w - 1, rp + self._inner_h - 1, r=self._cont_r, fill=cont_fill, outline=cont_border
+            )
+
+        cy = self._ring_pad + self._border_px + self._pad + self._btn_h // 2
+        for i, val in enumerate(self._values):
+            cx = self._ring_pad + self._border_px + self._pad + i * self._btn_w + self._btn_w // 2
+            is_act = (i == active_idx)
+            fg = THEME["text_primary"] if is_act else (THEME["text_primary"] if self._hover_idx == i else THEME["text_secondary"])
+            self.create_text(
+                cx,
+                cy,
+                text=val,
+                fill=fg,
+                font=self._font_bold if is_act else self._font_norm,
+                anchor=tk.CENTER,
+            )
+
+
+class GlassBrowserChip(tk.Canvas):
+    """Browser integration toggle chip with 16x16 4x-SSAA checkbox and label."""
+
+    def __init__(
+        self,
+        parent: tk.Widget,
+        text: str,
+        variable: tk.BooleanVar,
+        command: Optional[Callable[[], None]] = None,
+        parent_bg: Optional[str] = None,
+        height_px: int = 32,
+        radius: int = 10,
+        dimmed: bool = False,
+        font: Optional[Any] = None,
+    ):
+        self._pal = modal_surface_palette()
+        self._parent_bg = parent_bg or self._pal["card"]
+        self._text = text
+        self._var = variable
+        self._command = command
+        self._dimmed = bool(dimmed)
+        self._scale = get_dpi_scale(parent)
+        self._chip_h = scale_px(height_px, scale=self._scale)
+        self._radius = scale_px(radius, scale=self._scale)
+        self._font = font or dialog_font(12, scale=self._scale)
+        self._focused = False
+        self._hovered = False
+        self._photo: Optional[Any] = None
+
+        super().__init__(
+            parent,
+            width=scale_px(140, scale=self._scale),
+            height=self._chip_h,
+            bg=self._parent_bg,
+            highlightthickness=0,
+            bd=0,
+            cursor="hand2",
+            takefocus=True,
+        )
+
+        self._trace_id = self._var.trace_add("write", lambda *_: self._schedule_redraw())
+        self.bind("<Configure>", lambda _e: self._redraw(), add="+")
+        self.bind("<Button-1>", self._on_click, add="+")
+        self.bind("<space>", self._on_key_toggle, add="+")
+        self.bind("<Return>", self._on_key_toggle, add="+")
+        self.bind("<Enter>", lambda _e: self._set_hover(True), add="+")
+        self.bind("<Leave>", lambda _e: self._set_hover(False), add="+")
+        self.bind("<FocusIn>", lambda _e: self._set_focus(True), add="+")
+        self.bind("<FocusOut>", lambda _e: self._set_focus(False), add="+")
+        self.bind("<Destroy>", self._on_destroy, add="+")
+        self._redraw()
+
+    def _on_destroy(self, event=None):
+        if event is not None and getattr(event, "widget", None) is not self:
+            return
+        try:
+            if self._trace_id:
+                self._var.trace_remove("write", self._trace_id)
+                self._trace_id = ""
+        except Exception:
+            pass
+
+    def _schedule_redraw(self):
+        try:
+            if self.winfo_exists():
+                self._redraw()
+        except Exception:
+            pass
+
+    def _set_hover(self, state: bool):
+        if self._hovered != state:
+            self._hovered = state
+            self._redraw()
+
+    def _set_focus(self, state: bool):
+        self._focused = state
+        self._redraw()
+
+    def _on_click(self, _event=None):
+        try:
+            mark_focus_visible(self.winfo_toplevel(), False)
+            self.focus_set()
+        except Exception:
+            pass
+        self._var.set(not bool(self._var.get()))
+        if self._command:
+            try:
+                self._command()
+            except Exception:
+                pass
+        self._redraw()
+        return "break"
+
+    def _on_key_toggle(self, _event=None):
+        try:
+            mark_focus_visible(self.winfo_toplevel(), True)
+        except Exception:
+            pass
+        self._var.set(not bool(self._var.get()))
+        if self._command:
+            try:
+                self._command()
+            except Exception:
+                pass
+        self._redraw()
+        return "break"
+
+    def set_dimmed(self, dimmed: bool):
+        if self._dimmed != bool(dimmed):
+            self._dimmed = bool(dimmed)
+            self._redraw()
+
+    def _redraw(self):
+        self.delete("all")
+        w = max(scale_px(100, scale=self._scale), self.winfo_width() or scale_px(140, scale=self._scale))
+        h = self._chip_h
+        s = self._scale
+        checked = bool(self._var.get())
+        show_ring = self._focused and is_keyboard_focus_visible(self)
+
+        fill_alpha = 14 if self._hovered else 7
+        chip_fill = composite_rgba_hex((255, 255, 255, fill_alpha), self._parent_bg)
+        chip_border = THEME["accent_primary"] if show_ring else composite_rgba_hex((255, 255, 255, 22), self._parent_bg)
+        border_w = scale_px(2, scale=s) if show_ring else 1
+
+        try:
+            from PIL import Image, ImageDraw, ImageTk
+
+            ss = 4
+            cw, ch = w * ss, h * ss
+            im = Image.new("RGBA", (cw, ch), self._parent_bg)
+            d = ImageDraw.Draw(im)
+            d.rounded_rectangle(
+                [0, 0, cw - 1, ch - 1],
+                radius=self._radius * ss,
+                fill=chip_fill,
+                outline=chip_border,
+                width=border_w * ss,
+            )
+
+            box_sz = scale_px(15, scale=s) * ss
+            bx0 = scale_px(10, scale=s) * ss
+            by0 = (ch - box_sz) // 2
+            bx1 = bx0 + box_sz - 1
+            by1 = by0 + box_sz - 1
+            box_r = scale_px(4, scale=s) * ss
+
+            if checked:
+                box_fill = "#70757d" if self._dimmed else THEME["accent_primary"]
+                chk_col = "#141923" if self._dimmed else "#04141c"
+                d.rounded_rectangle([bx0, by0, bx1, by1], radius=box_r, fill=box_fill, outline=box_fill, width=ss)
+                d.line(
+                    [
+                        (bx0 + box_sz * 0.25, by0 + box_sz * 0.52),
+                        (bx0 + box_sz * 0.44, by0 + box_sz * 0.72),
+                        (bx0 + box_sz * 0.76, by0 + box_sz * 0.30),
+                    ],
+                    fill=chk_col,
+                    width=max(2, int(round(1.8 * ss))),
+                    joint="curve",
+                )
+            else:
+                box_outline = "#505660" if self._dimmed else "#5b6474"
+                d.rounded_rectangle([bx0, by0, bx1, by1], radius=box_r, fill=chip_fill, outline=box_outline, width=max(ss, int(round(1.2 * ss))))
+
+            out = im.resize((w, h), Image.Resampling.LANCZOS)
+            photo = ImageTk.PhotoImage(out, master=self)
+            self._photo = photo
+            self.create_image(0, 0, image=photo, anchor=tk.NW)
+        except Exception:
+            draw_round_rectangle(self, 0, 0, w - 1, h - 1, r=self._radius, fill=chip_fill, outline=chip_border)
+
+        txt_col = THEME["text_muted"] if self._dimmed else THEME["text_primary"]
+        tx = scale_px(10 + 15 + 8, scale=s)
+        self.create_text(tx, h // 2, text=self._text, fill=txt_col, font=self._font, anchor=tk.W)
+
+
+class GlassTextAreaBox(tk.Frame):
+    """4x-SSAA rounded monospace multiline Text container with optional thin scrollbar."""
+
+    def __init__(
+        self,
+        parent: tk.Widget,
+        min_height_px: int = 210,
+        radius: int = 12,
+        font: Optional[Any] = None,
+        fill_hex: Optional[str] = None,
+        border_hex: Optional[str] = None,
+        fg: Optional[str] = None,
+        parent_bg: Optional[str] = None,
+        padx_px: int = 14,
+        pady_px: int = 12,
+        line_spacing_px: int = 6,
+    ):
+        self._pal = modal_surface_palette()
+        self._parent_bg = parent_bg or self._pal["modal"]
+        self._scale = get_dpi_scale(parent)
+        self._min_h = scale_px(min_height_px, scale=self._scale)
+        self._radius = scale_px(radius, scale=self._scale)
+        self._font = font or dialog_font(12, mono=True, scale=self._scale)
+        self._fill = fill_hex or composite_rgba_hex((0, 0, 0, 52), self._parent_bg)  # ~rgba(0,0,0,.20-.22) -> #0c111b
+        self._border = border_hex or composite_rgba_hex((255, 255, 255, 16), self._parent_bg)  # ~rgba(255,255,255,.06-.08)
+        self._fg = fg or THEME["text_secondary"]
+        self._padx = scale_px(padx_px, scale=self._scale)
+        self._pady = scale_px(pady_px, scale=self._scale)
+        self._has_error = False
+        self._focused = False
+        self._bg_photo: Optional[Any] = None
+
+        super().__init__(parent, bg=self._parent_bg, height=self._min_h)
+        self.pack_propagate(False)
+
+        self.canvas = tk.Canvas(self, bg=self._parent_bg, highlightthickness=0, bd=0)
+        self.canvas.pack(fill=tk.BOTH, expand=True)
+
+        self.text = tk.Text(
+            self.canvas,
+            bg=self._fill,
+            fg=self._fg,
+            font=self._font,
+            insertbackground=THEME["accent_primary"],
+            selectbackground=THEME["accent_active"],
+            selectforeground=THEME["text_primary"],
+            bd=0,
+            highlightthickness=0,
+            relief="flat",
+            wrap="word",
+            spacing1=max(1, line_spacing_px // 2),
+            spacing2=max(2, line_spacing_px),
+            spacing3=max(1, line_spacing_px // 2),
+        )
+        from idm_gui.theme import GlassThinScrollbar
+        self.scrollbar = GlassThinScrollbar(
+            self.canvas,
+            command=self.text.yview,
+            width=max(5, scale_px(6, scale=self._scale)),
+            bg=self._fill,
+        )
+        self.text.configure(yscrollcommand=self._on_yscroll)
+
+        self.canvas.bind("<Configure>", lambda _e: self._relayout(), add="+")
+        self.canvas.bind("<Button-1>", lambda _e: self.text.focus_set(), add="+")
+        self.text.bind("<FocusIn>", lambda _e: self._set_focus(True), add="+")
+        self.text.bind("<FocusOut>", lambda _e: self._set_focus(False), add="+")
+        self.text.bind("<MouseWheel>", self._on_mousewheel, add="+")
+        self.text.bind("<Tab>", self._on_tab_next, add="+")
+        self.text.bind("<Shift-Tab>", self._on_tab_prev, add="+")
+
+    def _on_tab_next(self, _event=None):
+        try:
+            mark_focus_visible(self.winfo_toplevel(), True)
+            nxt = self.text.tk_focusNext()
+            if nxt is not None:
+                nxt.focus_set()
+        except Exception:
+            pass
+        return "break"
+
+    def _on_tab_prev(self, _event=None):
+        try:
+            mark_focus_visible(self.winfo_toplevel(), True)
+            prv = self.text.tk_focusPrev()
+            if prv is not None:
+                prv.focus_set()
+        except Exception:
+            pass
+        return "break"
+
+    def _on_yscroll(self, first: str, last: str):
+        try:
+            f, l = float(first), float(last)
+            if f <= 0.0 and l >= 1.0:
+                self.scrollbar.place_forget()
+            else:
+                sb_w = scale_px(6, scale=self._scale)
+                self.scrollbar.place(
+                    relx=1.0,
+                    x=-scale_px(6, scale=self._scale) - sb_w,
+                    y=self._pady,
+                    relheight=1.0,
+                    height=-self._pady * 2,
+                )
+                self.scrollbar.set(f, l)
+        except Exception:
+            pass
+
+    def _on_mousewheel(self, event):
+        step = -1 if getattr(event, "delta", 0) > 0 else 1
+        self.text.yview_scroll(step, "units")
+        return "break"
+
+    def _set_focus(self, state: bool):
+        self._focused = state
+        self._redraw_bg()
+
+    def set_error(self, has_error: bool):
+        self._has_error = bool(has_error)
+        self._redraw_bg()
+
+    def set_fg(self, fg_hex: str):
+        self._fg = fg_hex
+        self.text.configure(fg=fg_hex)
+
+    def get_text(self) -> str:
+        return self.text.get("1.0", "end-1c").strip()
+
+    def set_text(self, value: str):
+        self.text.delete("1.0", tk.END)
+        if value:
+            self.text.insert("1.0", value)
+
+    def _relayout(self):
+        w = self.canvas.winfo_width()
+        h = self.canvas.winfo_height()
+        if w <= 2 or h <= 2:
+            return
+        self.text.place(
+            x=self._padx,
+            y=self._pady,
+            width=max(20, w - self._padx * 2 - scale_px(6, scale=self._scale)),
+            height=max(20, h - self._pady * 2),
+        )
+        self._redraw_bg(w, h)
+
+    def _redraw_bg(self, w: Optional[int] = None, h: Optional[int] = None):
+        w = w or self.canvas.winfo_width()
+        h = h or self.canvas.winfo_height()
+        if w <= 2 or h <= 2:
+            return
+        self.canvas.delete("bg")
+        show_ring = self._focused and is_keyboard_focus_visible(self.text)
+        border = THEME["danger"] if self._has_error else (THEME["accent_primary"] if show_ring else self._border)
+        ow = 2 if (self._has_error or show_ring) else 1
+        photo = render_rounded_rect_photo(
+            self.canvas,
+            width=w,
+            height=h,
+            radius=self._radius,
+            fill=self._fill,
+            outline=border,
+            outline_width=ow,
+            parent_bg=self._parent_bg,
+            supersample=4,
+        )
+        if photo is not None:
+            self._bg_photo = photo
+            self.canvas.create_image(0, 0, image=photo, anchor=tk.NW, tags=("bg",))
+        else:
+            draw_round_rectangle(self.canvas, 1, 1, w - 2, h - 2, r=self._radius, fill=self._fill, outline=border, width=ow, tags=("bg",))
+        self.canvas.tag_lower("bg")
+
+
+class GlassPathField(tk.Canvas):
+    """4x-SSAA editable monospace path box (height 28, r=8) with middle-ellipsis when blurred."""
+
+    def __init__(
+        self,
+        parent: tk.Widget,
+        textvariable: tk.StringVar,
+        height_px: int = 28,
+        radius: int = 8,
+        font: Optional[Any] = None,
+        parent_bg: Optional[str] = None,
+        fill_hex: Optional[str] = None,
+        border_hex: Optional[str] = None,
+        fg: Optional[str] = None,
+        padx_px: int = 10,
+    ):
+        self._pal = modal_surface_palette()
+        self._parent_bg = parent_bg or self._pal["card"]
+        self._var = textvariable
+        self._scale = get_dpi_scale(parent)
+        self._h = scale_px(height_px, scale=self._scale)
+        self._radius = scale_px(radius, scale=self._scale)
+        self._font = font or dialog_font(12, mono=True, scale=self._scale)
+        self._fill = fill_hex or composite_rgba_hex((0, 0, 0, 72), self._parent_bg)  # #080c11 (8,12,17)
+        self._border = border_hex or self._pal["card_border"]
+        self._fg = fg or THEME["text_secondary"]
+        self._padx = scale_px(padx_px, scale=self._scale)
+        self._focused = False
+        self._has_error = False
+        self._bg_photo: Optional[Any] = None
+
+        super().__init__(
+            parent,
+            width=scale_px(240, scale=self._scale),
+            height=self._h,
+            bg=self._parent_bg,
+            highlightthickness=0,
+            bd=0,
+            cursor="xterm",
+            takefocus=True,
+        )
+        self._tooltip_obj: Optional[Tooltip] = Tooltip(self, str(self._var.get() or ""))
+
+        self.entry = tk.Entry(
+            self,
+            textvariable=self._var,
+            bg=self._fill,
+            fg=THEME["text_primary"],
+            font=self._font,
+            insertbackground=THEME["accent_primary"],
+            selectbackground=THEME["accent_active"],
+            selectforeground=THEME["text_primary"],
+            bd=0,
+            highlightthickness=0,
+            relief="flat",
+            takefocus=False,
+        )
+        self._trace_id = self._var.trace_add("write", lambda *_: self._on_var_changed())
+        self.bind("<Configure>", lambda _e: self._redraw(), add="+")
+        self.bind("<Button-1>", self._begin_edit_click, add="+")
+        self.bind("<FocusIn>", self._on_canvas_focus_in, add="+")
+        self.entry.bind("<FocusIn>", lambda _e: self._set_focus(True), add="+")
+        self.entry.bind("<FocusOut>", self._end_edit, add="+")
+        self.entry.bind("<Return>", self._end_edit, add="+")
+        self.entry.bind("<Tab>", self._on_entry_tab_next, add="+")
+        self.entry.bind("<Shift-Tab>", self._on_entry_tab_prev, add="+")
+        self.bind("<Destroy>", self._on_destroy, add="+")
+        self._redraw()
+
+    def _on_entry_tab_next(self, _event=None):
+        try:
+            mark_focus_visible(self.winfo_toplevel(), True)
+            nxt = self.tk_focusNext()
+            self._end_edit()
+            if nxt is not None:
+                nxt.focus_set()
+        except Exception:
+            pass
+        return "break"
+
+    def _on_entry_tab_prev(self, _event=None):
+        try:
+            mark_focus_visible(self.winfo_toplevel(), True)
+            prv = self.tk_focusPrev()
+            self._end_edit()
+            if prv is not None:
+                prv.focus_set()
+        except Exception:
+            pass
+        return "break"
+
+    def _on_destroy(self, event=None):
+        if event is not None and getattr(event, "widget", None) is not self:
+            return
+        try:
+            if self._trace_id:
+                self._var.trace_remove("write", self._trace_id)
+                self._trace_id = ""
+        except Exception:
+            pass
+
+    def _on_var_changed(self):
+        try:
+            if self._tooltip_obj is not None:
+                self._tooltip_obj.set_text(str(self._var.get() or ""))
+        except Exception:
+            pass
+        if not self._focused:
+            try:
+                if self.winfo_exists():
+                    self._redraw()
+            except Exception:
+                pass
+
+    def _on_canvas_focus_in(self, _event=None):
+        self._begin_edit()
+
+    def _begin_edit_click(self, _event=None):
+        try:
+            mark_focus_visible(self.winfo_toplevel(), False)
+        except Exception:
+            pass
+        self._begin_edit()
+
+    def _begin_edit(self):
+        self._focused = True
+        w = max(80, self.winfo_width() or 240)
+        self.entry.place(x=self._padx, y=2, width=max(20, w - self._padx * 2), height=max(16, self._h - 4))
+        self.entry.focus_set()
+        try:
+            self.entry.icursor(tk.END)
+        except Exception:
+            pass
+        self._redraw()
+
+    def _end_edit(self, _event=None):
+        self._focused = False
+        try:
+            self.entry.place_forget()
+        except Exception:
+            pass
+        self._redraw()
+
+    def _set_focus(self, state: bool):
+        self._focused = state
+        self._redraw()
+
+    def set_error(self, has_error: bool):
+        self._has_error = bool(has_error)
+        self._redraw()
+
+    def full_text(self) -> str:
+        return str(self._var.get() or "").strip()
+
+    def _redraw(self):
+        self.delete("all")
+        w = self.winfo_width()
+        if w <= 2:
+            w = scale_px(240, scale=self._scale)
+        h = self._h
+        show_ring = self._focused and is_keyboard_focus_visible(self.entry)
+        border = THEME["danger"] if self._has_error else (THEME["accent_primary"] if (show_ring or self._focused) else self._border)
+        ow = 2 if (self._has_error or show_ring) else 1
+
+        photo = render_rounded_rect_photo(
+            self,
+            width=w,
+            height=h,
+            radius=self._radius,
+            fill=self._fill,
+            outline=border,
+            outline_width=ow,
+            parent_bg=self._parent_bg,
+            supersample=4,
+        )
+        if photo is not None:
+            self._bg_photo = photo
+            self.create_image(0, 0, image=photo, anchor=tk.NW)
+        else:
+            draw_round_rectangle(self, 1, 1, w - 2, h - 2, r=self._radius, fill=self._fill, outline=border, width=ow)
+
+        if self._focused:
+            self.entry.place(x=self._padx, y=2, width=max(20, w - self._padx * 2), height=max(16, h - 4))
+        else:
+            raw = str(self._var.get() or "")
+            disp = middle_ellipsis(raw, max_px=max(24, w - self._padx * 2), font_spec=self._font, widget=self)
+            self.create_text(self._padx, h // 2, text=disp, fill=self._fg, font=self._font, anchor=tk.W)

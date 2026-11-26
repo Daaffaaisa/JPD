@@ -7423,8 +7423,14 @@ class IDMGUIApp:
             pass
 
     def open_options_dialog(self, initial_category: Optional[str] = None):
-        dlg = OptionsDialog(self.root, settings_manager=settings, on_save_callback=self._on_options_saved)
+        dlg = OptionsDialog(
+            self.root,
+            settings_manager=settings,
+            on_save_callback=self._on_options_saved,
+            ipc_server=getattr(self, "server", None),
+        )
         if initial_category:
+            dlg.select_tab("save_to", move_focus=False)
             disp_cat = get_category_display_name(get_canonical_category_key(initial_category))
             if disp_cat in dlg.categories:
                 dlg.cat_var.set(disp_cat)

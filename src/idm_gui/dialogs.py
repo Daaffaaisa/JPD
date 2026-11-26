@@ -27,8 +27,10 @@ from idm_gui.theme import (
     FONT_SMALL,
     RADIUS_BTN,
     RADIUS_ROW,
+    RoundedButton,
     apply_dark_titlebar,
     bind_dark_titlebar_lifecycle,
+    composite_rgba_hex,
     create_modern_button,
     dialog_font,
     draw_round_rectangle,
@@ -43,14 +45,19 @@ from idm_gui.theme import (
 )
 from idm_gui.dialog_widgets import (
     ConnectionTableViewport,
+    GlassBrowserChip,
     GlassCardBox,
     GlassCheckBox,
     GlassGradientProgressBar,
     GlassInputBox,
+    GlassPathField,
     GlassPillBadge,
     GlassReadonlyField,
+    GlassSegmentedSelector,
     GlassSegmentedTabButton,
     GlassSelectBox,
+    GlassSwitch,
+    GlassTextAreaBox,
     InlineFilenameField,
     ModalAfterTracker,
     bind_modal_keyboard_focus_navigation,
@@ -2736,15 +2743,181 @@ class DownloadCompleteDialog:
 
 
 class OptionsDialog:
-    """Dialog Opsi / Pengaturan IDM Clone multi-tab (Umum, Jenis Berkas, Simpan ke, Koneksi) ala IDM asli."""
+    """Redesigned Liquid Glass Options / Settings dialog (General, File types, Save to, Connection)."""
 
-    def __init__(self, parent: tk.Tk, settings_manager=None, settings_mgr=None, on_save_callback=None):
+    _CONN_KEYS = ("high", "medium", "low")
+    _VALID_MAX_CONNS = ("8", "16", "24", "32")
+
+    def __init__(
+        self,
+        parent: tk.Tk,
+        settings_manager=None,
+        settings_mgr=None,
+        on_save_callback=None,
+        ipc_server: Optional[Any] = None,
+        ipc_active: Optional[bool] = None,
+        ipc_port: Optional[int] = None,
+    ):
         self.parent = parent
         self.sm = settings_mgr or settings_manager or settings
         self.on_save_callback = on_save_callback
+        self._ipc_server = ipc_server or getattr(parent, "_ipc_server", None)
+        self._ipc_active_override = ipc_active
+        self._ipc_port_override = ipc_port
         self.categories = [get_category_display_name(k) for k in CATEGORY_KEYS]
-        self.conn_options = ["1", "2", "4", "8", "16", "24", "32"]
+        self.conn_options = list(self._VALID_MAX_CONNS)
+        self._tab_order = ["general", "file_types", "save_to", "connection"]
+        self._active_tab = "general"
+        self._tab_buttons: dict[str, GlassSegmentedTabButton] = {}
+        self._tab_frames: dict[str, tk.Frame] = {}
+        self._tab_first_focus: dict[str, tk.Widget] = {}
+        self._select_boxes: list[GlassSelectBox] = []
+        self._browse_btns: list[RoundedButton] = []
+        self._syncing_cat_path = False
         self._build_ui()
+
+    @classmethod
+    def _normalize_max_connections(cls, raw_val: Any) -> str:
+        try:
+            n = int(raw_val)
+        except Exception:
+            return "32"
+        for opt in (8, 16, 24, 32):
+            if n <= opt:
+                return str(opt)
+        return "32"
+
+    def _resolve_ipc_status(self) -> tuple[bool, int]:
+        port = 19900
+        if self._ipc_port_override is not None:
+            try:
+                port = int(self._ipc_port_override)
+            except Exception:
+                port = 19900
+        elif self._ipc_server is not None:
+            try:
+                port = int(getattr(self._ipc_server, "port", 19900) or 19900)
+            except Exception:
+                port = 19900
+
+        if self._ipc_active_override is not None:
+            return bool(self._ipc_active_override), port
+
+        srv = self._ipc_server
+        if srv is not None:
+            sock_srv = getattr(srv, "server", None)
+            thr = getattr(srv, "thread", None)
+            active = bool(sock_srv is not None and (thr is None or thr.is_alive()))
+            return active, port
+
+        # Lightweight loopback probe when opened standalone without app server reference
+        try:
+            import socket
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                s.settimeout(0.015)
+                if s.connect_ex(("127.0.0.1", port)) == 0:
+                    return True, port
+        except Exception:
+            pass
+        return False, port
+
+    def _make_not_active_badge(self, parent: tk.Widget, parent_bg: str, scale: float) -> GlassPillBadge:
+        return GlassPillBadge(
+            parent,
+            text=tr("opt_badge_not_active"),
+            fill_hex=parent_bg,
+            border_hex="#363c46",
+            fg_hex=THEME["text_muted"],
+            parent_bg=parent_bg,
+            height_px=20,
+            font=dialog_font(10, scale=scale),
+            padx_px=9,
+            min_w_px=64,
+        )
+
+    def _make_section_header(self, parent: tk.Widget, title_key: str, bg: str, scale: float, not_active: bool = False) -> tk.Frame:
+        min_h = scale_px(20 if not_active else 15, scale=scale)
+        hdr = tk.Frame(parent, bg=bg, height=min_h)
+        hdr.pack(fill=tk.X, pady=(0, scale_px(8, scale=scale)))
+        hdr.pack_propagate(False)
+        lbl = tk.Label(
+            hdr,
+            text=tr(title_key).upper(),
+            bg=bg,
+            fg=THEME["text_muted"],
+            font=dialog_font(11, semibold=True, scale=scale),
+            anchor=tk.W,
+        )
+        lbl.pack(side=tk.LEFT, anchor=tk.W)
+        if not_active:
+            badge = self._make_not_active_badge(hdr, parent_bg=bg, scale=scale)
+            badge.pack(side=tk.LEFT, padx=(scale_px(8, scale=scale), 0))
+        return hdr
+
+    def _make_switch_row(
+        self,
+        parent: tk.Widget,
+        label_text: str,
+        variable: tk.BooleanVar,
+        card_bg: str,
+        scale: float,
+        hint_text: str = "",
+        not_active: bool = False,
+        dimmed: bool = False,
+        wrap_px: int = 0,
+        row_height_px: Optional[int] = None,
+    ) -> tk.Frame:
+        if row_height_px is not None:
+            min_h = scale_px(row_height_px, scale=scale)
+        else:
+            min_h = scale_px(40 if (hint_text or wrap_px > 0) else 39, scale=scale)
+        row = tk.Frame(parent, bg=card_bg, height=min_h)
+        row.pack(fill=tk.X)
+        row.pack_propagate(False)
+
+        pad_x = scale_px(10, scale=scale)
+        inner = tk.Frame(row, bg=card_bg)
+        inner.pack(fill=tk.BOTH, expand=True, padx=(pad_x, max(2, pad_x - scale_px(2, scale=scale))))
+
+        left = tk.Frame(inner, bg=card_bg)
+        left.pack(side=tk.LEFT, fill=tk.X, expand=True, anchor=tk.CENTER)
+
+        lbl_fg = THEME["text_muted"] if dimmed else THEME["text_primary"]
+        lbl_kw: dict[str, Any] = {
+            "text": label_text,
+            "bg": card_bg,
+            "fg": lbl_fg,
+            "font": dialog_font(13, scale=scale),
+            "anchor": tk.W,
+            "justify": tk.LEFT,
+        }
+        if wrap_px > 0:
+            lbl_kw["wraplength"] = wrap_px
+        lbl = tk.Label(left, **lbl_kw)
+        lbl.pack(anchor=tk.W)
+
+        if hint_text:
+            tk.Label(
+                left,
+                text=hint_text,
+                bg=card_bg,
+                fg=THEME["text_muted"],
+                font=dialog_font(12, scale=scale),
+                anchor=tk.W,
+            ).pack(anchor=tk.W)
+
+        sw = GlassSwitch(inner, variable=variable, parent_bg=card_bg, dimmed=dimmed)
+        sw.pack(side=tk.RIGHT, padx=(scale_px(6, scale=scale), 0), anchor=tk.CENTER)
+
+        if not_active:
+            badge = self._make_not_active_badge(inner, parent_bg=card_bg, scale=scale)
+            badge.pack(side=tk.RIGHT, padx=(scale_px(6, scale=scale), scale_px(2, scale=scale)), anchor=tk.CENTER)
+
+        return row
+
+    def _add_card_divider(self, parent: tk.Widget, divider_color: str):
+        div = tk.Frame(parent, bg=divider_color, height=1)
+        div.pack(fill=tk.X)
 
     def _build_ui(self):
         try:
@@ -2754,454 +2927,746 @@ class OptionsDialog:
 
         self.top = tk.Toplevel(self.parent)
         self.top.withdraw()
-        self.top.configure(bg=THEME["surface"])
+        self._pal = modal_surface_palette()
+        bg = self._pal["modal"]
+        card_bg = self._pal["card"]
+        divider = self._pal["divider"]
+        self._scale = get_dpi_scale(self.top)
+        s = self._scale
+
+        self.top.configure(bg=bg)
         apply_window_icon(self.top)
-        apply_dark_titlebar(self.top, caption_color=THEME["surface"], border_color=THEME["surface"], text_color=THEME["text_primary"])
+        apply_dark_titlebar(self.top, caption_color=bg, border_color=self._pal["border"], text_color=THEME["text_primary"])
+        bind_dark_titlebar_lifecycle(self.top)
         self.top.title(tr("dlg_opts_title"))
-        self.top.geometry("620x630")
-        self.top.minsize(580, 560)
-        self.top.resizable(True, True)
-        self.top.bind("<Escape>", lambda e: self.top.destroy())
+        self.top.resizable(False, False)
+
+        dlg_w = scale_px(720, scale=s)
+        tab_body_h = scale_px(420, scale=s)
+        dlg_h = scale_px(573, scale=s)
+        self.top.minsize(dlg_w, dlg_h)
+        self._after = ModalAfterTracker(self.top)
+        self.top.protocol("WM_DELETE_WINDOW", self._on_cancel)
+
         try:
             self.top.grab_set()
         except Exception:
             pass
 
-        # Center on screen
-        self.top.update_idletasks()
+        # Footer anchored at bottom FIRST, with 1px hairline divider directly ABOVE it
+        self.footer = tk.Frame(self.top, bg=self._pal["footer"])
+        self.footer.pack(side=tk.BOTTOM, fill=tk.X)
+        self.footer_divider = tk.Frame(self.top, bg=divider, height=1)
+        self.footer_divider.pack(side=tk.BOTTOM, fill=tk.X)
+
+        f_inner = tk.Frame(self.footer, bg=self._pal["footer"])
+        f_inner.pack(fill=tk.X, padx=scale_px(22, scale=s), pady=scale_px(14, scale=s))
+
+        # IPC status (left)
+        ipc_active, ipc_port = self._resolve_ipc_status()
+        ipc_frame = tk.Frame(f_inner, bg=self._pal["footer"])
+        ipc_frame.pack(side=tk.LEFT, anchor=tk.W, pady=scale_px(8, scale=s))
+
+        dot_sz = scale_px(7, scale=s)
+        dot_cv = tk.Canvas(
+            ipc_frame,
+            width=dot_sz,
+            height=dot_sz,
+            bg=self._pal["footer"],
+            highlightthickness=0,
+            bd=0,
+        )
+        dot_cv.pack(side=tk.LEFT, padx=(0, scale_px(8, scale=s)))
+        dot_col = THEME["success"] if ipc_active else THEME["danger"]
         try:
-            screen_w = self.top.winfo_screenwidth()
-            screen_h = self.top.winfo_screenheight()
-            x = max(0, (screen_w - 620) // 2)
-            y = max(0, (screen_h - 630) // 2)
-            self.top.geometry(f"620x630+{x}+{y}")
+            from PIL import Image, ImageDraw, ImageTk
+            ss = 4
+            di = Image.new("RGBA", (dot_sz * ss, dot_sz * ss), self._pal["footer"])
+            ImageDraw.Draw(di).ellipse([0, 0, dot_sz * ss - 1, dot_sz * ss - 1], fill=dot_col)
+            self._ipc_dot_photo = ImageTk.PhotoImage(di.resize((dot_sz, dot_sz), Image.Resampling.LANCZOS), master=dot_cv)
+            dot_cv.create_image(0, 0, image=self._ipc_dot_photo, anchor=tk.NW)
+        except Exception:
+            dot_cv.create_oval(0, 0, dot_sz - 1, dot_sz - 1, fill=dot_col, outline=dot_col)
+
+        ipc_txt = tr("opt_ipc_active" if ipc_active else "opt_ipc_inactive", port=ipc_port)
+        self.lbl_ipc_status = tk.Label(
+            ipc_frame,
+            text=ipc_txt,
+            bg=self._pal["footer"],
+            fg=THEME["text_muted"],
+            font=dialog_font(12, scale=s),
+            anchor=tk.W,
+        )
+        self.lbl_ipc_status.pack(side=tk.LEFT)
+
+        # Action buttons (right)
+        self.btn_save = RoundedButton(
+            f_inner,
+            text=tr("btn_save"),
+            command=self._on_save,
+            kind="primary",
+            height=scale_px(38, scale=s),
+            radius=scale_px(12, scale=s),
+            padx=scale_px(18, scale=s),
+            specular=False,
+            font=dialog_font(13, weight="bold", scale=s),
+        )
+        self.btn_save.pack(side=tk.RIGHT)
+
+        self.btn_cancel = RoundedButton(
+            f_inner,
+            text=tr("btn_cancel"),
+            command=self._on_cancel,
+            kind="ghost",
+            height=scale_px(38, scale=s),
+            radius=scale_px(12, scale=s),
+            padx=scale_px(16, scale=s),
+            specular=False,
+            hover_rgba=(255, 255, 255, 16),
+            fg_color=THEME["text_secondary"],
+            font=dialog_font(13, scale=s),
+        )
+        self.btn_cancel.pack(side=tk.RIGHT, padx=(0, scale_px(10, scale=s)))
+
+        # Main modal body: 20 top/bot x 22 left/right
+        self.body = tk.Frame(self.top, bg=bg)
+        self.body.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=scale_px(22, scale=s), pady=scale_px(20, scale=s))
+
+        # Segmented top tab bar (height 30, gap 4, bottom gap 16)
+        self.tab_bar = tk.Frame(self.body, bg=bg, height=scale_px(30, scale=s))
+        self.tab_bar.pack(fill=tk.X, pady=(0, scale_px(16, scale=s)))
+        self.tab_bar.pack_propagate(False)
+
+        tab_specs = [
+            ("general", tr("tab_general")),
+            ("file_types", tr("tab_file_types")),
+            ("save_to", tr("tab_save_to")),
+            ("connection", tr("tab_connection")),
+        ]
+        for idx, (tkey, tlabel) in enumerate(tab_specs):
+            btn = GlassSegmentedTabButton(
+                self.tab_bar,
+                text=tlabel,
+                command=lambda k=tkey: self.select_tab(k),
+                active=(tkey == self._active_tab),
+                parent_bg=bg,
+            )
+            btn.pack(side=tk.LEFT, padx=(0, scale_px(4, scale=s) if idx < len(tab_specs) - 1 else 0))
+            btn.bind("<Left>", lambda _e, k=tkey: self._step_tab(k, -1), add="+")
+            btn.bind("<Right>", lambda _e, k=tkey: self._step_tab(k, 1), add="+")
+            self._tab_buttons[tkey] = btn
+
+        # Fixed-height container so all 4 tabs stay exact height with zero layout jump
+        self.tab_content = tk.Frame(self.body, bg=bg, height=tab_body_h)
+        self.tab_content.pack(fill=tk.X, expand=False)
+        self.tab_content.pack_propagate(False)
+
+        self._build_tab_general(bg, card_bg, divider, s)
+        self._build_tab_file_types(bg, s)
+        self._build_tab_save_to(bg, card_bg, divider, s)
+        self._build_tab_connection(bg, s)
+
+        self.select_tab("general", move_focus=False)
+
+        center_modal_on_parent(self.top, self.parent, dlg_w, dlg_h)
+        try:
             self.top.deiconify()
             self.top.lift()
-            self.top.focus_force()
         except Exception:
             pass
 
-        BG = THEME["surface"]
-        FG = THEME["text_primary"]
-        CARD_BG = THEME["surface_alt"]
-        ENTRY_BG = THEME["input_bg"]
-        BORDER = THEME["border"]
+        explicit_widgets: list[Any] = [self.btn_cancel, self.exts_entry]
+        explicit_widgets.extend(self._browse_btns)
+        explicit_widgets.extend(self._select_boxes)
+        bind_modal_keyboard_focus_navigation(
+            self.top,
+            on_default_enter=self._handle_enter,
+            on_escape=self._handle_escape,
+            explicit_enter_widgets=tuple(explicit_widgets),
+        )
+        self._after.schedule(40, self._focus_first_widget)
 
-        main_frame = tk.Frame(self.top, bg=BG, padx=14, pady=12)
-        main_frame.pack(fill=tk.BOTH, expand=True)
+    def _build_tab_general(self, bg: str, card_bg: str, divider: str, s: float):
+        tab = tk.Frame(self.tab_content, bg=bg)
+        self._tab_frames["general"] = tab
 
-        # Bottom Action buttons (Packed FIRST with side=tk.BOTTOM so they are ALWAYS guaranteed visible!)
-        btn_box = tk.Frame(main_frame, bg=BG)
-        btn_box.pack(side=tk.BOTTOM, fill=tk.X, pady=(10, 0))
+        cols = tk.Frame(tab, bg=bg)
+        cols.pack(fill=tk.BOTH, expand=True)
+        cols.columnconfigure(0, weight=1, uniform="settings_gcol")
+        cols.columnconfigure(1, weight=1, uniform="settings_gcol")
 
-        self.btn_save = create_modern_button(btn_box, tr("btn_save"), self._on_save, kind="primary", padx=18, pady=5, radius=7)
-        self.btn_save.pack(side=tk.RIGHT, padx=4)
+        col_l = tk.Frame(cols, bg=bg)
+        col_l.grid(row=0, column=0, sticky=tk.NSEW, padx=(0, scale_px(8, scale=s)))
+        col_r = tk.Frame(cols, bg=bg)
+        col_r.grid(row=0, column=1, sticky=tk.NSEW, padx=(scale_px(8, scale=s), 0))
 
-        self.btn_cancel = create_modern_button(btn_box, tr("btn_cancel"), self.top.destroy, kind="secondary", padx=14, pady=5, radius=7)
-        self.btn_cancel.pack(side=tk.RIGHT, padx=4)
+        # --- Left Top: STARTUP AND TRAY ---
+        self._make_section_header(col_l, "opt_sec_startup", bg=bg, scale=s)
+        card_startup = GlassCardBox(col_l, padx=2, pady=4, radius=14, parent_bg=bg, min_height=110)
+        card_startup.pack(fill=tk.X, pady=(0, scale_px(16, scale=s)))
 
-        # Style the notebook
-        style = ttk.Style()
-        style.configure("Options.TNotebook", background=BG, borderwidth=0)
-        style.configure("Options.TNotebook.Tab", background=CARD_BG, foreground=THEME["text_secondary"], padding=[12, 5], font=("Segoe UI", 9))
-        style.map("Options.TNotebook.Tab", background=[("selected", BG)], foreground=[("selected", FG)])
+        self.cb_startup_var = tk.BooleanVar(value=self.sm.get_autorun_startup())
+        self.cb_close_tray_var = tk.BooleanVar(value=self.sm.get_close_to_tray())
+        self.cb_start_minimized_var = tk.BooleanVar(value=self.sm.get_start_minimized())
 
-        self.notebook = ttk.Notebook(main_frame, style="Options.TNotebook")
-        self.notebook.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        self._make_switch_row(card_startup.body, tr("opt_row_autorun"), self.cb_startup_var, card_bg, s, row_height_px=34)
+        self._add_card_divider(card_startup.body, divider)
+        self._make_switch_row(
+            card_startup.body,
+            tr("opt_row_close_tray"),
+            self.cb_close_tray_var,
+            card_bg,
+            s,
+            hint_text=tr("opt_hint_close_tray"),
+            row_height_px=42,
+        )
+        self._add_card_divider(card_startup.body, divider)
+        self._make_switch_row(card_startup.body, tr("opt_row_start_min"), self.cb_start_minimized_var, card_bg, s, row_height_px=34)
 
-        # Make notebook focusable for keyboard navigation
-        self.notebook.configure(takefocus=True)
+        # --- Left Bottom: NOTIFICATIONS AND DIALOGS ---
+        self._make_section_header(col_l, "opt_sec_notifications", bg=bg, scale=s)
+        card_notif = GlassCardBox(col_l, padx=2, pady=4, radius=14, parent_bg=bg, min_height=140)
+        card_notif.pack(fill=tk.X)
 
-        # ---------------- TAB 1: UMUM (General) ----------------
-        tab_general = tk.Frame(self.notebook, bg=BG, padx=16, pady=16)
-        self.notebook.add(tab_general, text=tr("tab_general"))
+        self.cb_sound_var = tk.BooleanVar(value=self.sm.get_play_sound_on_complete())
+        self.cb_confirm_del_var = tk.BooleanVar(value=self.sm.get_confirm_on_delete())
+        self.cb_autoclose_progress_var = tk.BooleanVar(value=self.sm.get_autoclose_progress())
+        self.cb_show_complete_var = tk.BooleanVar(value=self.sm.get_show_complete_dialog())
 
+        self._make_switch_row(card_notif.body, tr("opt_row_sound"), self.cb_sound_var, card_bg, s, row_height_px=35)
+        self._add_card_divider(card_notif.body, divider)
+        self._make_switch_row(card_notif.body, tr("opt_row_confirm_del"), self.cb_confirm_del_var, card_bg, s, row_height_px=39)
+        self._add_card_divider(card_notif.body, divider)
+        self._make_switch_row(card_notif.body, tr("opt_row_autoclose"), self.cb_autoclose_progress_var, card_bg, s, row_height_px=39)
+        self._add_card_divider(card_notif.body, divider)
+        self._make_switch_row(card_notif.body, tr("opt_row_show_complete"), self.cb_show_complete_var, card_bg, s, row_height_px=35)
+
+        # --- Right Top: LANGUAGE ---
+        self._make_section_header(col_r, "opt_sec_language", bg=bg, scale=s)
+        card_lang = GlassCardBox(col_r, padx=2, pady=4, radius=14, parent_bg=bg, fixed_height=42)
+        card_lang.pack(fill=tk.X, pady=(0, scale_px(16, scale=s)))
+
+        lang_row = tk.Frame(card_lang.body, bg=card_bg, height=scale_px(32, scale=s))
+        lang_row.pack(fill=tk.X)
+        lang_row.pack_propagate(False)
+        lang_inner = tk.Frame(lang_row, bg=card_bg)
+        lang_inner.pack(fill=tk.BOTH, expand=True, padx=scale_px(10, scale=s))
         tk.Label(
-            tab_general,
-            text=tr("lbl_browser_integration"),
-            bg=BG,
-            fg=FG,
-            font=("Segoe UI", 10, "bold"),
-        ).pack(anchor=tk.W, pady=(0, 6))
+            lang_inner,
+            text=tr("opt_lang_row"),
+            bg=card_bg,
+            fg=THEME["text_primary"],
+            font=dialog_font(13, scale=s),
+            anchor=tk.W,
+        ).pack(side=tk.LEFT)
 
-        browser_integration = self.sm.data.get("browser_integration", {})
-        self.cb_chrome_var = tk.BooleanVar(value=browser_integration.get("chrome", True))
-        self.cb_edge_var = tk.BooleanVar(value=browser_integration.get("edge", True))
-        self.cb_firefox_var = tk.BooleanVar(value=browser_integration.get("firefox", True))
-        self.cb_opera_var = tk.BooleanVar(value=browser_integration.get("opera", False))
+        cur_lang = "English" if self.sm.get_language() == "en" else "Bahasa Indonesia"
+        self.lang_var = tk.StringVar(value=cur_lang)
+        self.lang_select = GlassSelectBox(
+            lang_inner,
+            self.top,
+            textvariable=self.lang_var,
+            values=["Bahasa Indonesia", "English"],
+            width=150,
+            height=30,
+            radius=9,
+            parent_bg=card_bg,
+        )
+        self.lang_select.pack(side=tk.RIGHT)
+        self.lang_combo = self.lang_select.compat_proxy()
+        self._select_boxes.append(self.lang_select)
 
-        browsers_frame = tk.Frame(tab_general, bg=CARD_BG, relief=tk.SOLID, bd=1, padx=12, pady=8)
-        browsers_frame.pack(fill=tk.X, pady=(0, 10))
+        # --- Right Middle: APPEARANCE ---
+        self._make_section_header(col_r, "opt_sec_appearance", bg=bg, scale=s)
+        card_app = GlassCardBox(col_r, padx=2, pady=4, radius=14, parent_bg=bg, min_height=70)
+        card_app.pack(fill=tk.X, pady=(0, scale_px(16, scale=s)))
 
-        for idx, (name, var) in enumerate([
+        self.cb_reduced_motion_var = tk.BooleanVar(value=self.sm.get_reduced_motion())
+        self.cb_opaque_mode_var = tk.BooleanVar(value=self.sm.get_opaque_mode())
+
+        self._make_switch_row(card_app.body, tr("opt_row_reduce_motion"), self.cb_reduced_motion_var, card_bg, s, row_height_px=35)
+        self._add_card_divider(card_app.body, divider)
+        self._make_switch_row(card_app.body, tr("opt_row_opaque"), self.cb_opaque_mode_var, card_bg, s, row_height_px=35)
+
+        # --- Right Bottom: BROWSER AND CLIPBOARD ---
+        self._make_section_header(col_r, "opt_sec_browser_clipboard", bg=bg, scale=s, not_active=True)
+        card_browser = GlassCardBox(col_r, padx=2, pady=4, radius=14, parent_bg=bg, min_height=110)
+        card_browser.pack(fill=tk.X)
+
+        bi = self.sm.data.get("browser_integration", {})
+        if not isinstance(bi, dict):
+            bi = {}
+        self.cb_chrome_var = tk.BooleanVar(value=bool(bi.get("chrome", True)))
+        self.cb_edge_var = tk.BooleanVar(value=bool(bi.get("edge", True)))
+        self.cb_firefox_var = tk.BooleanVar(value=bool(bi.get("firefox", True)))
+        self.cb_opera_var = tk.BooleanVar(value=bool(bi.get("opera", False)))
+
+        chips_grid = tk.Frame(card_browser.body, bg=card_bg)
+        chips_grid.pack(fill=tk.X, padx=scale_px(10, scale=s), pady=(scale_px(7, scale=s), scale_px(9, scale=s)))
+        chips_grid.columnconfigure(0, weight=1, uniform="bchip")
+        chips_grid.columnconfigure(1, weight=1, uniform="bchip")
+
+        chip_gap_half = scale_px(4, scale=s)
+        for idx, (bname, bvar) in enumerate([
             ("Google Chrome", self.cb_chrome_var),
             ("Microsoft Edge", self.cb_edge_var),
             ("Mozilla Firefox", self.cb_firefox_var),
             ("Opera Browser", self.cb_opera_var),
         ]):
-            r = idx // 2
-            c = idx % 2
-            cb = tk.Checkbutton(
-                browsers_frame,
-                text=name,
-                variable=var,
-                bg=CARD_BG,
-                fg=FG,
-                selectcolor=ENTRY_BG,
-                activebackground=CARD_BG,
-                activeforeground=FG,
-                font=("Segoe UI", 9),
-                takefocus=True,
+            r_idx, c_idx = idx // 2, idx % 2
+            chip = GlassBrowserChip(
+                chips_grid,
+                text=bname,
+                variable=bvar,
+                parent_bg=card_bg,
+                height_px=32,
+                radius=10,
+                dimmed=True,
             )
-            cb.grid(row=r, column=c, sticky=tk.W, padx=10, pady=2)
-        browsers_frame.columnconfigure(0, weight=1)
-        browsers_frame.columnconfigure(1, weight=1)
+            chip.grid(
+                row=r_idx,
+                column=c_idx,
+                sticky=tk.EW,
+                padx=(0, chip_gap_half) if c_idx == 0 else (chip_gap_half, 0),
+                pady=(0, chip_gap_half * 2) if r_idx == 0 else (0, 0),
+            )
 
-        # Language selection row
-        lang_frame = tk.Frame(tab_general, bg=BG)
-        lang_frame.pack(fill=tk.X, pady=(2, 8))
-        tk.Label(
-            lang_frame,
-            text=tr("lbl_language"),
-            bg=BG,
-            fg=FG,
-            font=("Segoe UI", 9, "bold"),
-            width=22,
-            anchor=tk.W,
-        ).pack(side=tk.LEFT)
-        cur_lang = "English" if self.sm.get_language() == "en" else "Bahasa Indonesia"
-        self.lang_var = tk.StringVar(value=cur_lang)
-        self.lang_combo = ttk.Combobox(
-            lang_frame,
-            textvariable=self.lang_var,
-            values=["Bahasa Indonesia", "English"],
-            state="readonly",
-            width=18,
+        self._add_card_divider(card_browser.body, divider)
+        self.cb_clipboard_var = tk.BooleanVar(value=bool(self.sm.data.get("monitor_clipboard", True)))
+        self._make_switch_row(
+            card_browser.body,
+            tr("opt_row_clipboard"),
+            self.cb_clipboard_var,
+            card_bg,
+            s,
+            not_active=True,
+            dimmed=True,
+            wrap_px=scale_px(160, scale=s),
+            row_height_px=40,
         )
-        self.lang_combo.pack(side=tk.LEFT, padx=4)
 
-        self.cb_startup_var = tk.BooleanVar(value=self.sm.get_autorun_startup())
-        tk.Checkbutton(
-            tab_general,
-            text=tr("chk_autorun"),
-            variable=self.cb_startup_var,
-            bg=BG,
-            fg=FG,
-            selectcolor=ENTRY_BG,
-            activebackground=BG,
-            activeforeground=FG,
-            font=("Segoe UI", 9),
-            takefocus=True,
-        ).pack(anchor=tk.W, pady=2)
+    def _build_tab_file_types(self, bg: str, s: float):
+        tab = tk.Frame(self.tab_content, bg=bg)
+        self._tab_frames["file_types"] = tab
 
-        self.cb_close_tray_var = tk.BooleanVar(value=self.sm.get_close_to_tray())
-        tk.Checkbutton(
-            tab_general,
-            text=tr("chk_close_tray"),
-            variable=self.cb_close_tray_var,
-            bg=BG,
-            fg=FG,
-            selectcolor=ENTRY_BG,
-            activebackground=BG,
-            activeforeground=FG,
-            font=("Segoe UI", 9),
-            takefocus=True,
-        ).pack(anchor=tk.W, pady=2)
+        self._make_section_header(tab, "opt_sec_ext_autostart", bg=bg, scale=s, not_active=True)
 
-        self.cb_start_minimized_var = tk.BooleanVar(value=self.sm.get_start_minimized())
-        tk.Checkbutton(
-            tab_general,
-            text=tr("chk_start_minimized"),
-            variable=self.cb_start_minimized_var,
-            bg=BG,
-            fg=FG,
-            selectcolor=ENTRY_BG,
-            activebackground=BG,
-            activeforeground=FG,
-            font=("Segoe UI", 9),
-            takefocus=True,
-        ).pack(anchor=tk.W, pady=2)
-
-        self.cb_sound_var = tk.BooleanVar(value=self.sm.get_play_sound_on_complete())
-        tk.Checkbutton(
-            tab_general,
-            text=tr("chk_sound"),
-            variable=self.cb_sound_var,
-            bg=BG,
-            fg=FG,
-            selectcolor=ENTRY_BG,
-            activebackground=BG,
-            activeforeground=FG,
-            font=("Segoe UI", 9),
-            takefocus=True,
-        ).pack(anchor=tk.W, pady=2)
-
-        self.cb_confirm_del_var = tk.BooleanVar(value=self.sm.get_confirm_on_delete())
-        tk.Checkbutton(
-            tab_general,
-            text=tr("chk_confirm_delete"),
-            variable=self.cb_confirm_del_var,
-            bg=BG,
-            fg=FG,
-            selectcolor=ENTRY_BG,
-            activebackground=BG,
-            activeforeground=FG,
-            font=("Segoe UI", 9),
-            takefocus=True,
-        ).pack(anchor=tk.W, pady=2)
-
-        self.cb_autoclose_progress_var = tk.BooleanVar(value=self.sm.get_autoclose_progress())
-        tk.Checkbutton(
-            tab_general,
-            text=tr("chk_autoclose_progress"),
-            variable=self.cb_autoclose_progress_var,
-            bg=BG,
-            fg=FG,
-            selectcolor=ENTRY_BG,
-            activebackground=BG,
-            activeforeground=FG,
-            font=("Segoe UI", 9),
-            takefocus=True,
-        ).pack(anchor=tk.W, pady=2)
-
-        self.cb_show_complete_var = tk.BooleanVar(value=self.sm.get_show_complete_dialog())
-        tk.Checkbutton(
-            tab_general,
-            text=tr("chk_show_complete_dialog"),
-            variable=self.cb_show_complete_var,
-            bg=BG,
-            fg=FG,
-            selectcolor=ENTRY_BG,
-            activebackground=BG,
-            activeforeground=FG,
-            font=("Segoe UI", 9),
-            takefocus=True,
-        ).pack(anchor=tk.W, pady=2)
-
-        self.cb_clipboard_var = tk.BooleanVar(value=self.sm.data.get("monitor_clipboard", True))
-        self.cb_reduced_motion_var = tk.BooleanVar(value=self.sm.get_reduced_motion())
-        self.cb_opaque_mode_var = tk.BooleanVar(value=self.sm.get_opaque_mode())
-        for text_key, var in (
-            ("chk_clipboard", self.cb_clipboard_var),
-            ("chk_reduced_motion", self.cb_reduced_motion_var),
-            ("chk_opaque_mode", self.cb_opaque_mode_var),
-        ):
-            tk.Checkbutton(
-                tab_general,
-                text=tr(text_key),
-                variable=var,
-                bg=BG,
-                fg=FG,
-                selectcolor=ENTRY_BG,
-                activebackground=BG,
-                activeforeground=FG,
-                font=("Segoe UI", 9),
-                takefocus=True,
-            ).pack(anchor=tk.W, pady=2)
-
-        # Focus first focusable widget after UI is built
-        self.top.after(50, self._focus_first_widget)
+        default_exts = (
+            "3GP 7Z AAC ACE AIF ARJ ASF AVI BIN BZ2 EXE GZ GZIP IMG ISO LZH "
+            "M4A M4V MKV MOV MP3 MP4 MPA MPE MPEG MPG MSI MSU OGG OGV PDF "
+            "PLJ PPS PPT PPTX QT R0* R1* RA RAR RPM SEA SIT SITX TAR TIF TIFF "
+            "TXT WAV WMA WMV Z ZIP"
+        )
+        exts_val = str(self.sm.data.get("file_types", default_exts) or "")
+        self.exts_var = tk.StringVar(value=exts_val)
+        self.exts_box = GlassTextAreaBox(
+            tab,
+            min_height_px=210,
+            radius=12,
+            font=dialog_font(12, mono=True, scale=s),
+            fill_hex=composite_rgba_hex((0, 0, 0, 52), bg),
+            border_hex=self._pal["card_border"],
+            fg=THEME["text_muted"],
+            parent_bg=bg,
+            padx_px=14,
+            pady_px=12,
+            line_spacing_px=scale_px(6, scale=s),
+        )
+        self.exts_box.set_text(exts_val)
+        self.exts_box.pack(fill=tk.X)
+        self.exts_entry = self.exts_box.text
+        self._tab_first_focus["file_types"] = self.exts_entry
 
         tk.Label(
-            tab_general,
-            text=tr("opt_ipc_port"),
-            bg=BG,
-            fg=THEME["success"],
-            font=("Segoe UI", 8, "italic"),
-        ).pack(anchor=tk.W, pady=(8, 0))
+            tab,
+            text=tr("opt_exts_hint"),
+            bg=bg,
+            fg=THEME["text_muted"],
+            font=dialog_font(12, scale=s),
+            anchor=tk.W,
+        ).pack(anchor=tk.W, pady=(scale_px(6, scale=s), scale_px(12, scale=s)))
 
-        # ---------------- TAB 2: JENIS BERKAS (File Types) ----------------
-        tab_types = tk.Frame(self.notebook, bg=BG, padx=16, pady=16)
-        self.notebook.add(tab_types, text=tr("tab_file_types"))
+        self._make_section_header(tab, "opt_sec_site_exceptions", bg=bg, scale=s, not_active=True)
 
-        tk.Label(
-            tab_types,
-            text=tr("opt_exts_lbl"),
-            bg=BG,
-            fg=FG,
-            font=("Segoe UI", 9, "bold"),
-        ).pack(anchor=tk.W, pady=(0, 6))
-
-        DEFAULT_EXTS = "3GP 7Z AAC ACE AIF ARJ ASF AVI BIN BZ2 EXE GZ GZIP IMG ISO LZH M4A M4V MKV MOV MP3 MP4 MPA MPE MPEG MPG MSI MSU OGG OGV PDF PLJ PPS PPT PPTX QT R0* R1* RA RAR RPM SEA SIT SITX TAR TIF TIFF TXT WAV WMA WMV Z ZIP"
-        self.exts_var = tk.StringVar(value=self.sm.data.get("file_types", DEFAULT_EXTS))
-        self.exts_entry = tk.Text(tab_types, bg=ENTRY_BG, fg=FG, insertbackground=FG, relief=tk.SOLID, bd=1, font=("Segoe UI", 9), height=5, wrap=tk.WORD)
-        self.exts_entry.insert("1.0", self.exts_var.get())
-        self.exts_entry.pack(fill=tk.X, pady=(0, 10))
-
-        tk.Label(
-            tab_types,
-            text=tr("opt_exceptions_lbl"),
-            bg=BG,
-            fg=FG,
-            font=("Segoe UI", 9, "bold"),
-        ).pack(anchor=tk.W, pady=(0, 4))
-
-        self.exceptions_var = tk.StringVar(value=self.sm.data.get("exceptions", "*.speedtest.net *.fast.com"))
-        self.exceptions_entry = tk.Entry(tab_types, textvariable=self.exceptions_var, bg=ENTRY_BG, fg=FG, insertbackground=FG, relief=tk.SOLID, bd=1, font=("Segoe UI", 9))
-        self.exceptions_entry.pack(fill=tk.X, pady=(0, 4))
-        tk.Label(tab_types, text=tr("opt_exceptions_hint"), bg=BG, fg=THEME["text_tertiary"], font=("Segoe UI", 8)).pack(anchor=tk.W)
-
-        # ---------------- TAB 3: SIMPAN KE (Save To) ----------------
-        tab_save = tk.Frame(self.notebook, bg=BG, padx=16, pady=16)
-        self.notebook.add(tab_save, text=tr("tab_save_to"))
+        exc_val = str(self.sm.data.get("exceptions", "*.speedtest.net *.fast.com") or "")
+        self.exceptions_var = tk.StringVar(value=exc_val)
+        self.exceptions_box = GlassInputBox(
+            tab,
+            textvariable=self.exceptions_var,
+            height=38,
+            radius=12,
+            font=dialog_font(12, mono=True, scale=s),
+            parent_bg=bg,
+        )
+        self.exceptions_box.pack(fill=tk.X)
+        self.exceptions_entry = self.exceptions_box.entry
+        try:
+            self.exceptions_entry.configure(fg=THEME["text_muted"])
+        except Exception:
+            pass
 
         tk.Label(
-            tab_save,
-            text=tr("opt_cat_folders_lbl"),
-            bg=BG,
-            fg=FG,
-            font=("Segoe UI", 9, "bold"),
-        ).pack(anchor=tk.W, pady=(0, 8))
+            tab,
+            text=tr("opt_exceptions_hint"),
+            bg=bg,
+            fg=THEME["text_muted"],
+            font=dialog_font(12, scale=s),
+            anchor=tk.W,
+        ).pack(anchor=tk.W, pady=(scale_px(6, scale=s), 0))
 
-        cat_frame = tk.Frame(tab_save, bg=BG)
-        cat_frame.pack(fill=tk.X, pady=4)
-        tk.Label(cat_frame, text=tr("opt_select_cat"), bg=BG, fg=FG, font=("Segoe UI", 9), width=15, anchor=tk.W).pack(side=tk.LEFT)
+    def _build_tab_save_to(self, bg: str, card_bg: str, divider: str, s: float):
+        tab = tk.Frame(self.tab_content, bg=bg)
+        self._tab_frames["save_to"] = tab
+
+        self._make_section_header(tab, "opt_sec_save_category", bg=bg, scale=s)
+        card_cats = GlassCardBox(tab, padx=2, pady=5, radius=14, parent_bg=bg, min_height=260)
+        card_cats.pack(fill=tk.X, pady=(0, scale_px(16, scale=s)))
+
+        self.cat_path_vars: dict[str, tk.StringVar] = {}
+        self.cat_path_fields: dict[str, GlassPathField] = {}
+        first_field: Optional[GlassPathField] = None
+
+        n_cats = len(CATEGORY_KEYS)
+        for idx, canon_key in enumerate(CATEGORY_KEYS):
+            if idx > 0:
+                self._add_card_divider(card_cats.body, divider)
+            disp_name = get_category_display_name(canon_key)
+            pvar = tk.StringVar(value=self.sm.get_category_path(canon_key))
+            self.cat_path_vars[canon_key] = pvar
+
+            row_h = scale_px(34 if idx in (0, n_cats - 1) else 39, scale=s)
+            row = tk.Frame(card_cats.body, bg=card_bg, height=row_h)
+            row.pack(fill=tk.X)
+            row.pack_propagate(False)
+            inner = tk.Frame(row, bg=card_bg)
+            pad_top = scale_px(1 if idx == 0 else (5 if idx == n_cats - 1 else 5), scale=s)
+            pad_bot = scale_px(5 if idx == 0 else (1 if idx == n_cats - 1 else 5), scale=s)
+            inner.pack(fill=tk.BOTH, expand=True, padx=scale_px(10, scale=s), pady=(pad_top, pad_bot))
+
+            lbl_box = tk.Frame(inner, bg=card_bg, width=scale_px(96, scale=s), height=scale_px(28, scale=s))
+            lbl_box.pack(side=tk.LEFT)
+            lbl_box.pack_propagate(False)
+            tk.Label(
+                lbl_box,
+                text=disp_name,
+                bg=card_bg,
+                fg=THEME["text_primary"],
+                font=dialog_font(13, scale=s),
+                anchor=tk.W,
+            ).pack(fill=tk.BOTH, expand=True)
+
+            field = GlassPathField(
+                inner,
+                textvariable=pvar,
+                height_px=28,
+                radius=8,
+                font=dialog_font(12, mono=True, scale=s),
+                parent_bg=card_bg,
+            )
+            field.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(scale_px(8, scale=s), scale_px(8, scale=s)))
+            self.cat_path_fields[canon_key] = field
+            if first_field is None:
+                first_field = field
+
+            browse_btn = RoundedButton(
+                inner,
+                text="",
+                command=lambda k=canon_key: self._on_browse_category(k),
+                kind="secondary",
+                icon="folder",
+                icon_size=scale_px(14, scale=s),
+                width=scale_px(28, scale=s),
+                height=scale_px(28, scale=s),
+                radius=scale_px(8, scale=s),
+                surface_rgba=(255, 255, 255, 18),
+                hover_rgba=(255, 255, 255, 28),
+                border_rgba=(255, 255, 255, 36),
+                specular=False,
+                tooltip=tr("opt_browse_tip"),
+            )
+            browse_btn.pack(side=tk.RIGHT)
+            self._browse_btns.append(browse_btn)
+
+        # Backwards-compatible single-category vars synced cleanly with the 7 category vars
         self.cat_var = tk.StringVar(value=self.categories[0])
-        self.cat_combo = ttk.Combobox(cat_frame, textvariable=self.cat_var, values=self.categories, state="readonly", width=22)
-        self.cat_combo.pack(side=tk.LEFT, padx=4)
-        self.cat_combo.bind("<<ComboboxSelected>>", self._on_cat_change)
-
-        path_frame = tk.Frame(tab_save, bg=BG)
-        path_frame.pack(fill=tk.X, pady=(6, 14))
-        tk.Label(path_frame, text=tr("opt_save_folder"), bg=BG, fg=FG, font=("Segoe UI", 9), width=15, anchor=tk.W).pack(side=tk.LEFT)
         initial_canon = get_canonical_category_key(self.categories[0])
-        self.path_var = tk.StringVar(value=self.sm.get_category_path(initial_canon))
-        self.path_entry = tk.Entry(path_frame, textvariable=self.path_var, bg=ENTRY_BG, fg=FG, insertbackground=FG, relief=tk.SOLID, bd=1, font=("Segoe UI", 9))
-        self.path_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(4, 6))
-
-        self.btn_browse = create_modern_button(path_frame, "...", self._on_browse, kind="secondary", padx=8, pady=2, radius=6)
-        self.btn_browse.pack(side=tk.RIGHT)
+        self.path_var = tk.StringVar(value=self.cat_path_vars[initial_canon].get())
+        self.path_var.trace_add("write", lambda *_: self._sync_legacy_path_to_map())
+        if first_field is not None:
+            self._tab_first_focus["save_to"] = first_field
 
         # Temporary folder
-        sep = tk.Frame(tab_save, bg=BORDER, height=1)
-        sep.pack(fill=tk.X, pady=(0, 10))
+        self._make_section_header(tab, "opt_sec_temp_folder", bg=bg, scale=s, not_active=True)
+        card_temp = GlassCardBox(tab, padx=2, pady=4, radius=14, parent_bg=bg, fixed_height=42)
+        card_temp.pack(fill=tk.X)
 
-        tk.Label(tab_save, text=tr("opt_temp_dir_lbl"), bg=BG, fg=FG, font=("Segoe UI", 9, "bold")).pack(anchor=tk.W, pady=(0, 6))
-        temp_frame = tk.Frame(tab_save, bg=BG)
-        temp_frame.pack(fill=tk.X)
-        self.temp_var = tk.StringVar(value=self.sm.data.get("temp_dir", os.path.join(os.path.expanduser("~"), "AppData", "Local", "Temp")))
-        self.temp_entry = tk.Entry(temp_frame, textvariable=self.temp_var, bg=ENTRY_BG, fg=FG, insertbackground=FG, relief=tk.SOLID, bd=1, font=("Segoe UI", 9))
-        self.temp_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
-        self.btn_temp_browse = create_modern_button(temp_frame, "...", self._on_browse_temp, kind="secondary", padx=8, pady=2, radius=6)
+        default_temp = os.path.join(os.path.expanduser("~"), "AppData", "Local", "Temp")
+        self.temp_var = tk.StringVar(value=str(self.sm.data.get("temp_dir", default_temp) or default_temp))
+
+        trow = tk.Frame(card_temp.body, bg=card_bg, height=scale_px(32, scale=s))
+        trow.pack(fill=tk.X)
+        trow.pack_propagate(False)
+        tinner = tk.Frame(trow, bg=card_bg)
+        tinner.pack(fill=tk.BOTH, expand=True, padx=scale_px(10, scale=s), pady=scale_px(2, scale=s))
+
+        self.temp_field = GlassPathField(
+            tinner,
+            textvariable=self.temp_var,
+            height_px=28,
+            radius=8,
+            font=dialog_font(12, mono=True, scale=s),
+            parent_bg=card_bg,
+        )
+        self.temp_field.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, scale_px(8, scale=s)))
+        self.temp_entry = self.temp_field.entry
+
+        self.btn_temp_browse = RoundedButton(
+            tinner,
+            text="",
+            command=self._on_browse_temp,
+            kind="secondary",
+            icon="folder",
+            icon_size=scale_px(14, scale=s),
+            width=scale_px(28, scale=s),
+            height=scale_px(28, scale=s),
+            radius=scale_px(8, scale=s),
+            surface_rgba=(255, 255, 255, 18),
+            hover_rgba=(255, 255, 255, 28),
+            border_rgba=(255, 255, 255, 36),
+            specular=False,
+            tooltip=tr("opt_browse_tip"),
+        )
         self.btn_temp_browse.pack(side=tk.RIGHT)
+        self._browse_btns.append(self.btn_temp_browse)
 
-        # ---------------- TAB 4: KONEKSI (Connection) ----------------
-        tab_conn = tk.Frame(self.notebook, bg=BG, padx=16, pady=16)
-        self.notebook.add(tab_conn, text=tr("tab_connection"))
+    def _build_tab_connection(self, bg: str, s: float):
+        tab = tk.Frame(self.tab_content, bg=bg)
+        self._tab_frames["connection"] = tab
 
-        tk.Label(
-            tab_conn,
-            text=tr("opt_conn_type_lbl"),
-            bg=BG,
-            fg=FG,
-            font=("Segoe UI", 9, "bold"),
-        ).pack(anchor=tk.W, pady=(0, 6))
+        self._make_section_header(tab, "opt_sec_conn_type", bg=bg, scale=s, not_active=True)
 
         conn_types = tr("opt_conn_types")
-        if not isinstance(conn_types, (list, tuple)):
+        if not isinstance(conn_types, (list, tuple)) or len(conn_types) < 3:
             conn_types = [
-                "Kecepatan Tinggi: Sambungan Langsung (Ethernet/Kabel) / Wi-Fi / 4G",
-                "Kecepatan Sedang: 3G / ADSL",
-                "Kecepatan Rendah: Dial Up / VPN",
+                "Fast: Ethernet, Wi-Fi, 4G/5G",
+                "Medium: 3G, ADSL, busy network",
+                "Slow or unstable: VPN, weak signal",
             ]
-        conn_type_combo = ttk.Combobox(
-            tab_conn,
-            values=conn_types,
-            state="readonly",
+        self._conn_type_labels = list(conn_types)
+        saved_ctype = str(self.sm.data.get("connection_type", "high") or "high").lower()
+        ctype_idx = self._CONN_KEYS.index(saved_ctype) if saved_ctype in self._CONN_KEYS else 0
+        self.conn_type_var = tk.StringVar(value=self._conn_type_labels[ctype_idx])
+
+        self.conn_type_select = GlassSelectBox(
+            tab,
+            self.top,
+            textvariable=self.conn_type_var,
+            values=self._conn_type_labels,
+            on_select=lambda _v: self._update_conn_summary(),
+            width=676,
+            height=40,
+            radius=12,
+            parent_bg=bg,
         )
-        conn_type_combo.current(0)
-        conn_type_combo.pack(fill=tk.X, pady=(0, 12))
+        self.conn_type_select.pack(fill=tk.X)
+        self.conn_type_combo = self.conn_type_select.compat_proxy()
+        self._select_boxes.append(self.conn_type_select)
+        self._tab_first_focus["connection"] = self.conn_type_select
+
+        self.lbl_conn_summary = tk.Label(
+            tab,
+            text="",
+            bg=bg,
+            fg=THEME["text_muted"],
+            font=dialog_font(12, scale=s),
+            anchor=tk.W,
+        )
+        self.lbl_conn_summary.pack(anchor=tk.W, pady=(scale_px(8, scale=s), scale_px(16, scale=s)))
+        self._update_conn_summary()
+
+        self._make_section_header(tab, "opt_sec_max_conn", bg=bg, scale=s)
+
+        norm_conn = self._normalize_max_connections(self.sm.get_max_connections())
+        self.conn_var = tk.StringVar(value=norm_conn)
+        self.conn_selector = GlassSegmentedSelector(
+            tab,
+            values=self.conn_options,
+            textvariable=self.conn_var,
+            parent_bg=bg,
+            pad_px=3,
+            btn_height_px=30,
+            btn_min_w_px=60,
+            container_radius=12,
+            item_radius=9,
+        )
+        self.conn_selector.pack(anchor=tk.W)
 
         tk.Label(
-            tab_conn,
-            text=tr("opt_conn_max_lbl"),
-            bg=BG,
-            fg=FG,
-            font=("Segoe UI", 9, "bold"),
-        ).pack(anchor=tk.W, pady=(0, 6))
-
-        conn_frame = tk.Frame(tab_conn, bg=BG)
-        conn_frame.pack(fill=tk.X, pady=2)
-        cur_conn = str(self.sm.get_max_connections())
-        self.conn_var = tk.StringVar(value=cur_conn)
-        self.conn_combo = ttk.Combobox(conn_frame, textvariable=self.conn_var, values=self.conn_options, state="readonly", width=8)
-        self.conn_combo.pack(side=tk.LEFT, padx=(0, 8))
-        tk.Label(conn_frame, text=tr("opt_conn_channels"), bg=BG, fg=THEME["success"], font=("Segoe UI", 8, "italic")).pack(side=tk.LEFT)
-
-        tk.Label(
-            tab_conn,
+            tab,
             text=tr("opt_conn_note"),
-            bg=BG,
-            fg=THEME["text_tertiary"],
-            font=("Segoe UI", 8),
-        ).pack(anchor=tk.W, pady=(8, 0))
+            bg=bg,
+            fg=THEME["text_muted"],
+            font=dialog_font(12, scale=s),
+            anchor=tk.W,
+        ).pack(anchor=tk.W, pady=(scale_px(8, scale=s), 0))
+
+    def _update_conn_summary(self):
+        summaries = tr("opt_conn_summaries")
+        if not isinstance(summaries, (list, tuple)) or len(summaries) < 3:
+            summaries = [
+                "Timeout: 8 s connect / 15 s read · 3 retries · 0.3 s backoff",
+                "Timeout: 10 s connect / 30 s read · 5 retries · 0.75 s backoff",
+                "Timeout: 15 s connect / 60 s read · 8 retries · 1.5 s backoff",
+            ]
+        cur = self.conn_type_var.get()
+        idx = self._conn_type_labels.index(cur) if cur in self._conn_type_labels else 0
+        self.lbl_conn_summary.configure(text=summaries[idx])
+
+    def _step_tab(self, cur_key: str, delta: int):
+        if cur_key not in self._tab_order:
+            return "break"
+        try:
+            mark_focus_visible(self.top, True)
+        except Exception:
+            pass
+        nxt = self._tab_order[(self._tab_order.index(cur_key) + delta) % len(self._tab_order)]
+        self.select_tab(nxt, move_focus=True)
+        return "break"
+
+    def select_tab(self, tab_key: str, move_focus: bool = False):
+        if tab_key not in self._tab_frames:
+            return
+        for box in self._select_boxes:
+            try:
+                if box.is_popup_open():
+                    box.close_popup()
+            except Exception:
+                pass
+        self._active_tab = tab_key
+        for k, fr in self._tab_frames.items():
+            if k == tab_key:
+                fr.pack(fill=tk.BOTH, expand=True)
+            else:
+                fr.pack_forget()
+        for k, btn in self._tab_buttons.items():
+            btn.set_active(k == tab_key)
+        if move_focus and tab_key in self._tab_buttons:
+            try:
+                self._tab_buttons[tab_key].focus_set()
+            except Exception:
+                pass
+
+    def _sync_legacy_path_to_map(self):
+        if self._syncing_cat_path:
+            return
+        self._syncing_cat_path = True
+        try:
+            canon = get_canonical_category_key(self.cat_var.get())
+            if canon in self.cat_path_vars:
+                self.cat_path_vars[canon].set(self.path_var.get())
+        finally:
+            self._syncing_cat_path = False
 
     def _on_cat_change(self, event=None):
-        cat_disp = self.cat_var.get()
-        canon_cat = get_canonical_category_key(cat_disp)
-        self.path_var.set(self.sm.get_category_path(canon_cat))
+        self._syncing_cat_path = True
+        try:
+            canon = get_canonical_category_key(self.cat_var.get())
+            if canon in self.cat_path_vars:
+                self.path_var.set(self.cat_path_vars[canon].get())
+        finally:
+            self._syncing_cat_path = False
 
-    def _on_browse(self):
+    def _on_browse_category(self, canon_key: str):
         try:
             self.top.grab_release()
         except Exception:
             pass
-
-        initial_dir = self.path_var.get().strip() or os.path.expanduser("~/Downloads")
-        chosen = filedialog.askdirectory(parent=self.top, initialdir=initial_dir, title=tr("opt_browse_cat_title"))
-
+        cur = self.cat_path_vars[canon_key].get().strip() or os.path.expanduser("~/Downloads")
+        chosen = filedialog.askdirectory(parent=self.top, initialdir=cur, title=tr("opt_browse_cat_title"))
         try:
             self.top.grab_set()
             self.top.lift()
             self.top.focus_force()
         except Exception:
             pass
-
         if chosen:
             chosen = os.path.abspath(chosen)
-            self.path_var.set(chosen)
+            self.cat_path_vars[canon_key].set(chosen)
+            if get_canonical_category_key(self.cat_var.get()) == canon_key:
+                self._syncing_cat_path = True
+                try:
+                    self.path_var.set(chosen)
+                finally:
+                    self._syncing_cat_path = False
+
+    def _on_browse(self):
+        canon = get_canonical_category_key(self.cat_var.get())
+        self._on_browse_category(canon)
 
     def _on_browse_temp(self):
+        try:
+            self.top.grab_release()
+        except Exception:
+            pass
         initial = self.temp_var.get().strip() or os.path.expanduser("~/AppData/Local/Temp")
         chosen = filedialog.askdirectory(parent=self.top, initialdir=initial, title=tr("opt_browse_temp_title"))
+        try:
+            self.top.grab_set()
+            self.top.lift()
+            self.top.focus_force()
+        except Exception:
+            pass
         if chosen:
             self.temp_var.set(os.path.abspath(chosen))
 
     def _focus_first_widget(self):
-        """Set focus to the first focusable widget in the dialog."""
-        def find_first_focusable(w):
-            if hasattr(w, 'winfo_children'):
-                for c in w.winfo_children():
-                    result = find_first_focusable(c)
-                    if result:
-                        return result
+        active_btn = self._tab_buttons.get(self._active_tab)
+        if active_btn is not None:
+            set_programmatic_focus(self.top, active_btn)
+
+    def _handle_escape(self):
+        for box in self._select_boxes:
             try:
-                if w.winfo_class() in ('Entry', 'Combobox', 'Checkbutton', 'Button', 'Notebook'):
-                    if str(w.cget('takefocus')) in ('1', 'True', 'true') or w.winfo_class() == 'Notebook':
-                        return w
+                if box.is_popup_open():
+                    box.close_popup()
+                    return
             except Exception:
                 pass
-            return None
-        
-        first = find_first_focusable(self.top)
-        if first:
-            first.focus_set()
+        self._on_cancel()
+
+    def _handle_enter(self):
+        self._on_save()
+
+    def _on_cancel(self):
+        try:
+            self.top.grab_release()
+        except Exception:
+            pass
+        self.top.destroy()
 
     def _on_save(self):
-        cat_disp = self.cat_var.get()
-        canon_cat = get_canonical_category_key(cat_disp)
-        p = self.path_var.get().strip()
-        if p:
-            self.sm.set_category_path(canon_cat, os.path.abspath(p))
+        # Save all 7 category folders cleanly
+        for canon_cat, pvar in self.cat_path_vars.items():
+            p = pvar.get().strip()
+            if p:
+                self.sm.set_category_path(canon_cat, os.path.abspath(p))
 
-        # Save connection limit
+        # Save normalized max parallel connections
         try:
-            val = int(self.conn_var.get())
+            val = int(self._normalize_max_connections(self.conn_var.get()))
             self.sm.set_max_connections(val)
         except Exception:
             pass
 
-        # Save browser integration, autorun, tray and system settings
+        # Save connection type preset key ("high" / "medium" / "low")
+        try:
+            chosen_ct = self.conn_type_var.get()
+            ct_idx = self._conn_type_labels.index(chosen_ct) if chosen_ct in self._conn_type_labels else 0
+            self.sm.data["connection_type"] = self._CONN_KEYS[ct_idx]
+        except Exception:
+            self.sm.data["connection_type"] = "high"
+
+        # Save browser integration, autorun, tray, appearance, and system settings
         try:
             chosen_l = self.lang_var.get().strip().lower()
             new_lang = "en" if "english" in chosen_l else "id"
@@ -3222,7 +3687,7 @@ class OptionsDialog:
             self.sm.data["monitor_clipboard"] = bool(self.cb_clipboard_var.get())
             self.sm.data["reduced_motion"] = bool(self.cb_reduced_motion_var.get())
             self.sm.data["opaque_mode"] = bool(self.cb_opaque_mode_var.get())
-            self.sm.data["file_types"] = self.exts_entry.get("1.0", tk.END).strip()
+            self.sm.data["file_types"] = self.exts_box.get_text()
             self.sm.data["exceptions"] = self.exceptions_var.get().strip()
             self.sm.data["temp_dir"] = self.temp_var.get().strip()
             self.sm._save()
@@ -3232,4 +3697,8 @@ class OptionsDialog:
         except Exception:
             pass
 
+        try:
+            self.top.grab_release()
+        except Exception:
+            pass
         self.top.destroy()
