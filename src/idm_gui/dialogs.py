@@ -1347,7 +1347,6 @@ class AddUrlDialog:
     def close(self):
         self._on_cancel()
 
-
 def _format_source_display(url: str) -> str:
     """Formats download source without scheme prefix for compact header subtitle."""
     raw = str(url or "").strip()
@@ -1403,6 +1402,10 @@ class DownloadProgressDialog:
         self.cb_disconnect_var = tk.BooleanVar(master=self.parent, value=False)
 
         self._ext_tile_photo: Optional[Any] = None
+        self._state_key: str = "receiving"
+        self._last_more_conns: int = 0
+        self._last_progress_args: Optional[tuple[int, int, float, Optional[list[dict]]]] = None
+        self._metric_caption_lbls: list[tuple[tk.Label, str]] = []
         self._build_ui()
 
     def _status_pill_tokens(self, state_key: str) -> tuple[str, str, str]:
@@ -1616,7 +1619,7 @@ class DownloadProgressDialog:
         metrics_row.columnconfigure(3, minsize=scale_px(10, scale=s))
         metrics_row.columnconfigure(4, weight=1, uniform="mcard")
 
-        def _make_metric_card(col: int, caption: str, val_text: str) -> tk.Label:
+        def _make_metric_card(col: int, caption_key: str, val_text: str) -> tk.Label:
             card = GlassCardBox(
                 metrics_row,
                 padx=14,
@@ -1628,9 +1631,9 @@ class DownloadProgressDialog:
             )
             card.grid(row=0, column=col, sticky=tk.EW)
             cbg = self._pal["card"]
-            tk.Label(
+            cap_lbl = tk.Label(
                 card.body,
-                text=caption,
+                text=tr(caption_key),
                 bg=cbg,
                 fg=fg_muted,
                 font=self._metric_lbl_font,
@@ -1638,7 +1641,9 @@ class DownloadProgressDialog:
                 padx=0,
                 pady=0,
                 bd=0,
-            ).pack(fill=tk.X)
+            )
+            cap_lbl.pack(fill=tk.X)
+            self._metric_caption_lbls.append((cap_lbl, caption_key))
             val_lbl = tk.Label(
                 card.body,
                 text=val_text,
@@ -1653,9 +1658,9 @@ class DownloadProgressDialog:
             val_lbl.pack(fill=tk.X, pady=(scale_px(4, scale=s), 0))
             return val_lbl
 
-        self.lbl_speed = _make_metric_card(0, tr("prog_metric_speed"), "412 KB/s" if self.preview_demo else f"0 B/{tr('prog_sec_unit')}")
-        self.lbl_eta = _make_metric_card(2, tr("prog_metric_eta"), "~2 s" if self.preview_demo else tr("prog_calculating"))
-        self.lbl_connections = _make_metric_card(4, tr("prog_metric_conns"), "32" if self.preview_demo else str(self.parts))
+        self.lbl_speed = _make_metric_card(0, "prog_metric_speed", "412 KB/s" if self.preview_demo else f"0 B/{tr('prog_sec_unit')}")
+        self.lbl_eta = _make_metric_card(2, "prog_metric_eta", "~2 s" if self.preview_demo else tr("prog_calculating"))
+        self.lbl_connections = _make_metric_card(4, "prog_metric_conns", "32" if self.preview_demo else str(self.parts))
 
         # 4. Segmented Tab Bar (Status | Speed limit | When done)
         tab_bar = tk.Frame(self._body_wrap, bg=bg, bd=0, highlightthickness=0)
@@ -1684,7 +1689,7 @@ class DownloadProgressDialog:
         resume_row.grid(row=0, column=0, sticky=tk.EW, pady=(0, scale_px(20, scale=s)))
         resume_row.columnconfigure(0, weight=1)
 
-        tk.Label(
+        self.lbl_resume_label = tk.Label(
             resume_row,
             text=tr("prog_resume_label"),
             bg=bg,
@@ -1694,7 +1699,8 @@ class DownloadProgressDialog:
             padx=0,
             pady=0,
             bd=0,
-        ).grid(row=0, column=0, sticky=tk.W)
+        )
+        self.lbl_resume_label.grid(row=0, column=0, sticky=tk.W)
 
         if self.preview_demo or self.resume_supported is True:
             res_state, res_txt = "yes", tr("prog_yes")
@@ -1722,7 +1728,7 @@ class DownloadProgressDialog:
         conn_hdr.grid(row=1, column=0, sticky=tk.EW, pady=(0, scale_px(8, scale=s)))
         conn_hdr.columnconfigure(0, weight=1)
 
-        tk.Label(
+        self.lbl_connections_heading = tk.Label(
             conn_hdr,
             text=tr("prog_connections_heading"),
             bg=bg,
@@ -1732,7 +1738,8 @@ class DownloadProgressDialog:
             padx=0,
             pady=0,
             bd=0,
-        ).grid(row=0, column=0, sticky=tk.W)
+        )
+        self.lbl_connections_heading.grid(row=0, column=0, sticky=tk.W)
 
         self.btn_toggle = create_modern_button(
             conn_hdr,
@@ -1797,7 +1804,7 @@ class DownloadProgressDialog:
         self.tab2_frame = tk.Frame(self.tab_container, bg=bg, bd=0, highlightthickness=0)
         t2_card = GlassCardBox(self.tab2_frame, padx=16, pady=14, radius=12, parent_bg=bg)
         t2_card.pack(fill=tk.X, pady=(0, scale_px(12, scale=s)))
-        tk.Checkbutton(
+        self.chk_speed_limit = tk.Checkbutton(
             t2_card.body,
             text=tr("prog_limiter_enable"),
             variable=self.speed_limit_enabled_var,
@@ -1808,10 +1815,12 @@ class DownloadProgressDialog:
             activebackground=cbg,
             activeforeground=fg,
             font=self._btn_font,
-        ).pack(anchor=tk.W, pady=(0, scale_px(10, scale=s)))
+        )
+        self.chk_speed_limit.pack(anchor=tk.W, pady=(0, scale_px(10, scale=s)))
         rate_box = tk.Frame(t2_card.body, bg=cbg)
         rate_box.pack(fill=tk.X, pady=(0, scale_px(8, scale=s)))
-        tk.Label(rate_box, text=tr("prog_limiter_max"), bg=cbg, fg=fg_sec, font=self._row_font).pack(side=tk.LEFT, padx=(0, 8))
+        self.lbl_speed_limit_max = tk.Label(rate_box, text=tr("prog_limiter_max"), bg=cbg, fg=fg_sec, font=self._row_font)
+        self.lbl_speed_limit_max.pack(side=tk.LEFT, padx=(0, 8))
         self.entry_speed_limit = tk.Entry(
             rate_box,
             textvariable=self.speed_limit_val_var,
@@ -1825,7 +1834,8 @@ class DownloadProgressDialog:
         )
         self.entry_speed_limit.pack(side=tk.LEFT, padx=(0, 6))
         self.entry_speed_limit.bind("<KeyRelease>", lambda _e: self._apply_speed_limit())
-        tk.Label(rate_box, text=tr("prog_unit_kbs"), bg=cbg, fg=fg, font=self._row_font).pack(side=tk.LEFT)
+        self.lbl_speed_limit_unit = tk.Label(rate_box, text=tr("prog_unit_kbs"), bg=cbg, fg=fg, font=self._row_font)
+        self.lbl_speed_limit_unit.pack(side=tk.LEFT)
         presets_row = tk.Frame(t2_card.body, bg=cbg)
         presets_row.pack(fill=tk.X, pady=(scale_px(4, scale=s), 0))
         for preset_kb, label_text in [(256, "256 KB/s"), (512, "512 KB/s"), (1024, "1 MB/s"), (2048, "2 MB/s")]:
@@ -1836,8 +1846,9 @@ class DownloadProgressDialog:
         self.tab3_frame = tk.Frame(self.tab_container, bg=bg, bd=0, highlightthickness=0)
         t3_card = GlassCardBox(self.tab3_frame, padx=16, pady=14, radius=12, parent_bg=bg)
         t3_card.pack(fill=tk.X)
-        tk.Label(t3_card.body, text=tr("prog_auto_actions"), bg=cbg, fg=fg, font=self._btn_font).pack(anchor=tk.W, pady=(0, scale_px(8, scale=s)))
-        tk.Checkbutton(
+        self.lbl_auto_actions = tk.Label(t3_card.body, text=tr("prog_auto_actions"), bg=cbg, fg=fg, font=self._btn_font)
+        self.lbl_auto_actions.pack(anchor=tk.W, pady=(0, scale_px(8, scale=s)))
+        self.chk_auto_close = tk.Checkbutton(
             t3_card.body,
             text=tr("prog_auto_close"),
             variable=self.cb_auto_close_var,
@@ -1847,7 +1858,8 @@ class DownloadProgressDialog:
             activebackground=cbg,
             activeforeground=fg,
             font=self._row_font,
-        ).pack(anchor=tk.W, pady=3)
+        )
+        self.chk_auto_close.pack(anchor=tk.W, pady=3)
 
         # 6. Hairline Divider + Footer Bar (Saving to <folder> + Pause | Cancel)
         tk.Frame(self._root_panel, bg=self._pal["divider"], height=1).grid(row=1, column=0, sticky=tk.EW)
@@ -1968,6 +1980,7 @@ class DownloadProgressDialog:
         self.conn_table.set_rows(rows, reset_scroll=True)
 
     def _on_table_scroll_hint(self, _offset: int, more_below: int):
+        self._last_more_conns = int(more_below or 0)
         if not hasattr(self, "lbl_more_conns"):
             return
         if more_below > 0:
@@ -2032,6 +2045,22 @@ class DownloadProgressDialog:
         if self.on_speed_limit_change:
             self.on_speed_limit_change(limit_bps)
 
+    def set_status_state(self, state_key: str, error_text: Optional[str] = None):
+        """Updates the status pill styling/text and remembers active semantic state for re-translation."""
+        self._state_key = state_key if state_key in ("receiving", "paused", "failed", "completed") else "receiving"
+        p_fill, p_bd, p_fg = self._status_pill_tokens(self._state_key)
+        status_key_map = {
+            "receiving": "prog_status_receiving",
+            "paused": "prog_status_paused",
+            "failed": "prog_status_failed",
+            "completed": "prog_status_completed",
+        }
+        txt = tr(status_key_map[self._state_key])
+        if self._state_key == "failed" and error_text:
+            txt = f"{txt}: {error_text}"
+        if hasattr(self, "status_badge"):
+            self.status_badge.config(text=txt, fill=p_fill, border=p_bd, fg=p_fg)
+
     def _on_pause_click(self):
         pause_labels = ("Jeda", "Pause", tr("tb_pause"), tr("prog_pause"))
         resume_labels = ("Lanjutkan", "Resume", tr("tb_resume"), tr("prog_resume"))
@@ -2039,14 +2068,12 @@ class DownloadProgressDialog:
             if hasattr(self, "on_resume") and self.on_resume:
                 self.on_resume(self.task_id)
             self.btn_pause.config(text=tr("prog_pause"), icon="pause")
-            p_fill, p_bd, p_fg = self._status_pill_tokens("receiving")
-            self.status_badge.config(text=tr("prog_status_receiving"), fill=p_fill, border=p_bd, fg=p_fg)
+            self.set_status_state("receiving")
         else:
             if self.on_pause:
                 self.on_pause(self.task_id)
             self.btn_pause.config(text=tr("prog_resume"), icon="resume")
-            p_fill, p_bd, p_fg = self._status_pill_tokens("paused")
-            self.status_badge.config(text=tr("prog_status_paused"), fill=p_fill, border=p_bd, fg=p_fg)
+            self.set_status_state("paused")
             self.lbl_speed.config(text=f"0 B/{tr('prog_sec_unit')}")
             self.lbl_eta.config(text=tr("prog_status_paused"))
 
@@ -2063,6 +2090,7 @@ class DownloadProgressDialog:
         part_progress: Optional[list[dict]] = None,
     ):
         try:
+            self._last_progress_args = (bytes_downloaded, total_bytes, speed_bps, part_progress)
             resume_labels = ("Lanjutkan", "Resume", tr("tb_resume"), tr("prog_resume"))
             if self.btn_pause.cget("text") in resume_labels:
                 return
@@ -2084,6 +2112,7 @@ class DownloadProgressDialog:
                 self.lbl_eta.config(text=f"~{format_time_left(rem_sec)}")
             elif pct >= 100.0 and total_bytes > 0:
                 self.lbl_eta.config(text=tr("prog_status_completed"))
+                self.set_status_state("completed")
 
             self.progress_bar.set_progress(pct / 100.0)
 
@@ -2133,6 +2162,77 @@ class DownloadProgressDialog:
             self.lbl_connections.config(text=str(len(rows)))
         except Exception:
             pass
+
+    def refresh_language(self):
+        """Re-translates all live labels, tabs, table headers, badges, and buttons."""
+        try:
+            if not self.top.winfo_exists():
+                return
+        except Exception:
+            return
+        self.set_status_state(getattr(self, "_state_key", "receiving"))
+        for lbl, cap_key in getattr(self, "_metric_caption_lbls", []):
+            lbl.config(text=tr(cap_key))
+        self.lbl_tab1.config(text=tr("prog_pill_tab_status"))
+        self.lbl_tab2.config(text=tr("prog_pill_tab_limiter"))
+        self.lbl_tab3.config(text=tr("prog_pill_tab_options"))
+        if hasattr(self, "lbl_resume_label"):
+            self.lbl_resume_label.config(text=tr("prog_resume_label"))
+        if hasattr(self, "resume_badge"):
+            if self.preview_demo or self.resume_supported is True:
+                res_state, res_txt = "yes", tr("prog_yes")
+            elif self.resume_supported is False:
+                res_state, res_txt = "no", tr("prog_no")
+            else:
+                res_state, res_txt = "checking", tr("prog_resume_checking")
+            r_fill, r_bd, r_fg = self._status_pill_tokens(res_state)
+            self.resume_badge.config(text=res_txt, fill=r_fill, border=r_bd, fg=r_fg)
+        if hasattr(self, "lbl_connections_heading"):
+            self.lbl_connections_heading.config(text=tr("prog_connections_heading"))
+        self.btn_toggle.config(text=tr("prog_toggle_hide") if self.show_details else tr("prog_toggle_show"))
+        self.conn_table.set_headers((tr("prog_tbl_name"), tr("prog_tbl_progress"), tr("prog_tbl_size"), tr("prog_tbl_status")))
+        if hasattr(self, "chk_speed_limit"):
+            self.chk_speed_limit.config(text=tr("prog_limiter_enable"))
+        if hasattr(self, "lbl_speed_limit_max"):
+            self.lbl_speed_limit_max.config(text=tr("prog_limiter_max"))
+        if hasattr(self, "lbl_speed_limit_unit"):
+            self.lbl_speed_limit_unit.config(text=tr("prog_unit_kbs"))
+        if hasattr(self, "lbl_speed_limit_status"):
+            if not self.speed_limit_enabled_var.get():
+                self.lbl_speed_limit_status.config(text=tr("prog_limiter_status_off"))
+            else:
+                try:
+                    rate_kb = max(1, int(self.speed_limit_val_var.get().strip()))
+                except Exception:
+                    rate_kb = 512
+                self.lbl_speed_limit_status.config(text=tr("prog_limiter_status_on", rate=rate_kb))
+        if hasattr(self, "lbl_auto_actions"):
+            self.lbl_auto_actions.config(text=tr("prog_auto_actions"))
+        if hasattr(self, "chk_auto_close"):
+            self.chk_auto_close.config(text=tr("prog_auto_close"))
+
+        is_paused = getattr(self, "_state_key", "receiving") == "paused"
+        self.btn_pause.config(text=tr("prog_resume") if is_paused else tr("prog_pause"), icon="resume" if is_paused else "pause")
+        self.btn_cancel.config(text=tr("prog_cancel"))
+        if self._last_progress_args is not None and not is_paused:
+            self.update_progress(*self._last_progress_args)
+        else:
+            if is_paused:
+                self.lbl_speed.config(text=f"0 B/{tr('prog_sec_unit')}")
+                self.lbl_eta.config(text=tr("prog_status_paused"))
+            else:
+                if self.preview_demo:
+                    self.lbl_downloaded.config(text=tr("prog_of_total", dl="361.3 KB", tot="950.67 KB"))
+                elif self.total_bytes > 0:
+                    self.lbl_downloaded.config(text=tr("prog_of_total", dl="0 B", tot=format_size_id(self.total_bytes)))
+                else:
+                    self.lbl_downloaded.config(text="0 B")
+                self.lbl_speed.config(text="412 KB/s" if self.preview_demo else f"0 B/{tr('prog_sec_unit')}")
+                self.lbl_eta.config(text="~2 s" if self.preview_demo else tr("prog_calculating"))
+            self._seed_initial_rows()
+        if getattr(self, "_last_more_conns", 0) > 0:
+            self._on_table_scroll_hint(0, self._last_more_conns)
+        self._fit_header_texts()
 
     def close(self):
         try:
@@ -2311,7 +2411,7 @@ class DownloadCompleteDialog:
         self._chk_canvas.grid(row=0, column=0, rowspan=2, padx=(0, scale_px(14, scale=s)), sticky=tk.W)
         self._draw_check_badge(badge_sz)
 
-        tk.Label(
+        self.lbl_header = tk.Label(
             hdr,
             text=tr("complete_header"),
             bg=bg,
@@ -2321,9 +2421,10 @@ class DownloadCompleteDialog:
             padx=0,
             pady=0,
             bd=0,
-        ).grid(row=0, column=1, sticky=tk.SW)
+        )
+        self.lbl_header.grid(row=0, column=1, sticky=tk.SW)
 
-        tk.Label(
+        self.lbl_subtitle = tk.Label(
             hdr,
             text=tr("complete_subtitle"),
             bg=bg,
@@ -2333,7 +2434,8 @@ class DownloadCompleteDialog:
             padx=0,
             pady=0,
             bd=0,
-        ).grid(row=1, column=1, sticky=tk.NW, pady=(scale_px(1, scale=s), 0))
+        )
+        self.lbl_subtitle.grid(row=1, column=1, sticky=tk.NW, pady=(scale_px(1, scale=s), 0))
 
         self._queue_badge = GlassPillBadge(
             hdr,
@@ -2718,6 +2820,27 @@ class DownloadCompleteDialog:
             except Exception:
                 pass
         self.close()
+
+    def refresh_language(self):
+        """Re-translates completion modal texts, queue badge, buttons, and layout cleanly."""
+        try:
+            if not self.top.winfo_exists():
+                return
+        except Exception:
+            return
+        self.top.title(tr("complete_title"))
+        if hasattr(self, "lbl_header"):
+            self.lbl_header.config(text=tr("complete_header"))
+        if hasattr(self, "lbl_subtitle"):
+            self.lbl_subtitle.config(text=tr("complete_subtitle"))
+        self.lbl_size.config(text=format_size_id(self.total_bytes))
+        self.cb_dont_show.config(text=tr("complete_dont_show"))
+        self.btn_folder.config(text=tr("complete_open_folder"))
+        self.btn_open.config(text=tr("complete_open_file"))
+        self._sync_queue_controls()
+        self._sync_file_existence_state()
+        self._fit_card_labels()
+        self._fit_window_height()
 
     def close(self):
         if getattr(self, "_closing", False):

@@ -822,7 +822,7 @@ def paint_details_surface(
             cur_y += kv_step
 
         cur_y += (2 if ultra_v else (4 if compact_v else 8))
-        canvas.itemconfigure(it["multi_hint"], state="hidden")
+        canvas.itemconfigure(it["multi_hint"], state="hidden", text="")
 
         # SOURCE label + Copied badge + Sunken box with wrapped monospace URL
         canvas.coords(it["src_hdr"], in_x, cur_y)
@@ -946,8 +946,10 @@ def paint_details_surface(
         else:
             canvas.itemconfigure(it["hero_status"], state="hidden")
 
-        for k_hide in ("prog_trough", "prog_fill", "prog_sub", "src_hdr", "copied_badge", "src_box", "src_txt", "btn_copy"):
+        for k_hide in ("prog_trough", "prog_fill", "src_box", "btn_copy"):
             canvas.itemconfigure(it[k_hide], state="hidden")
+        for k_hide_txt in ("prog_sub", "src_hdr", "copied_badge", "src_txt"):
+            canvas.itemconfigure(it[k_hide_txt], state="hidden", text="")
 
         cur_y += tile_sz + (8 if ultra_v else (12 if compact_v else 18))
         canvas.coords(it["div_line"], in_x, cur_y, in_x + in_w, cur_y)
@@ -967,8 +969,8 @@ def paint_details_surface(
                 canvas.itemconfigure(it["kv_vals"][idx], text=kv, fill=_fade_hex(THEME["text_primary"], a), state="normal")
                 cur_y += (17 if ultra_v else (20 if compact_v else 26))
             else:
-                canvas.itemconfigure(it["kv_lbls"][idx], state="hidden")
-                canvas.itemconfigure(it["kv_vals"][idx], state="hidden")
+                canvas.itemconfigure(it["kv_lbls"][idx], state="hidden", text="")
+                canvas.itemconfigure(it["kv_vals"][idx], state="hidden", text="")
 
         cur_y += (4 if ultra_v else 6)
         f_hint = _get_font(canvas, state, (FONT_FAMILY, 9), dpi=dpi)

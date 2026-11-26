@@ -1,4 +1,5 @@
 import ctypes
+import logging
 import os
 import re
 import sys
@@ -680,6 +681,9 @@ def _render_panel_glass_bg(
     except Exception:
         setattr(canvas, cache_attr, None)
         return False
+
+
+logger = logging.getLogger(__name__)
 
 
 def _apply_canvas_glass_backdrop(canvas: tk.Canvas, tint_rgba: tuple[int, int, int, int] = GLASS_FILL_RGBA) -> bool:
@@ -4482,6 +4486,27 @@ class _WindowResizeOverlay:
         if win_w >= 100 and win_h >= 100:
             self.render(win_w, win_h)
 
+    def invalidate_text_caches(self):
+        """Drops cached text/button bitmaps & table/details state after language change."""
+        fb = getattr(self, "_fallback_pil_cache", None)
+        if isinstance(fb, dict):
+            fb.clear()
+        self._dyn_btn_photos.clear()
+        self._crop_sigs.clear()
+        self._fit_cache.clear()
+        self._raw_measure.clear()
+        self._pre_det_pil = None
+        self._pre_det_photo = None
+        self._det_ov_state.pop("static_sig", None)
+        if self.active and self._tbl_ov_state:
+            try:
+                self.canvas.delete("ov_tbl_fg")
+            except Exception:
+                pass
+            self._tbl_ov_state.clear()
+        if self.active and self._items:
+            self.sync_live()
+
     def begin_or_update(self, win_w: int, win_h: int):
         if win_w < 100 or win_h < 100:
             return
@@ -5502,6 +5527,7 @@ class IDMGUIApp:
         self.engine = DownloadEngine()
         self.queue = DownloadQueue()
         self.settings = settings
+        self._active_lang: str = self.settings.get_language()
         if not os.environ.get("PYTEST_CURRENT_TEST"):
             try:
                 self.queue.load_from_file(self.settings.get_tasks_filepath())
@@ -7402,9 +7428,10 @@ class IDMGUIApp:
         self._sync_contextual_toolbar(allow_animate=True)
 
     def _on_options_saved(self, new_lang: str):
-        cur_l = getattr(self, "_active_lang", None) or self.settings.get_language()
-        if new_lang != cur_l:
-            self.set_language(new_lang)
+        target_lang = new_lang if new_lang in ("id", "en") else self.settings.get_language()
+        prev_lang = getattr(self, "_active_lang", None)
+        if target_lang != prev_lang:
+            self.apply_language(target_lang)
         self.refresh_theme_surfaces()
 
     def refresh_theme_surfaces(self):
@@ -7563,10 +7590,13 @@ class IDMGUIApp:
         if task_id in self.progress_dialogs:
             try:
                 dlg = self.progress_dialogs[task_id]
-                dlg.lbl_status.config(text="Status: Dijeda (Paused)")
-                dlg.lbl_speed.config(text="0 B/detik")
-                dlg.lbl_eta.config(text="Dijeda")
-                dlg.btn_pause.config(text="Lanjutkan")
+                if hasattr(dlg, "set_status_state"):
+                    dlg.set_status_state("paused")
+                else:
+                    dlg.lbl_status.config(text=tr("prog_status_paused"))
+                dlg.lbl_speed.config(text=f"0 B/{tr('prog_sec_unit')}")
+                dlg.lbl_eta.config(text=tr("prog_status_paused"))
+                dlg.btn_pause.config(text=tr("prog_resume"), icon="resume")
             except Exception:
                 pass
         self._notify_task_state_changed()
@@ -7579,8 +7609,11 @@ class IDMGUIApp:
             dlg = self.progress_dialogs.get(task_id)
             if dlg:
                 try:
-                    dlg.btn_pause.config(text="Jeda")
-                    dlg.lbl_status.config(text="Status: Menerima data...")
+                    dlg.btn_pause.config(text=tr("prog_pause"), icon="pause")
+                    if hasattr(dlg, "set_status_state"):
+                        dlg.set_status_state("receiving")
+                    else:
+                        dlg.lbl_status.config(text=tr("prog_status_receiving"))
                 except Exception:
                     pass
             conns = settings.get_max_connections()
@@ -7871,7 +7904,12 @@ class IDMGUIApp:
                 except DownloadAborted:
                     self.task_speeds[task_id] = 0.0
                     if task.status == TaskStatus.PAUSED and progress_dlg:
-                        self.root.after(0, lambda: progress_dlg.lbl_status.config(text=f"{tr('status_paused')}"))
+                        def _mark_paused(d=progress_dlg):
+                            if hasattr(d, "set_status_state"):
+                                d.set_status_state("paused")
+                            else:
+                                d.lbl_status.config(text=f"{tr('status_paused')}")
+                        self.root.after(0, _mark_paused)
                     return
                 except Exception as e:
                     if stop_event.is_set() or task.status in (TaskStatus.PAUSED, TaskStatus.CANCELLED):
@@ -7882,7 +7920,12 @@ class IDMGUIApp:
                     self.task_speeds[task_id] = 0.0
                     self._notify_task_state_changed()
                     if progress_dlg:
-                        self.root.after(0, lambda: progress_dlg.lbl_status.config(text=f"{tr('status_failed')}: {e}"))
+                        def _mark_failed(d=progress_dlg, err=str(e)):
+                            if hasattr(d, "set_status_state"):
+                                d.set_status_state("failed", err)
+                            else:
+                                d.lbl_status.config(text=f"{tr('status_failed')}: {err}")
+                        self.root.after(0, _mark_failed)
             else:
                 req_headers = dict(self.task_headers.get(task_id) or {})
                 if any(k in task.url for k in ["tiktokcdn.com", "byteoversea.com", "ibytedtos.com"]) or "tiktok.com" in referer:
@@ -7905,7 +7948,12 @@ class IDMGUIApp:
                 if stop_event.is_set() or task.status in (TaskStatus.PAUSED, TaskStatus.CANCELLED) or (not res.success and "stopped" in (res.error or "").lower()):
                     self.task_speeds[task_id] = 0.0
                     if task.status == TaskStatus.PAUSED and progress_dlg:
-                        self.root.after(0, lambda: progress_dlg.lbl_status.config(text=f"{tr('status_paused')}"))
+                        def _mark_paused_http(d=progress_dlg):
+                            if hasattr(d, "set_status_state"):
+                                d.set_status_state("paused")
+                            else:
+                                d.lbl_status.config(text=f"{tr('status_paused')}")
+                        self.root.after(0, _mark_paused_http)
                     return
 
                 if res.success:
@@ -7920,7 +7968,12 @@ class IDMGUIApp:
                     self.task_speeds[task_id] = 0.0
                     self._notify_task_state_changed()
                     if progress_dlg:
-                        self.root.after(0, lambda: progress_dlg.lbl_status.config(text=f"{tr('status_failed')}: {res.error}"))
+                        def _mark_failed_http(d=progress_dlg, err=str(res.error)):
+                            if hasattr(d, "set_status_state"):
+                                d.set_status_state("failed", err)
+                            else:
+                                d.lbl_status.config(text=f"{tr('status_failed')}: {err}")
+                        self.root.after(0, _mark_failed_http)
 
         th = threading.Thread(target=worker, daemon=True)
         self.active_threads[task_id] = th
@@ -9300,126 +9353,200 @@ class IDMGUIApp:
             ):
                 self._commit_sidebar_real_layout(show_sidebar=True, target_w=target_w)
 
-    def set_language(self, lang: str):
-        """Sets the application language ('id' or 'en') and dynamically updates UI strings."""
-        self._active_lang = lang
-        self.settings.set_language(lang)
-        self.root.title(tr("app_name"))
+    def apply_language(self, lang: str):
+        """Applies language ('id' or 'en') across every live window, widget, canvas cache, overlay, and open dialog.
 
-        # 1. Update menu
-        self._build_menu()
-        self._build_context_menu()
-
-        # Update system tray menu
-        new_m = self._build_tray_menu()
-        if hasattr(self, "tray_icon") and self.tray_icon and new_m:
-            try:
-                self.tray_icon.menu = new_m
-            except Exception:
-                pass
-
-        # 2. Update header, search & contextual toolbar buttons
+        Expects settings to hold the target language (though ensures runtime alignment without redundant disk writes
+        if already saved). Each UI section is isolated in its own try/except so a single component failure cannot
+        abort subsequent components. Transient dialogs (AddUrlDialog / DownloadInfoDialog) read active language via
+        tr() / settings.get_language() whenever opened.
+        """
+        norm_lang = "en" if str(lang or "").lower() == "en" else "id"
+        self._active_lang = norm_lang
         try:
+            if self.settings.get_language() != norm_lang:
+                self.settings.set_language(norm_lang)
+        except Exception:
+            logger.exception("apply_language(%s): failed ensuring settings language", norm_lang)
+
+        def _step(name: str, fn):
+            try:
+                fn()
+            except Exception:
+                logger.exception("apply_language(%s): section '%s' failed", norm_lang, name)
+
+        # 1. Window title
+        _step("window_title", lambda: self.root.title(tr("app_name", lang=norm_lang)))
+
+        # 2. Menubar & table context menu
+        def _upd_menus():
+            self._build_menu()
+            self._build_context_menu()
+
+        _step("menus", _upd_menus)
+
+        # 3. System tray menu
+        def _upd_tray():
+            new_m = self._build_tray_menu()
+            if hasattr(self, "tray_icon") and self.tray_icon and new_m:
+                self.tray_icon.menu = new_m
+
+        _step("tray_menu", _upd_tray)
+
+        # 4. Header, search placeholder, compact toolbar & tooltips
+        def _upd_header_and_toolbar():
             if hasattr(self, "lbl_page_title") and self.lbl_page_title:
                 self.lbl_page_title.config(text=self._get_page_title_for_key(self.active_category_filter))
-            self.btn_add.config(text=tr("tb_add_url"), tooltip=tr("tip_add"))
-            self.btn_opts.config(text="", tooltip=tr("tip_settings"))
-            self._sync_contextual_toolbar(allow_animate=False)
+            if hasattr(self, "btn_add") and self.btn_add:
+                self.btn_add.config(text=tr("tb_add_url", lang=norm_lang), tooltip=tr("tip_add", lang=norm_lang))
+            if hasattr(self, "btn_opts") and self.btn_opts:
+                self.btn_opts.config(text="", tooltip=tr("tip_settings", lang=norm_lang))
             if hasattr(self, "btn_compact_folder") and self.btn_compact_folder:
-                self.btn_compact_folder.config(tooltip=tr("tip_folder"))
+                self.btn_compact_folder.config(tooltip=tr("tip_folder", lang=norm_lang))
             if hasattr(self, "btn_hamburger") and self.btn_hamburger:
-                self.btn_hamburger.config(tooltip=tr("tip_toggle_sidebar"))
+                self.btn_hamburger.config(tooltip=tr("tip_toggle_sidebar", lang=norm_lang))
 
             if hasattr(self, "search_entry") and self.search_entry:
-                new_ph = tr("tb_search_placeholder")
+                new_ph = tr("tb_search_placeholder", lang=norm_lang)
+                KNOWN_PHS = {
+                    "Cari unduhan",
+                    "Cari unduhan...",
+                    "Search downloads",
+                    "Search downloads...",
+                    "Cari...",
+                    "Search...",
+                    "",
+                }
                 if hasattr(self, "search_entry_capsule") and self.search_entry_capsule:
                     old_ph = self.search_entry_capsule.placeholder
                     cur_raw = self.search_entry.get().strip()
                     self.search_entry_capsule._full_placeholder = new_ph
                     self.search_entry_capsule.placeholder = new_ph
-                    if cur_raw in (old_ph, "Cari unduhan", "Cari unduhan...", "Search downloads", "Search downloads...", "Cari...", "Search...", ""):
+                    if cur_raw == old_ph or cur_raw in KNOWN_PHS:
                         self.search_entry.delete(0, tk.END)
                         self.search_entry.insert(0, new_ph)
                         self.search_entry.config(fg=THEME["text_secondary"])
                 else:
                     cur_s = self.search_entry.get().strip()
-                    if cur_s in ("Cari unduhan", "Cari unduhan...", "Search downloads", "Search downloads...", ""):
+                    if cur_s in KNOWN_PHS:
                         self.search_entry.delete(0, tk.END)
                         self.search_entry.insert(0, new_ph)
                         self.search_entry.config(fg=THEME["text_secondary"])
             self._update_header_layout()
-        except Exception:
-            pass
+            self._sync_contextual_toolbar(allow_animate=False)
+            self.toolbar_buttons = [
+                (self.btn_add, tr("tip_add", lang=norm_lang)),
+                (self.btn_opts, tr("tip_settings", lang=norm_lang)),
+                (
+                    self.btn_toggle_pause_resume,
+                    tr("tip_resume", lang=norm_lang)
+                    if (self.btn_toggle_pause_resume and self.btn_toggle_pause_resume.cget("icon") == "resume")
+                    else tr("tip_pause", lang=norm_lang),
+                ),
+                (self.btn_delete, tr("tip_delete", lang=norm_lang)),
+                (self.btn_clean, tr("tip_clear", lang=norm_lang)),
+            ]
 
-        # 3. Update Transfer Strip labels
-        try:
+        _step("header_and_toolbar", _upd_header_and_toolbar)
+
+        # 5. Transfer Strip labels
+        def _upd_transfer_strip():
             if hasattr(self, "stat_bar") and hasattr(self.stat_bar, "refresh_labels"):
                 self.stat_bar.refresh_labels()
-        except Exception:
-            pass
 
-        # 4. Update sidebar headers & card
-        try:
-            self.lbl_sec_pustaka.config(text=tr("sec_library"))
-            self.lbl_sec_kategori.config(text=tr("sec_categories_short"))
-            self.storage_card.lbl_title.config(text=tr("sec_saving_to"))
-            self.storage_card.btn_open.config(text=tr("sb_open_folder"))
-            self.storage_card._redraw(force=True)
-            tip = getattr(self.storage_card.btn_open, "tooltip_obj", None)
-            if tip:
-                tip.set_text(tr("tip_folder"))
-        except Exception:
-            pass
+        _step("transfer_strip", _upd_transfer_strip)
 
-        # 5. Update sidebar items
-        key_map = {
-            "all": "nav_all",
-            "in_progress": "nav_in_progress",
-            "finished": "nav_finished",
-            "failed": "nav_failed",
-            "video": "cat_video",
-            "music": "cat_music",
-            "pictures": "cat_pictures",
-            "programs": "cat_programs",
-            "documents": "cat_documents",
-            "compressed": "cat_compressed",
-        }
-        for k, tr_k in key_map.items():
-            if k in self.sidebar_items:
-                self.sidebar_items[k].set_label(tr(tr_k))
+        # 6. Sidebar sections, navigation items, and Storage card
+        def _upd_sidebar():
+            if hasattr(self, "lbl_sec_pustaka") and self.lbl_sec_pustaka:
+                self.lbl_sec_pustaka.config(text=tr("sec_library", lang=norm_lang))
+            if hasattr(self, "lbl_sec_kategori") and self.lbl_sec_kategori:
+                self.lbl_sec_kategori.config(text=tr("sec_categories_short", lang=norm_lang))
+            if hasattr(self, "frame_sec_kategori") and self.frame_sec_kategori:
+                self.frame_sec_kategori._redraw(force=True)
+            if hasattr(self, "storage_card") and self.storage_card:
+                self.storage_card.lbl_title.config(text=tr("sec_saving_to", lang=norm_lang))
+                self.storage_card.btn_open.config(text=tr("sb_open_folder", lang=norm_lang), tooltip=tr("tip_folder", lang=norm_lang))
+                tip = getattr(self.storage_card.btn_open, "tooltip_obj", None)
+                if tip:
+                    tip.set_text(tr("tip_folder", lang=norm_lang))
+                self.storage_card._redraw(force=True)
 
-        self._sync_contextual_toolbar(allow_animate=False)
-        self.toolbar_buttons = [
-            (self.btn_add, tr("tip_add")),
-            (self.btn_opts, tr("tip_settings")),
-            (self.btn_toggle_pause_resume, tr("tip_resume") if (self.btn_toggle_pause_resume and self.btn_toggle_pause_resume.cget("icon") == "resume") else tr("tip_pause")),
-            (self.btn_delete, tr("tip_delete")),
-            (self.btn_clean, tr("tip_clear")),
-        ]
+            key_map = {
+                "all": "nav_all",
+                "in_progress": "nav_in_progress",
+                "finished": "nav_finished",
+                "failed": "nav_failed",
+                "video": "cat_video",
+                "music": "cat_music",
+                "pictures": "cat_pictures",
+                "programs": "cat_programs",
+                "documents": "cat_documents",
+                "compressed": "cat_compressed",
+            }
+            for k, tr_k in key_map.items():
+                if k in self.sidebar_items:
+                    self.sidebar_items[k].set_label(tr(tr_k, lang=norm_lang))
 
-        # 6. Update table headings
-        try:
-            self.tree.heading("name", text=tr("col_name"))
-            self.tree.heading("status", text=tr("col_status"))
-            self.tree.heading("size", text=tr("col_size"))
-            self.tree.heading("speed", text=tr("col_speed"))
-        except Exception:
-            pass
+        _step("sidebar_and_storage", _upd_sidebar)
 
-        # 7. Update empty state card
-        if hasattr(self, "empty_state_frame") and self.empty_state_frame:
-            try:
-                self.empty_state_frame.itemconfigure(self.empty_state_title_id, text=tr("empty_title"))
-                self.empty_state_frame.itemconfigure(self.empty_state_desc_id, text=tr("empty_desc"))
+        # 7. Table headings, row status/Retry labels, empty state, and status bar
+        def _upd_table_and_statusbar():
+            if hasattr(self, "empty_state_frame") and self.empty_state_frame:
+                self.empty_state_frame.itemconfigure(self.empty_state_title_id, text=tr("empty_title", lang=norm_lang))
+                self.empty_state_frame.itemconfigure(self.empty_state_desc_id, text=tr("empty_desc", lang=norm_lang))
                 if hasattr(self, "btn_empty_add") and self.btn_empty_add:
-                    self.btn_empty_add.config(text=tr("empty_btn"), tooltip=tr("tip_add"))
-            except Exception:
-                pass
+                    self.btn_empty_add.config(text=tr("empty_btn", lang=norm_lang), tooltip=tr("tip_add", lang=norm_lang))
+            self._tick_ui()
+            if hasattr(self, "tree") and hasattr(self.tree, "refresh_language"):
+                self.tree.refresh_language()
 
-        # 8. Re-render UI table rows, empty state, status bar, and telemetry
-        if hasattr(self, "tree") and hasattr(self.tree, "_schedule_coalesced_render"):
-            self.tree._schedule_coalesced_render()
-        self._tick_ui()
+        _step("table_and_statusbar", _upd_table_and_statusbar)
+
+        # 8. Details panel snapshot & redraw
+        def _upd_details():
+            panel = getattr(self, "details_panel", None)
+            if panel is None:
+                return
+            tids = self._get_selected_task_ids()
+            valid_tasks = [t for t in (self.queue.get_task(tid) for tid in tids) if t is not None]
+            panel._paint_state.pop("static_sig", None)
+            self._details_slide_snap = build_details_snapshot(self, valid_tasks, lang=norm_lang)
+            self._sync_details_panel(valid_tasks, allow_animate=False)
+            if panel.cur_width > 0 or panel.target_width > 0:
+                panel._redraw_fg()
+
+        _step("details_panel", _upd_details)
+
+        # 9. ResizeOverlay & transition overlay cached text/button bitmaps
+        def _upd_overlays():
+            ov_res = getattr(self, "_resize_overlay", None)
+            if ov_res is not None and hasattr(ov_res, "invalidate_text_caches"):
+                ov_res.invalidate_text_caches()
+            tr_ov = getattr(self, "_transition_overlay", None)
+            if tr_ov is not None and hasattr(tr_ov, "_sc_caches") and isinstance(tr_ov._sc_caches, dict):
+                fb_s = tr_ov._sc_caches.get("fallback_pils")
+                if isinstance(fb_s, dict):
+                    fb_s.clear()
+
+        _step("overlays", _upd_overlays)
+
+        # 10. Active completion & progress modals (queued completion items read tr() on creation)
+        def _upd_dialogs():
+            comp_dlg = getattr(self, "_complete_dialog", None)
+            if comp_dlg is not None and hasattr(comp_dlg, "refresh_language"):
+                comp_dlg.refresh_language()
+            for pd in list(getattr(self, "progress_dialogs", {}).values()):
+                if pd is not None and hasattr(pd, "refresh_language"):
+                    pd.refresh_language()
+
+        _step("open_dialogs", _upd_dialogs)
+
+    def set_language(self, lang: str):
+        """Saves and applies the application language ('id' or 'en') across the entire UI."""
+        norm_lang = "en" if str(lang or "").lower() == "en" else "id"
+        self.settings.set_language(norm_lang)
+        self.apply_language(norm_lang)
 
     def sort_by_column(self, col: str):
         col_map = {"name": 0, "status": 1, "size": 2, "speed": 3}

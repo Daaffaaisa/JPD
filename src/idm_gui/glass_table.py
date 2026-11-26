@@ -1685,7 +1685,7 @@ class GlassTableView(tk.Frame):
                 canvas.itemconfigure(rw["speed_txt"], state="hidden")
                 canvas.itemconfigure(rw["eta_txt"], state="hidden")
                 canvas.itemconfigure(rw["retry_bg"], state="hidden")
-                canvas.itemconfigure(rw["retry_txt"], state="hidden")
+                canvas.itemconfigure(rw["retry_txt"], state="hidden", text="")
                 if is_live_vp:
                     self._retry_bounds.pop(item_id, None)
             elif kind == "failed":
@@ -1718,7 +1718,7 @@ class GlassTableView(tk.Frame):
                 if is_live_vp:
                     self._retry_bounds.pop(item_id, None)
                 canvas.itemconfigure(rw["retry_bg"], state="hidden")
-                canvas.itemconfigure(rw["retry_txt"], state="hidden")
+                canvas.itemconfigure(rw["retry_txt"], state="hidden", text="")
                 eta_s = info["eta_text"]
                 top_y = y + 21 if eta_s else mid_y
                 sp_text = info["speed_str"] if info["speed_str"] and info["speed_str"] != "--" else "0 B/s"
@@ -1739,7 +1739,7 @@ class GlassTableView(tk.Frame):
                 if is_live_vp:
                     self._retry_bounds.pop(item_id, None)
                 canvas.itemconfigure(rw["retry_bg"], state="hidden")
-                canvas.itemconfigure(rw["retry_txt"], state="hidden")
+                canvas.itemconfigure(rw["retry_txt"], state="hidden", text="")
                 canvas.itemconfigure(rw["eta_txt"], state="hidden")
                 sc_key = ("dash", sp_right_x, mid_y)
                 if rsig.get("speed_cell_key") != sc_key:
@@ -2329,3 +2329,22 @@ class GlassTableView(tk.Frame):
                 cb(event)
             except Exception as e:
                 print(f"Error in {sequence} callback:", e)
+
+    def refresh_language(self):
+        """Re-translates table column headings, cached empty state, and visible row controls."""
+        col_keys = {
+            "name": "col_name",
+            "status": "col_status",
+            "size": "col_size",
+            "speed": "col_speed",
+        }
+        for col, tr_key in col_keys.items():
+            if col in self._col_config:
+                self._col_config[col]["title"] = tr(tr_key)
+        self._empty_card_key = None
+        for rsig in self._row_sigs.values():
+            if isinstance(rsig, dict):
+                rsig.pop("speed_cell_key", None)
+                rsig.pop("pct_val", None)
+        self._redraw_header()
+        self._render_viewport()
