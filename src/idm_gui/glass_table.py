@@ -250,6 +250,23 @@ class GlassTableView(tk.Frame):
 
         # Header sorting clicks
         self.header_canvas.bind("<Button-1>", self._on_header_click, add="+")
+        self.bind("<Destroy>", self._on_destroy_cleanup, add="+")
+
+    def cancel_timers(self):
+        for attr in ("_shimmer_timer_id", "_hover_retry_id"):
+            aid = getattr(self, attr, None)
+            if aid is not None:
+                try:
+                    self.after_cancel(aid)
+                except Exception:
+                    pass
+                setattr(self, attr, None)
+        self._hide_url_tooltip()
+
+    def _on_destroy_cleanup(self, event=None):
+        if event is not None and getattr(event, "widget", None) is not self:
+            return
+        self.cancel_timers()
 
     def set_sliding(self, sliding: bool):
         self._sliding = sliding

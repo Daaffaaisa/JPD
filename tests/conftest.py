@@ -123,9 +123,12 @@ def isolate_test_settings(monkeypatch, tmp_path):
     """
     pre_existing: set[int] = {id(w) for w in list(_LIVE_TK_WINDOWS)}
 
+    from idm_gui.theme import AmbientMeshEngine, drain_deferred_tk_gc
+
     test_cfg_path = str(tmp_path / "test_settings.json")
     monkeypatch.setattr(settings, "config_path", test_cfg_path)
     monkeypatch.setattr(settings, "data", {
+        "language": "id",
         "category_paths": {},
         "max_connections": 8,
         "browser_integration": {
@@ -153,5 +156,11 @@ def isolate_test_settings(monkeypatch, tmp_path):
         yield
     finally:
         _cleanup_orphan_tk_toplevels(pre_existing)
+        try:
+            AmbientMeshEngine.get_shared().stop_animation()
+            AmbientMeshEngine.get_shared().invalidate_caches()
+        except Exception:
+            pass
         # Flush orphan Tk variables/images on main thread before background workers run GC.
         gc.collect()
+        drain_deferred_tk_gc()

@@ -1302,6 +1302,28 @@ class LiquidGlassDetailsPanel(tk.Canvas):
         self.bind("<Leave>", self._on_leave, add="+")
         self.bind("<ButtonPress-1>", self._on_press, add="+")
         self.bind("<ButtonRelease-1>", self._on_release, add="+")
+        self.bind("<Destroy>", self._on_destroy_cleanup, add="+")
+
+    def cancel_timers(self):
+        for attr in ("_copied_after_id", "_slide_after_id", "_xfade_after_id", "_redraw_after_id"):
+            aid = getattr(self, attr, None)
+            if aid is not None:
+                try:
+                    self.after_cancel(aid)
+                except Exception:
+                    pass
+                setattr(self, attr, None)
+        tip = getattr(self, "tooltip_obj", None)
+        if tip is not None:
+            try:
+                tip._on_leave()
+            except Exception:
+                pass
+
+    def _on_destroy_cleanup(self, event=None):
+        if event is not None and getattr(event, "widget", None) is not self:
+            return
+        self.cancel_timers()
 
     @property
     def copied_feedback_active(self) -> bool:

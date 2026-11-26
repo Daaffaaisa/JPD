@@ -187,6 +187,21 @@ class LocalDownloadServer:
         self.thread.start()
 
     def stop(self):
-        if self.server:
-            self.server.shutdown()
-            self.server.server_close()
+        srv = getattr(self, "server", None)
+        th = getattr(self, "thread", None)
+        self.server = None
+        self.thread = None
+        if srv is not None:
+            try:
+                srv.shutdown()
+            except Exception:
+                pass
+            try:
+                srv.server_close()
+            except Exception:
+                pass
+        if th is not None and th.is_alive():
+            try:
+                th.join(timeout=1.5)
+            except Exception:
+                pass

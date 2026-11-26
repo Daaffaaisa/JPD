@@ -5,9 +5,10 @@ High-precision dark utility theme inspired by Windows modern design and classic 
 
 import os
 import sys
+import threading
 import time
 import math
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from typing import Callable, Optional, Any
 import tkinter as tk
 from tkinter import ttk
@@ -2067,6 +2068,17 @@ class GlassThinScrollbar(tk.Canvas):
         self.bind("<B1-Motion>", self._on_drag, add="+")
         self.bind("<ButtonRelease-1>", self._on_release, add="+")
         self.bind("<Configure>", lambda e: self._redraw(), add="+")
+        self.bind("<Destroy>", self._on_destroy_cleanup, add="+")
+
+    def _on_destroy_cleanup(self, event=None):
+        if event is not None and getattr(event, "widget", None) is not self:
+            return
+        if getattr(self, "_fade_id", None) is not None:
+            try:
+                self.after_cancel(self._fade_id)
+            except Exception:
+                pass
+            self._fade_id = None
 
     def set(self, first: float | str, last: float | str):
         self.first = float(first)
@@ -2968,18 +2980,36 @@ class AmbientMeshEngine:
 
     def get_mesh_photo(self, master: Optional[tk.Misc] = None) -> Any:
         opaque = is_opaque_mode()
-        if self._mesh_photo is None or self._mesh_photo_opaque != opaque:
+        tk_id = id(getattr(master, "tk", None)) if master is not None else None
+        cached_tk_id = getattr(self, "_mesh_photo_tk_id", None)
+        if (
+            self._mesh_photo is None
+            or self._mesh_photo_opaque != opaque
+            or (tk_id is not None and cached_tk_id != tk_id)
+        ):
             from PIL import ImageTk
             self._mesh_photo = ImageTk.PhotoImage(self.get_mesh_image(), master=master)
             self._mesh_photo_opaque = opaque
+            self._mesh_photo_tk_id = tk_id
         return self._mesh_photo
 
     def notify_interaction(self):
         self._last_interaction_time = time.time()
 
     def start_animation(self, canvas: tk.Canvas, img_id: int):
+        self.stop_animation()
         self._is_running = True
+        self._anim_canvas = canvas
         self.notify_interaction()
+        if not getattr(canvas, "_ambient_destroy_bound", False):
+            setattr(canvas, "_ambient_destroy_bound", True)
+            canvas.bind(
+                "<Destroy>",
+                lambda e=None: self.stop_animation(canvas)
+                if (e is None or getattr(e, "widget", None) is canvas)
+                else None,
+                add="+",
+            )
 
         def _step():
             self._anim_id = None
@@ -3019,10 +3049,127 @@ class AmbientMeshEngine:
 
     def stop_animation(self, canvas: Optional[tk.Canvas] = None):
         self._is_running = False
-        if self._anim_id is not None and canvas:
+        target = canvas or getattr(self, "_anim_canvas", None)
+        if self._anim_id is not None and target is not None:
             try:
-                canvas.after_cancel(self._anim_id)
+                target.after_cancel(self._anim_id)
             except Exception:
                 pass
-            self._anim_id = None
+        self._anim_id = None
+        if canvas is None or canvas is getattr(self, "_anim_canvas", None):
+            self._anim_canvas = None
+
+
+_DEFERRED_TK_GC_LOCK = threading.Lock()
+_DEFERRED_TK_GC_ACTIONS: "deque[Callable[[], None]]" = deque(maxlen=4096)
+_TK_GC_INSTALLED = False
+
+
+def drain_deferred_tk_gc() -> int:
+    """Executes deferred Tcl resource cleanups safely on the main Tk thread."""
+    if threading.current_thread() is not threading.main_thread():
+        return 0
+    drained = 0
+    while True:
+        with _DEFERRED_TK_GC_LOCK:
+            if not _DEFERRED_TK_GC_ACTIONS:
+                break
+            fn = _DEFERRED_TK_GC_ACTIONS.popleft()
+        try:
+            fn()
+        except Exception:
+            pass
+        drained += 1
+    return drained
+
+
+def install_threadsafe_tk_gc() -> None:
+    """Defers off-thread tk.Image / PIL.ImageTk.PhotoImage / tk.Variable __del__ calls to the main thread.
+
+    Prevents Tcl interpreter deadlocks when CPython cyclic GC runs inside background
+    worker threads (e.g. HTTP download workers) after modal dialogs are closed.
+    """
+    global _TK_GC_INSTALLED
+    if _TK_GC_INSTALLED:
+        return
+    _TK_GC_INSTALLED = True
+
+    orig_tk_image_del = tk.Image.__del__
+    orig_tk_var_del = tk.Variable.__del__
+
+    def _safe_tk_image_del(self):
+        if threading.current_thread() is threading.main_thread():
+            try:
+                orig_tk_image_del(self)
+            except Exception:
+                pass
+            return
+        nm = getattr(self, "name", None)
+        tk_i = getattr(self, "tk", None)
+        try:
+            self.name = None
+        except Exception:
+            pass
+        if nm and tk_i is not None:
+            with _DEFERRED_TK_GC_LOCK:
+                _DEFERRED_TK_GC_ACTIONS.append(lambda t=tk_i, n=nm: t.call("image", "delete", n))
+
+    def _safe_tk_var_del(self):
+        if threading.current_thread() is threading.main_thread():
+            try:
+                orig_tk_var_del(self)
+            except Exception:
+                pass
+            return
+        tk_i = getattr(self, "_tk", None)
+        vname = getattr(self, "_name", None)
+        cmds = getattr(self, "_tclCommands", None)
+        try:
+            self._tk = None
+            self._tclCommands = None
+        except Exception:
+            pass
+        if tk_i is not None:
+            def _cleanup(t=tk_i, n=vname, c=cmds):
+                if n is not None and t.getboolean(t.call("info", "exists", n)):
+                    t.globalunsetvar(n)
+                if c is not None:
+                    for cmd in c:
+                        t.deletecommand(cmd)
+            with _DEFERRED_TK_GC_LOCK:
+                _DEFERRED_TK_GC_ACTIONS.append(_cleanup)
+
+    tk.Image.__del__ = _safe_tk_image_del  # type: ignore[method-assign]
+    tk.Variable.__del__ = _safe_tk_var_del  # type: ignore[method-assign]
+
+    try:
+        from PIL import ImageTk
+        orig_pil_photo_del = ImageTk.PhotoImage.__del__
+
+        def _safe_pil_photo_del(self):
+            if threading.current_thread() is threading.main_thread():
+                try:
+                    orig_pil_photo_del(self)
+                except Exception:
+                    pass
+                return
+            ph = getattr(self, "_PhotoImage__photo", None)
+            if ph is None:
+                return
+            nm = getattr(ph, "name", None)
+            tk_i = getattr(ph, "tk", None)
+            try:
+                ph.name = None
+            except Exception:
+                pass
+            if nm and tk_i is not None:
+                with _DEFERRED_TK_GC_LOCK:
+                    _DEFERRED_TK_GC_ACTIONS.append(lambda t=tk_i, n=nm: t.call("image", "delete", n))
+
+        ImageTk.PhotoImage.__del__ = _safe_pil_photo_del  # type: ignore[method-assign]
+    except Exception:
+        pass
+
+
+install_threadsafe_tk_gc()
 

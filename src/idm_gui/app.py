@@ -37,6 +37,7 @@ from idm_gui.i18n import (
 from idm_gui.glass_table import GlassTableView
 from idm_gui.theme import (
     THEME,
+    drain_deferred_tk_gc,
     GLASS_FILL_RGBA,
     GLASS_BORDER_RGBA,
     TABLE_SURFACE_RGBA,
@@ -384,6 +385,25 @@ def get_file_type_glyph(category: str, filename: str = "") -> str:
     elif "kompres" in c or "zip" in c or fn.endswith((".zip", ".rar", ".7z", ".tar", ".gz", ".bz2")):
         return "🗜️"
     return "📄"
+
+
+def _bind_redraw_cleanup(widget: tk.Widget, *attrs: str):
+    """Binds a widget-scoped <Destroy> cleanup cancelling pending after() timer attributes."""
+    names = attrs or ("_redraw_debounce_id",)
+
+    def _on_destroy(event=None):
+        if event is not None and getattr(event, "widget", None) is not widget:
+            return
+        for attr in names:
+            aid = getattr(widget, attr, None)
+            if aid is not None:
+                try:
+                    widget.after_cancel(aid)
+                except Exception:
+                    pass
+                setattr(widget, attr, None)
+
+    widget.bind("<Destroy>", _on_destroy, add="+")
 
 
 class _CanvasTextAdapter:
@@ -1045,6 +1065,7 @@ class TactileCard(tk.Canvas):
         self._sliding = False
         self._redraw_debounce_id: Optional[str] = None
         self.bind("<Configure>", self._schedule_redraw)
+        _bind_redraw_cleanup(self, "_redraw_debounce_id")
 
     def set_sliding(self, sliding: bool):
         self._sliding = sliding
@@ -1260,6 +1281,7 @@ class TransferStripPanel(tk.Canvas):
         self.pods = [self.card_speed, self.card_active, self.card_total]
 
         self.bind("<Configure>", self._schedule_redraw)
+        _bind_redraw_cleanup(self, "_redraw_debounce_id")
 
     def refresh_labels(self):
         self._speed_title = tr("stat_download_speed")
@@ -1838,6 +1860,7 @@ class SidebarGlassContainer(tk.Canvas):
 
         self._redraw_debounce_id: Optional[str] = None
         self.bind("<Configure>", self._on_configure)
+        _bind_redraw_cleanup(self, "_redraw_debounce_id")
 
     def _calc_pads(self, w: int) -> tuple[int, int]:
         if w < 100:
@@ -2069,6 +2092,7 @@ class TactileTableContainer(tk.Canvas):
         self._sliding = False
         self._redraw_debounce_id: Optional[str] = None
         self.bind("<Configure>", self._on_configure)
+        _bind_redraw_cleanup(self, "_redraw_debounce_id")
 
     def set_sliding(self, sliding: bool):
         self._sliding = sliding
@@ -8136,10 +8160,16 @@ class IDMGUIApp:
                     self.root.after(800, self._trim_memory_if_idle)
             except Exception:
                 pass
-        self.root.after(0, show_complete)
+        try:
+            if getattr(self, "_is_destroyed", False) or not getattr(self, "root", None):
+                return
+            self.root.after(0, show_complete)
+        except Exception:
+            pass
 
     def _tick_ui(self):
         self._tick_ui_id = None
+        drain_deferred_tk_gc()
         try:
             if not self.root.winfo_exists():
                 return
@@ -8957,10 +8987,53 @@ class IDMGUIApp:
     def _on_root_destroy(self, event=None):
         if event is not None and getattr(event, "widget", None) is not self.root:
             return
+        self._is_destroyed = True
         self._cancel_resize_settle()
         self._cancel_resize_watchdog()
         self._cancel_resize_poll()
+        self._cancel_sidebar_anim()
+        if hasattr(self, "_cancel_details_animations"):
+            try:
+                self._cancel_details_animations(commit=False)
+            except Exception:
+                pass
+        for attr in ("_tick_ui_id", "_complete_wait_after_id", "_resize_glass_sync_id"):
+            aid = getattr(self, attr, None)
+            if aid is not None:
+                try:
+                    self.root.after_cancel(aid)
+                except Exception:
+                    pass
+                setattr(self, attr, None)
+        try:
+            AmbientMeshEngine.get_shared().stop_animation(getattr(self, "_bg_canvas", None))
+        except Exception:
+            pass
+        for child_attr in ("tree", "details_panel"):
+            child = getattr(self, child_attr, None)
+            if child is not None and hasattr(child, "cancel_timers"):
+                try:
+                    child.cancel_timers()
+                except Exception:
+                    pass
+        srv = getattr(self, "server", None)
+        if srv is not None:
+            try:
+                srv.stop()
+            except Exception:
+                pass
+            self.server = None
+        tray = getattr(self, "tray_icon", None)
+        if tray is not None:
+            try:
+                tray.stop()
+            except Exception:
+                pass
+            self.tray_icon = None
+        if hasattr(self, "_complete_queue"):
+            self._complete_queue.clear()
         self._uninstall_resize_wndproc_hook()
+        drain_deferred_tk_gc()
 
     def _arm_resize_overlay(self, attempt: int = 0):
         try:

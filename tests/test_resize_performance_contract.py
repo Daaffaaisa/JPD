@@ -415,6 +415,7 @@ def _diff_images_strict(im_a, im_b):
     return changed_pct, max_ch, changed_coords
 
 
+@pytest.mark.desktop_focus
 @pytest.mark.skipif(sys.platform != "win32", reason="Win32 PrintWindow and SC_SIZE modal drag test")
 def test_real_modal_drag_settled_matches_fresh_render_pixel_diff():
     import ctypes
@@ -439,6 +440,10 @@ def test_real_modal_drag_settled_matches_fresh_render_pixel_diff():
         for _ in range(6):
             root_drag.update()
             time.sleep(0.015)
+
+        root_drag.lift()
+        root_drag.focus_force()
+        root_drag.update()
 
         hwnd = _get_win32_hwnd(root_drag)
         rect0 = wt.RECT()
@@ -589,6 +594,7 @@ def test_real_modal_drag_settled_matches_fresh_render_pixel_diff():
             _close_app(root_f, app_f)
 
 
+@pytest.mark.desktop_focus
 @pytest.mark.skipif(sys.platform != "win32", reason="Win32 SetWinEventHook modal drag and watchdog test")
 def test_native_sizemove_hook_and_300ms_watchdog():
     import ctypes
@@ -897,6 +903,7 @@ def test_overlay_parity_scenarios():
             _close_app(root, app)
 
 
+@pytest.mark.desktop_focus
 @pytest.mark.skipif(sys.platform != "win32", reason="Win32 SC_SIZE long live modal drag test")
 def test_long_modal_drag_5s_live_download_and_selection_changes():
     import ctypes

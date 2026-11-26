@@ -6,21 +6,35 @@ or direct setter shortcuts for the primary Save flow).
 """
 from __future__ import annotations
 
+import ctypes
+import ctypes.wintypes as wt
 import gc
+import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import logging
 import os
 import re
+import sys
+import threading
+import time
 import tkinter as tk
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
+
+try:
+    import winreg
+except ImportError:  # pragma: no cover - non-Windows guard
+    winreg = None
 
 import pytest
 
 from idm_gui import i18n
+import idm_gui.settings as settings_mod
 from idm_gui.app import IDMGUIApp
-from idm_gui.dialog_widgets import GlassSelectBox, GlassSwitch
+from idm_gui.details_panel import DETAILS_PANEL_WIDTH
+from idm_gui.dialog_widgets import GlassSelectBox, GlassSwitch, modal_surface_palette
 from idm_gui.dialogs import AddUrlDialog, DownloadCompleteDialog, DownloadInfoDialog, DownloadProgressDialog, OptionsDialog
-from idm_gui.settings import settings
-from idm_gui.theme import RoundedButton, is_opaque_mode, is_reduced_motion
+from idm_gui.settings import get_windows_startup_status, settings
+from idm_gui.theme import AmbientMeshEngine, RoundedButton, is_opaque_mode, is_reduced_motion
 from idm_scheduler.queue import TaskStatus
 
 
@@ -36,6 +50,7 @@ SCAN_EXPLICIT_EXCLUSIONS = {
     "Just Press Download",
     "Bahasa (Language)",
     "Language (Bahasa)",
+    "Language / Bahasa",
     "Bahasa Indonesia",
     "English",
     "Keluar (Exit)",
@@ -46,9 +61,15 @@ SCAN_EXPLICIT_EXCLUSIONS = {
     "IPC :19900",
     "movie.mp4",
     "broken.bin",
+    "done.zip",
+    "archive.zip",
     "https://example.com/movie.mp4",
     "https://example.com/broken.bin",
+    "https://example.com/done.zip",
+    "https://example.com/archive.zip",
     "Downloads/General",
+    "256 KB/s",
+    "512 KB/s",
 }
 
 # Build exact phrase maps excluding short/ambiguous 1-char strings and shared keys
@@ -117,9 +138,30 @@ def _find_stale_strings_in_app(app: IDMGUIApp, target_lang: str) -> list[tuple[s
                 hits.append((location, key, s))
                 return
 
+    def check_tooltip_obj(loc_prefix: str, tip: object):
+        if tip is None:
+            return
+        txt = getattr(tip, "text", None)
+        if isinstance(txt, str):
+            check_val(loc_prefix, txt)
+        tw = getattr(tip, "tip_window", None)
+        if tw is not None:
+            try:
+                if tw.winfo_exists():
+                    walk_widget(tw, f"{loc_prefix}.tip_window")
+            except Exception:
+                pass
+
     def walk_widget(w: tk.Misc, path: str):
         cname = w.__class__.__name__
         wpath = f"{path}/{cname}"
+        if isinstance(w, (tk.Tk, tk.Toplevel)):
+            try:
+                wtitle = w.title()
+                if isinstance(wtitle, str):
+                    check_val(f"window_title[{wpath}]", wtitle)
+            except Exception:
+                pass
         # Skip hidden legacy compat container that holds duplicate legacy widgets if replaced
         for opt in ("text", "label"):
             try:
@@ -133,9 +175,7 @@ def _find_stale_strings_in_app(app: IDMGUIApp, target_lang: str) -> list[tuple[s
                 v = getattr(w, attr)
                 if isinstance(v, str):
                     check_val(f"{wpath}.{attr}", v)
-        tip = getattr(w, "tooltip_obj", None)
-        if tip is not None and hasattr(tip, "text") and isinstance(tip.text, str):
-            check_val(f"{wpath}.tooltip", tip.text)
+        check_tooltip_obj(f"{wpath}.tooltip", getattr(w, "tooltip_obj", None))
         if isinstance(w, tk.Canvas):
             try:
                 for iid in w.find_all():
@@ -194,8 +234,27 @@ def _find_stale_strings_in_app(app: IDMGUIApp, target_lang: str) -> list[tuple[s
             if isinstance(t, str):
                 check_val(f"tray_menu[{idx}]", t)
 
-    if getattr(app, "details_panel", None) is not None:
-        walk_widget(app.details_panel, "details_panel")
+    tray_icon = getattr(app, "tray_icon", None)
+    if tray_icon is not None and isinstance(getattr(tray_icon, "title", None), str):
+        check_val("tray_icon.title", tray_icon.title)
+
+    dp = getattr(app, "details_panel", None)
+    if dp is not None:
+        walk_widget(dp, "details_panel")
+        if getattr(dp, "cur_width", 0) > 0 or getattr(dp, "is_visible_target", False):
+            prev_hover = getattr(dp, "_hover_btn", None)
+            for hit_name in ("copy", "close", "primary", "secondary"):
+                try:
+                    dp._update_hover_tooltip(hit_name)
+                    check_tooltip_obj(f"details_panel.hover_tip[{hit_name}]", getattr(dp, "tooltip_obj", None))
+                except Exception:
+                    pass
+            try:
+                dp._update_hover_tooltip(prev_hover)
+                if prev_hover is None and getattr(dp, "tooltip_obj", None) is not None:
+                    dp.tooltip_obj._hide()
+            except Exception:
+                pass
 
     ov = getattr(app, "_resize_overlay", None)
     if ov is not None and getattr(ov, "canvas", None) is not None:
@@ -275,30 +334,146 @@ def _create_app(tmp_dir: str, initial_lang: str) -> tuple[tk.Tk, IDMGUIApp]:
 
 
 def _destroy_app(root: tk.Tk, app: IDMGUIApp):
-    for tid in list(getattr(app, "progress_dialogs", {}).keys()):
-        try:
-            app.progress_dialogs[tid].close()
-        except Exception:
-            pass
-    if getattr(app, "_complete_dialog", None) is not None:
-        try:
-            app._complete_dialog.close()
-        except Exception:
-            pass
     try:
-        if getattr(app, "server", None):
-            app.server.stop()
+        app.quit_app()
     except Exception:
         pass
     try:
-        if getattr(app, "tray_icon", None):
-            app.tray_icon.stop()
+        if root.winfo_exists():
+            root.destroy()
     except Exception:
         pass
     try:
-        root.destroy()
+        AmbientMeshEngine.get_shared().stop_animation()
+        AmbientMeshEngine.get_shared().invalidate_caches()
     except Exception:
         pass
+
+
+def _capture_client_printwindow(win: tk.Misc):
+    """Captures client-area RGB pixels of a live Tk/Toplevel window via Win32 PrintWindow."""
+    from PIL import Image
+
+    class _BMIH(ctypes.Structure):
+        _fields_ = [
+            ("biSize", wt.DWORD), ("biWidth", wt.LONG), ("biHeight", wt.LONG),
+            ("biPlanes", wt.WORD), ("biBitCount", wt.WORD), ("biCompression", wt.DWORD),
+            ("biSizeImage", wt.DWORD), ("biXPelsPerMeter", wt.LONG), ("biYPelsPerMeter", wt.LONG),
+            ("biClrUsed", wt.DWORD), ("biClrImportant", wt.DWORD),
+        ]
+
+    class _BMI(ctypes.Structure):
+        _fields_ = [("bmiHeader", _BMIH), ("bmiColors", wt.DWORD * 3)]
+
+    user32 = ctypes.WinDLL("user32", use_last_error=False)
+    gdi32 = ctypes.WinDLL("gdi32", use_last_error=False)
+    fid = win.wm_frame()
+    hwnd = int(fid, 16) if fid and fid != "0x0" else (user32.GetParent(win.winfo_id()) or win.winfo_id())
+    rect = wt.RECT()
+    user32.GetWindowRect(hwnd, ctypes.byref(rect))
+    w = max(1, rect.right - rect.left)
+    h = max(1, rect.bottom - rect.top)
+    hdc_win = user32.GetWindowDC(hwnd)
+    hdc_mem = gdi32.CreateCompatibleDC(hdc_win)
+    hbmp = gdi32.CreateCompatibleBitmap(hdc_win, w, h)
+    old = gdi32.SelectObject(hdc_mem, hbmp)
+    ok = user32.PrintWindow(hwnd, hdc_mem, 2)
+    if not ok:
+        user32.PrintWindow(hwnd, hdc_mem, 0)
+    bmi = _BMI()
+    bmi.bmiHeader.biSize = ctypes.sizeof(_BMIH)
+    bmi.bmiHeader.biWidth = w
+    bmi.bmiHeader.biHeight = -h
+    bmi.bmiHeader.biPlanes = 1
+    bmi.bmiHeader.biBitCount = 32
+    bmi.bmiHeader.biCompression = 0
+    buf = ctypes.create_string_buffer(w * h * 4)
+    gdi32.GetDIBits(hdc_mem, hbmp, 0, h, buf, ctypes.byref(bmi), 0)
+    gdi32.SelectObject(hdc_mem, old)
+    gdi32.DeleteObject(hbmp)
+    gdi32.DeleteDC(hdc_mem)
+    user32.ReleaseDC(hwnd, hdc_win)
+    full_img = Image.frombuffer("RGBA", (w, h), bytes(buf), "raw", "BGRA", 0, 1).convert("RGB")
+    pt = wt.POINT(0, 0)
+    user32.ClientToScreen(win.winfo_id(), ctypes.byref(pt))
+    crect = wt.RECT()
+    user32.GetClientRect(win.winfo_id(), ctypes.byref(crect))
+    cx = max(0, pt.x - rect.left)
+    cy = max(0, pt.y - rect.top)
+    cw = max(1, crect.right - crect.left)
+    ch = max(1, crect.bottom - crect.top)
+    return full_img.crop((cx, cy, min(w, cx + cw), min(h, cy + ch)))
+
+
+def _start_local_range_server(payload: bytes, hold_range_s: float = 0.0):
+    """Starts a real ThreadingHTTPServer supporting HEAD + GET Range with live concurrency telemetry."""
+    stats_lock = threading.Lock()
+    stats: dict[str, object] = {
+        "active_conns": 0,
+        "peak_concurrent": 0,
+        "range_requests": [],
+        "total_gets": 0,
+    }
+
+    class RangeHandler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            return
+
+        def do_HEAD(self):
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Type", "application/octet-stream")
+            self.end_headers()
+
+        def do_GET(self):
+            rng_hdr = self.headers.get("Range")
+            with stats_lock:
+                stats["total_gets"] = int(stats["total_gets"]) + 1
+            if rng_hdr and rng_hdr.startswith("bytes="):
+                spec = rng_hdr.split("=", 1)[1].split(",", 1)[0].strip()
+                s_str, e_str = spec.split("-", 1)
+                start = int(s_str) if s_str else 0
+                end = int(e_str) if e_str else len(payload) - 1
+                end = min(end, len(payload) - 1)
+                chunk = payload[start : end + 1]
+                with stats_lock:
+                    cur = int(stats["active_conns"]) + 1
+                    stats["active_conns"] = cur
+                    if cur > int(stats["peak_concurrent"]):
+                        stats["peak_concurrent"] = cur
+                    stats["range_requests"].append((start, end))  # type: ignore[union-attr]
+                try:
+                    self.send_response(206)
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{len(payload)}")
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("Content-Length", str(len(chunk)))
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.end_headers()
+                    if hold_range_s > 0.0:
+                        half = max(1, len(chunk) // 2)
+                        self.wfile.write(chunk[:half])
+                        self.wfile.flush()
+                        time.sleep(hold_range_s)
+                        self.wfile.write(chunk[half:])
+                        self.wfile.flush()
+                    else:
+                        self.wfile.write(chunk)
+                finally:
+                    with stats_lock:
+                        stats["active_conns"] = max(0, int(stats["active_conns"]) - 1)
+            else:
+                self.send_response(200)
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Length", str(len(payload)))
+                self.send_header("Content-Type", "application/octet-stream")
+                self.end_headers()
+                self.wfile.write(payload)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), RangeHandler)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    return srv, th, stats, stats_lock
 
 
 # ---------------------------------------------------------------------------
@@ -514,10 +689,19 @@ def test_e2e_open_progress_queued_complete_and_new_dialogs_follow_language_save(
         assert prog.lbl_tab2.cget("text") == "Batas kecepatan"
         assert prog.btn_cancel.cget("text") == "Batal"
 
+        # 4. Open OptionsDialog in ID and verify ALL its widgets, title bar, and tooltips scan cleanly
+        app.open_options_dialog()
+        od_open, _ = _find_open_options_dialog(app)
+        app.root.update()
+        stale_with_opt = _find_stale_strings_in_app(app, "id")
+        assert stale_with_opt == [], f"Stale English UI/tooltip/title items with OptionsDialog open: {stale_with_opt}"
+        od_open._on_cancel()
+        app.root.update()
+
         cdlg.close()
         prog.close()
 
-        # 4. Newly opened AddUrlDialog / DownloadInfoDialog after switching to EN uses EN
+        # 5. Newly opened AddUrlDialog / DownloadInfoDialog after switching to EN uses EN
         _switch_language_via_settings_save(app, "English")
         add_dlg = AddUrlDialog(app.root)
         info_dlg = DownloadInfoDialog(
@@ -531,6 +715,8 @@ def test_e2e_open_progress_queued_complete_and_new_dialogs_follow_language_save(
         assert add_dlg.top.title() == i18n.tr("dlg_add_title", lang="en")
         assert info_dlg.top.title() == "New download"
         assert info_dlg.cat_var.get() == "Compressed"
+        stale_new = _find_stale_strings_in_app(app, "en")
+        assert stale_new == [], f"Stale Indonesian items on AddUrlDialog/DownloadInfoDialog: {stale_new}"
         add_dlg.top.destroy()
         info_dlg.top.destroy()
     finally:
@@ -643,8 +829,9 @@ def _set_switch_via_real_ui(od: OptionsDialog, var: tk.BooleanVar, target: bool)
     od.top.update()
 
 
-def test_e2e_setting_reduced_motion(tmp_path):
-    """Reduce motion toggled via real OptionsDialog Save controls live sidebar motion & shimmer."""
+def test_e2e_setting_reduced_motion(tmp_path, monkeypatch):
+    """Reduce motion toggled via real OptionsDialog Save controls real animation timers in main window and dialogs."""
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
     root, app = _create_app(str(tmp_path), "en")
     try:
         tid = app.queue.add_task("https://example.com/movie.mp4", str(tmp_path / "movie.mp4"))
@@ -655,14 +842,81 @@ def test_e2e_setting_reduced_motion(tmp_path):
         app._tick_ui()
         app.root.update()
 
+        # 1. With reduced_motion=False: sidebar slide, details slide, table shimmer, and dialog shimmer animate
+        assert app.tree._shimmer_timer_id is not None
+        phase_before = app.tree._shimmer_phase
+        deadline = time.perf_counter() + 1.5
+        while time.perf_counter() < deadline:
+            app.root.update()
+            if app.tree._shimmer_phase != phase_before:
+                break
+            time.sleep(0.015)
+        assert app.tree._shimmer_phase != phase_before
+
+        app.tree.selection_set(tid)
+        app.root.update()
+        assert app._details_slide_after_id is not None
+        settle_dl = time.perf_counter() + 1.0
+        while time.perf_counter() < settle_dl and app._details_slide_after_id is not None:
+            app.root.update()
+            time.sleep(0.01)
+
+        app.toggle_sidebar()
+        assert app._sidebar_anim_id is not None
+        settle_sb = time.perf_counter() + 1.0
+        while time.perf_counter() < settle_sb and app._sidebar_anim_id is not None:
+            app.root.update()
+            time.sleep(0.01)
+        assert app.sidebar_visible is False
+        app.toggle_sidebar()
+        settle_sb2 = time.perf_counter() + 1.0
+        while time.perf_counter() < settle_sb2 and app._sidebar_anim_id is not None:
+            app.root.update()
+            time.sleep(0.01)
+        assert app.sidebar_visible is True
+        app.root.update()
+
+        dlg_anim = DownloadInfoDialog(
+            app.root,
+            url="https://example.com/movie.mp4",
+            title="movie.mp4",
+            probed_size=0,
+            is_probing=True,
+        )
+        dlg_phase0 = dlg_anim._shimmer_phase
+        assert dlg_anim._shimmer_after_id is not None
+        sh_dl = time.perf_counter() + 0.4
+        while time.perf_counter() < sh_dl:
+            app.root.update()
+            if dlg_anim._shimmer_phase != dlg_phase0:
+                break
+            time.sleep(0.012)
+        assert dlg_anim._shimmer_phase != dlg_phase0
+        dlg_anim.top.destroy()
+
+        # 2. Switch reduced_motion=True via real OptionsDialog Save -> zero timers, instant sync, static shimmer phase 0.48
         _apply_options_via_real_ui(app, lambda od: _set_switch_via_real_ui(od, od.cb_reduced_motion_var, True))
         assert is_reduced_motion() is True
+
         app.toggle_sidebar()
         app.root.update()
         assert getattr(app, "_sidebar_anim_id", None) is None
         assert app.sidebar_visible is False
-        app.toggle_sidebar()
+
+        app.tree.selection_clear()
         app.root.update()
+        assert app._details_slide_after_id is None
+        assert app.details_panel.cur_width == 0
+
+        dlg_static = DownloadInfoDialog(
+            app.root,
+            url="https://example.com/movie.mp4",
+            title="movie.mp4",
+            probed_size=0,
+            is_probing=True,
+        )
+        assert dlg_static._shimmer_after_id is None
+        dlg_static.top.destroy()
 
         _apply_options_via_real_ui(app, lambda od: _set_switch_via_real_ui(od, od.cb_reduced_motion_var, False))
         assert is_reduced_motion() is False
@@ -671,7 +925,9 @@ def test_e2e_setting_reduced_motion(tmp_path):
 
 
 def test_e2e_setting_opaque_mode(tmp_path):
-    """Opaque mode toggled via real OptionsDialog Save invalidates & re-renders UI glass caches."""
+    """Opaque mode toggled via real OptionsDialog Save produces measurable pixel changes in main window and dialogs."""
+    from PIL import ImageChops
+
     root, app = _create_app(str(tmp_path), "en")
     try:
         tid = app.queue.add_task("https://example.com/movie.mp4", str(tmp_path / "movie.mp4"))
@@ -681,12 +937,40 @@ def test_e2e_setting_opaque_mode(tmp_path):
         app._sync_contextual_toolbar(allow_animate=False)
         app.root.update()
 
+        img_main_glass = _capture_client_printwindow(app.root)
+        mesh_glass = AmbientMeshEngine.get_shared().get_mesh_image()
+        dlg_glass = AddUrlDialog(app.root)
+        app.root.update()
+        img_dlg_glass = _capture_client_printwindow(dlg_glass.top)
+        pal_glass = modal_surface_palette()
+        dlg_glass.top.destroy()
+
         _apply_options_via_real_ui(app, lambda od: _set_switch_via_real_ui(od, od.cb_opaque_mode_var, True))
         assert is_opaque_mode() is True
         assert app.stat_bar._cache_key[-1] is True
         assert app.storage_card._card_cache_key[-2] is True
         assert app.details_panel._panel_cache_key[-1] is True
         assert app.tree._viewport_glass_key is not None and app.tree._viewport_glass_key[-1] is True
+
+        app.root.update()
+        img_main_opaque = _capture_client_printwindow(app.root)
+        mesh_opaque = AmbientMeshEngine.get_shared().get_mesh_image()
+        dlg_opaque = AddUrlDialog(app.root)
+        app.root.update()
+        img_dlg_opaque = _capture_client_printwindow(dlg_opaque.top)
+        pal_opaque = modal_surface_palette()
+        dlg_opaque.top.destroy()
+
+        # Verify measurable RGB pixel differences across rendered PrintWindow frames & uniform opaque mesh
+        main_diff = ImageChops.difference(img_main_glass, img_main_opaque)
+        main_changed = sum(1 for b in main_diff.convert("L").tobytes() if b > 0)
+        dlg_diff = ImageChops.difference(img_dlg_glass, img_dlg_opaque)
+        dlg_changed = sum(1 for b in dlg_diff.convert("L").tobytes() if b > 0)
+        assert main_changed > 5000, f"Expected real rendered pixel change in main window, got {main_changed}"
+        assert dlg_changed > 500, f"Expected real rendered pixel change in dialog, got {dlg_changed}"
+        assert pal_glass != pal_opaque
+        assert mesh_glass.getextrema()[:3] != mesh_opaque.getextrema()[:3]
+        assert all(lo == hi for lo, hi in mesh_opaque.getextrema()[:3])
 
         _apply_options_via_real_ui(app, lambda od: _set_switch_via_real_ui(od, od.cb_opaque_mode_var, False))
         assert is_opaque_mode() is False
@@ -697,27 +981,32 @@ def test_e2e_setting_opaque_mode(tmp_path):
 
 
 def test_e2e_setting_minimize_to_tray(tmp_path):
-    """Minimize to tray toggled via real OptionsDialog Save governs real _on_close behavior."""
+    """Minimize to tray toggled via real OptionsDialog Save governs real _on_close window withdraw vs real quit_app."""
     root, app = _create_app(str(tmp_path), "en")
     try:
         _apply_options_via_real_ui(app, lambda od: _set_switch_via_real_ui(od, od.cb_close_tray_var, True))
-        with patch.object(app, "quit_app") as mock_quit:
-            app._on_close()
-            assert app.root.state() == "withdrawn"
-            assert not mock_quit.called
+        app._on_close()
+        app.root.update()
+        assert app.root.state() == "withdrawn"
+        assert app.server is not None
 
         app.restore_from_tray()
         app.root.update()
+        assert app.root.state() != "withdrawn"
         _apply_options_via_real_ui(app, lambda od: _set_switch_via_real_ui(od, od.cb_close_tray_var, False))
-        with patch.object(app, "quit_app") as mock_quit:
-            app._on_close()
-            assert mock_quit.called
+        app._on_close()
+        try:
+            exists = bool(app.root.winfo_exists())
+        except tk.TclError:
+            exists = False
+        assert not exists
+        assert app.server is None
     finally:
         _destroy_app(root, app)
 
 
 def test_e2e_setting_start_minimized(tmp_path):
-    """Start minimized saved via real OptionsDialog controls initial state of a newly launched IDMGUIApp."""
+    """Start minimized saved via real OptionsDialog controls initial mapped/withdrawn state of newly launched IDMGUIApp."""
     root1, app1 = _create_app(str(tmp_path), "en")
     try:
         _apply_options_via_real_ui(app1, lambda od: _set_switch_via_real_ui(od, od.cb_start_minimized_var, True))
@@ -730,6 +1019,7 @@ def test_e2e_setting_start_minimized(tmp_path):
     try:
         root2.update()
         assert root2.state() == "withdrawn"
+        assert root2.winfo_viewable() == 0
         _apply_options_via_real_ui(app2, lambda od: _set_switch_via_real_ui(od, od.cb_start_minimized_var, False))
     finally:
         _destroy_app(root2, app2)
@@ -740,12 +1030,13 @@ def test_e2e_setting_start_minimized(tmp_path):
     try:
         root3.update()
         assert root3.state() != "withdrawn"
+        assert root3.winfo_viewable() == 1
     finally:
         _destroy_app(root3, app3)
 
 
 def test_e2e_setting_play_sound_on_complete(tmp_path):
-    """Play sound toggled via real OptionsDialog Save controls MessageBeep on completion."""
+    """Play sound toggled via real OptionsDialog Save controls MessageBeep (OS audio boundary stubbed)."""
     root, app = _create_app(str(tmp_path), "en")
     try:
         f = tmp_path / "a.bin"
@@ -777,10 +1068,12 @@ def test_e2e_setting_play_sound_on_complete(tmp_path):
 
 
 def test_e2e_setting_confirm_on_delete(tmp_path):
-    """Confirm on delete toggled via real OptionsDialog Save controls confirmation prompt on deletion."""
+    """Confirm on delete toggled via real OptionsDialog Save controls confirmation prompt and queue deletion."""
     root, app = _create_app(str(tmp_path), "en")
     try:
-        tid = app.queue.add_task("https://example.com/movie.mp4", str(tmp_path / "movie.mp4"))
+        fpath = tmp_path / "movie.mp4"
+        fpath.write_bytes(b"media")
+        tid = app.queue.add_task("https://example.com/movie.mp4", str(fpath))
         app._tick_ui()
         app.tree.selection_set(tid)
 
@@ -788,7 +1081,9 @@ def test_e2e_setting_confirm_on_delete(tmp_path):
         with patch("idm_gui.app.messagebox.askyesno", return_value=False) as mock_ask:
             app.delete_selected()
             assert mock_ask.called
+            assert "Remove the selected download" in str(mock_ask.call_args.args[1])
             assert app.queue.get_task(tid) is not None
+            assert fpath.exists()
 
         _apply_options_via_real_ui(app, lambda od: _set_switch_via_real_ui(od, od.cb_confirm_del_var, False))
         with patch("idm_gui.app.messagebox.askyesno") as mock_ask2:
@@ -800,7 +1095,7 @@ def test_e2e_setting_confirm_on_delete(tmp_path):
 
 
 def test_e2e_setting_show_complete_dialog(tmp_path):
-    """Show complete dialog toggled via real OptionsDialog Save controls DownloadCompleteDialog popup."""
+    """Show complete dialog toggled via real OptionsDialog Save controls live DownloadCompleteDialog Toplevel creation."""
     root, app = _create_app(str(tmp_path), "en")
     try:
         f = tmp_path / "done2.bin"
@@ -815,17 +1110,23 @@ def test_e2e_setting_show_complete_dialog(tmp_path):
         app.root.update()
         assert app._complete_dialog is None
         assert app._complete_queue == []
+        assert not [w for w in app.root.winfo_children() if isinstance(w, tk.Toplevel)]
 
         _apply_options_via_real_ui(app, lambda od: _set_switch_via_real_ui(od, od.cb_show_complete_var, True))
         app._on_download_complete(t)
         app.root.update()
         assert app._complete_dialog is not None
+        assert app._complete_dialog.top.winfo_exists()
+        assert app._complete_dialog.lbl_name.cget("text") == "done2.bin"
     finally:
         _destroy_app(root, app)
 
 
 def test_e2e_setting_category_folders(tmp_path):
-    """Category folders saved via real OptionsDialog update storage card, canonical lookup, and DownloadInfoDialog."""
+    """Category folders saved via real OptionsDialog write actual downloaded files into the configured disk folder."""
+    payload = b"VIDEO-BYTES-" * 1024
+    srv, th, _stats, _lock = _start_local_range_server(payload)
+    port = srv.server_address[1]
     root, app = _create_app(str(tmp_path), "en")
     try:
         custom_gen = str(tmp_path / "CustomGen")
@@ -837,6 +1138,7 @@ def test_e2e_setting_category_folders(tmp_path):
             od.select_tab("save_to", move_focus=False)
             od.cat_path_vars["Umum"].set(custom_gen)
             od.cat_path_vars["Video"].set(custom_vid)
+            _set_switch_via_real_ui(od, od.cb_show_complete_var, False)
 
         _apply_options_via_real_ui(app, edit_folders)
 
@@ -845,47 +1147,138 @@ def test_e2e_setting_category_folders(tmp_path):
         assert settings.get_category_path("Video") == os.path.abspath(custom_vid)
         assert app.storage_card._display_path.endswith("/CustomGen")
 
-        dlg = DownloadInfoDialog(
-            app.root,
-            url="https://example.com/clip.mp4",
-            title="clip.mp4",
-            category=app._detect_category("https://example.com/clip.mp4", "clip.mp4"),
+        url = f"http://127.0.0.1:{port}/clip.mp4"
+        app._show_download_info_for_url(url)
+        tops = [w for w in app.root.winfo_children() if isinstance(w, tk.Toplevel)]
+        assert tops
+        info_top = tops[-1]
+        dlg = next(
+            obj for obj in gc.get_objects()
+            if isinstance(obj, DownloadInfoDialog) and getattr(obj, "top", None) is info_top
         )
         assert dlg.cat_folder == os.path.abspath(custom_vid)
-        dlg.top.destroy()
+        resolved_out = dlg.resolved_output_path()
+        dlg.btn_start.command()
+        app.root.update()
+
+        expected_file = tmp_path / "CustomVid" / "clip.mp4"
+        deadline = time.perf_counter() + 10.0
+        while time.perf_counter() < deadline:
+            app.root.update()
+            tasks = [t for t in app.queue.list_tasks() if t.url == url]
+            if tasks and tasks[0].status == TaskStatus.COMPLETED and expected_file.exists():
+                pd = app.progress_dialogs.get(tasks[0].task_id)
+                if pd is None or not pd.top.winfo_exists():
+                    break
+            time.sleep(0.02)
+
+        assert expected_file.exists(), (
+            f"Download did not write to saved Video category folder (resolved={resolved_out}, "
+            f"stats={_stats}, btn_state={getattr(dlg.btn_start, 'state', None)}, "
+            f"tasks={[(t.status, t.bytes_downloaded, t.output_path, getattr(t, 'error', '')) for t in app.queue.list_tasks()]})"
+        )
+        assert expected_file.read_bytes() == payload
+        for pd in list(app.progress_dialogs.values()):
+            pd.close()
     finally:
         _destroy_app(root, app)
+        srv.shutdown()
+        srv.server_close()
+        th.join(timeout=1.5)
 
 
 def test_e2e_setting_max_parallel_connections(tmp_path):
-    """Max parallel connections changed via real OptionsDialog segmented selector propagates to download engine."""
+    """Max parallel connections (8/16/24) saved via real OptionsDialog executes concurrent Range requests on a >=5.1MB HTTP payload."""
+    payload = (b"JPD-RANGE-5MB-" * 400_000)[: 5 * 1024 * 1024 + 128 * 1024]
+    expected_sha = hashlib.sha256(payload).hexdigest()
+    srv, th, stats, lock = _start_local_range_server(payload, hold_range_s=0.95)
+    port = srv.server_address[1]
     root, app = _create_app(str(tmp_path), "en")
     try:
-        def select_16(od: OptionsDialog):
-            od.select_tab("connection", move_focus=False)
-            od.conn_selector.select("16")
+        _apply_options_via_real_ui(app, lambda od: _set_switch_via_real_ui(od, od.cb_show_complete_var, False))
 
-        _apply_options_via_real_ui(app, select_16)
-        assert settings.get_max_connections() == 16
+        for target_conns in (8, 16, 24):
+            def select_conns(od: OptionsDialog, val_str=str(target_conns)):
+                od.select_tab("connection", move_focus=False)
+                od.conn_selector.select(val_str)
 
-        tid = app.queue.add_task("https://example.com/iso.bin", str(tmp_path / "iso.bin"))
-        app.queue.get_task(tid).status = TaskStatus.PAUSED
+            _apply_options_via_real_ui(app, select_conns)
+            assert settings.get_max_connections() == target_conns
 
-        spawned = []
+            with lock:
+                stats["active_conns"] = 0
+                stats["peak_concurrent"] = 0
+                stats["range_requests"] = []
 
-        def fake_thread(*args, **kwargs):
-            tgt = kwargs.get("target")
-            if tgt:
-                spawned.append(tgt)
-            return MagicMock()
+            url = f"http://127.0.0.1:{port}/bundle_{target_conns}.bin"
+            app.start_download(url, str(tmp_path))
 
-        with patch("idm_gui.app.threading.Thread", side_effect=fake_thread):
-            app.resume_task_by_id(tid)
-        assert spawned
-        with patch.object(app.engine, "download", return_value=MagicMock(success=False, error="stop")) as mock_dl:
-            spawned[0]()
-            mock_dl.assert_called()
-            assert mock_dl.call_args.kwargs.get("num_parts") == 16
+            out_file = tmp_path / f"bundle_{target_conns}.bin"
+            deadline = time.perf_counter() + 25.0
+            while time.perf_counter() < deadline:
+                app.root.update()
+                tasks = [t for t in app.queue.list_tasks() if t.url == url]
+                if tasks and tasks[0].status == TaskStatus.COMPLETED and out_file.exists():
+                    pd = app.progress_dialogs.get(tasks[0].task_id)
+                    if pd is None or not pd.top.winfo_exists():
+                        break
+                time.sleep(0.02)
+            # Let worker thread exit cleanly after posting completion callback
+            for _ in range(5):
+                app.root.update()
+                time.sleep(0.02)
+
+            tasks = [t for t in app.queue.list_tasks() if t.url == url]
+            assert tasks and tasks[0].status == TaskStatus.COMPLETED, f"Download for {target_conns} parts did not finish"
+            assert out_file.exists()
+            assert hashlib.sha256(out_file.read_bytes()).hexdigest() == expected_sha
+            assert len(stats["range_requests"]) == target_conns  # type: ignore[arg-type]
+            assert int(stats["peak_concurrent"]) == target_conns
+            for pd in list(app.progress_dialogs.values()):
+                pd.close()
     finally:
         _destroy_app(root, app)
+        srv.shutdown()
+        srv.server_close()
+        th.join(timeout=1.5)
+
+
+@pytest.mark.skipif(sys.platform != "win32" or winreg is None, reason="Windows HKCU registry integration test")
+def test_e2e_setting_launch_on_windows_startup(tmp_path, monkeypatch):
+    """Launch on Windows startup toggled via real OptionsDialog writes/deletes real HKCU Run value with --autostart."""
+    test_subkey = rf"Software\JustPressDownload_E2E_Test_{os.getpid()}"
+    key_handle = winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, test_subkey, 0, winreg.KEY_ALL_ACCESS)
+    winreg.CloseKey(key_handle)
+    monkeypatch.setattr(settings_mod, "REG_RUN_KEY", test_subkey)
+
+    root, app = _create_app(str(tmp_path), "en")
+    try:
+        # 1. Enable via real OptionsDialog Save -> writes valid EXE command + --autostart in real HKCU subkey
+        _apply_options_via_real_ui(app, lambda od: _set_switch_via_real_ui(od, od.cb_startup_var, True))
+        assert settings.get_autorun_startup() is True
+        assert get_windows_startup_status() is True
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, test_subkey, 0, winreg.KEY_READ) as k:
+            val, reg_type = winreg.QueryValueEx(k, settings_mod.APP_RUN_NAME)
+        assert reg_type == winreg.REG_SZ
+        assert val.endswith(" --autostart")
+        exe_part = val[: -len(" --autostart")].strip().strip('"')
+        assert os.path.isabs(exe_part)
+        assert exe_part.lower().endswith(".exe")
+        assert os.path.exists(exe_part)
+
+        # 2. Disable via real OptionsDialog Save -> removes registry value cleanly
+        _apply_options_via_real_ui(app, lambda od: _set_switch_via_real_ui(od, od.cb_startup_var, False))
+        assert settings.get_autorun_startup() is False
+        assert get_windows_startup_status() is False
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, test_subkey, 0, winreg.KEY_READ) as k:
+            with pytest.raises(FileNotFoundError):
+                winreg.QueryValueEx(k, settings_mod.APP_RUN_NAME)
+    finally:
+        _destroy_app(root, app)
+        try:
+            winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_subkey)
+        except OSError:
+            pass
 
