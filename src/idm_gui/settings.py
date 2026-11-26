@@ -69,6 +69,14 @@ def get_windows_startup_status() -> bool:
 class SettingsManager:
     """Manages persistent application settings, such as remembered category download paths."""
 
+    DEFAULT_BROWSER_INTEGRATION = {
+        "chrome": True,
+        "edge": True,
+        "firefox": True,
+        "opera": False,
+        "brave": True,
+    }
+
     DEFAULT_CATEGORIES = {
         "Video": "Video",
         "Musik": "Music",
@@ -93,14 +101,37 @@ class SettingsManager:
         base_dir = os.path.dirname(os.path.abspath(self.config_path))
         return os.path.join(base_dir, "tasks.json")
 
+    def _migrate_data(self, raw: Any) -> dict:
+        data = dict(raw) if isinstance(raw, dict) else {}
+        bi_raw = data.get("browser_integration")
+        if isinstance(bi_raw, dict):
+            bi = dict(bi_raw)
+        else:
+            bi = {}
+        for key, default_val in self.DEFAULT_BROWSER_INTEGRATION.items():
+            if key not in bi or not isinstance(bi[key], bool):
+                bi[key] = default_val
+        data["browser_integration"] = bi
+        return data
+
     def _load(self) -> dict:
         if os.path.exists(self.config_path):
             try:
                 with open(self.config_path, "r", encoding="utf-8") as f:
-                    return json.load(f)
+                    return self._migrate_data(json.load(f))
             except Exception:
-                return {}
-        return {}
+                return self._migrate_data({})
+        return self._migrate_data({})
+
+    def get_browser_integration(self) -> dict[str, bool]:
+        """Returns browser integration flags with safe defaults while preserving legacy keys."""
+        raw = self.data.get("browser_integration")
+        out = dict(self.DEFAULT_BROWSER_INTEGRATION)
+        if isinstance(raw, dict):
+            for k, v in raw.items():
+                if k in out:
+                    out[k] = bool(v)
+        return out
 
     def _save(self) -> None:
         try:

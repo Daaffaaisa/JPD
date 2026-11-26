@@ -415,9 +415,13 @@ class GlassInputBox(tk.Canvas):
         font: Any = FONT_BODY,
         tooltip: Optional[str] = None,
         parent_bg: Optional[str] = None,
+        fill_hex: Optional[str] = None,
+        border_hex: Optional[str] = None,
     ):
         self._pal = modal_surface_palette()
         self._parent_bg = parent_bg or self._pal["modal"]
+        self._fill_hex = fill_hex or self._pal["input"]
+        self._border_hex = border_hex or self._pal["input_border"]
         self._scale = get_dpi_scale(parent)
         self._box_w = scale_px(width, scale=self._scale) if width is not None else None
         self._box_h = scale_px(height, scale=self._scale)
@@ -442,7 +446,7 @@ class GlassInputBox(tk.Canvas):
         self.entry = tk.Entry(
             self,
             textvariable=self.var,
-            bg=self._pal["input"],
+            bg=self._fill_hex,
             fg=THEME["text_primary"],
             insertbackground=THEME["accent_primary"],
             selectbackground=THEME["selected_border"],
@@ -510,7 +514,7 @@ class GlassInputBox(tk.Canvas):
             bw = 2
             ring = THEME["focus_ring_outer"]
         else:
-            border_col = self._pal["input_border"]
+            border_col = self._border_hex
             bw = 1
             ring = None
 
@@ -519,7 +523,7 @@ class GlassInputBox(tk.Canvas):
             width=w,
             height=h,
             radius=r,
-            fill=self._pal["input"],
+            fill=self._fill_hex,
             outline=border_col,
             outline_width=bw,
             inset=1 if ring else 0,
@@ -541,7 +545,7 @@ class GlassInputBox(tk.Canvas):
                 w - 3,
                 h - 3,
                 r=r,
-                fill=self._pal["input"],
+                fill=self._fill_hex,
                 outline=border_col,
                 width=bw,
                 tags="chrome",

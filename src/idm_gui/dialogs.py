@@ -3000,16 +3000,28 @@ class OptionsDialog:
         self.lbl_ipc_status.pack(side=tk.LEFT)
 
         # Action buttons (right)
+        save_txt = tr("btn_save")
+        save_font = dialog_font(13, weight="bold", scale=s)
+        try:
+            save_tw = tk.font.Font(root=self.top, font=save_font).measure(save_txt)
+        except Exception:
+            try:
+                import tkinter.font as _tkf
+                save_tw = _tkf.Font(root=self.top, font=save_font).measure(save_txt)
+            except Exception:
+                save_tw = len(save_txt) * 8
+        save_w = max(scale_px(69, scale=s), save_tw + scale_px(36, scale=s))
         self.btn_save = RoundedButton(
             f_inner,
-            text=tr("btn_save"),
+            text=save_txt,
             command=self._on_save,
             kind="primary",
+            width=save_w,
             height=scale_px(38, scale=s),
             radius=scale_px(12, scale=s),
             padx=scale_px(18, scale=s),
             specular=False,
-            font=dialog_font(13, weight="bold", scale=s),
+            font=save_font,
         )
         self.btn_save.pack(side=tk.RIGHT)
 
@@ -3193,26 +3205,30 @@ class OptionsDialog:
         card_browser = GlassCardBox(col_r, padx=2, pady=4, radius=14, parent_bg=bg, min_height=110)
         card_browser.pack(fill=tk.X)
 
-        bi = self.sm.data.get("browser_integration", {})
+        bi = self.sm.get_browser_integration() if hasattr(self.sm, "get_browser_integration") else self.sm.data.get("browser_integration", {})
         if not isinstance(bi, dict):
             bi = {}
         self.cb_chrome_var = tk.BooleanVar(value=bool(bi.get("chrome", True)))
         self.cb_edge_var = tk.BooleanVar(value=bool(bi.get("edge", True)))
         self.cb_firefox_var = tk.BooleanVar(value=bool(bi.get("firefox", True)))
         self.cb_opera_var = tk.BooleanVar(value=bool(bi.get("opera", False)))
+        self.cb_brave_var = tk.BooleanVar(value=bool(bi.get("brave", True)))
 
         chips_grid = tk.Frame(card_browser.body, bg=card_bg)
-        chips_grid.pack(fill=tk.X, padx=scale_px(10, scale=s), pady=(scale_px(7, scale=s), scale_px(9, scale=s)))
+        chips_grid.pack(fill=tk.X, padx=scale_px(10, scale=s), pady=(scale_px(6, scale=s), scale_px(7, scale=s)))
         chips_grid.columnconfigure(0, weight=1, uniform="bchip")
         chips_grid.columnconfigure(1, weight=1, uniform="bchip")
 
         chip_gap_half = scale_px(4, scale=s)
-        for idx, (bname, bvar) in enumerate([
+        chip_row_gap = scale_px(6, scale=s)
+        browser_items = [
             ("Google Chrome", self.cb_chrome_var),
             ("Microsoft Edge", self.cb_edge_var),
             ("Mozilla Firefox", self.cb_firefox_var),
             ("Opera Browser", self.cb_opera_var),
-        ]):
+            ("Brave", self.cb_brave_var),
+        ]
+        for idx, (bname, bvar) in enumerate(browser_items):
             r_idx, c_idx = idx // 2, idx % 2
             chip = GlassBrowserChip(
                 chips_grid,
@@ -3228,7 +3244,7 @@ class OptionsDialog:
                 column=c_idx,
                 sticky=tk.EW,
                 padx=(0, chip_gap_half) if c_idx == 0 else (chip_gap_half, 0),
-                pady=(0, chip_gap_half * 2) if r_idx == 0 else (0, 0),
+                pady=(0, chip_row_gap) if r_idx < 2 else (0, 0),
             )
 
         self._add_card_divider(card_browser.body, divider)
@@ -3242,7 +3258,7 @@ class OptionsDialog:
             not_active=True,
             dimmed=True,
             wrap_px=scale_px(160, scale=s),
-            row_height_px=40,
+            row_height_px=38,
         )
 
     def _build_tab_file_types(self, bg: str, s: float):
@@ -3297,6 +3313,8 @@ class OptionsDialog:
             radius=12,
             font=dialog_font(12, mono=True, scale=s),
             parent_bg=bg,
+            fill_hex=composite_rgba_hex((0, 0, 0, 52), bg),
+            border_hex=self._pal["card_border"],
         )
         self.exceptions_box.pack(fill=tk.X)
         self.exceptions_entry = self.exceptions_box.entry
@@ -3363,7 +3381,7 @@ class OptionsDialog:
                 font=dialog_font(12, mono=True, scale=s),
                 parent_bg=card_bg,
             )
-            field.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(scale_px(8, scale=s), scale_px(8, scale=s)))
+            field.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(scale_px(13, scale=s), scale_px(19, scale=s)))
             self.cat_path_fields[canon_key] = field
             if first_field is None:
                 first_field = field
@@ -3417,7 +3435,7 @@ class OptionsDialog:
             font=dialog_font(12, mono=True, scale=s),
             parent_bg=card_bg,
         )
-        self.temp_field.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, scale_px(8, scale=s)))
+        self.temp_field.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, scale_px(19, scale=s)))
         self.temp_entry = self.temp_field.entry
 
         self.btn_temp_browse = RoundedButton(
@@ -3671,12 +3689,16 @@ class OptionsDialog:
             chosen_l = self.lang_var.get().strip().lower()
             new_lang = "en" if "english" in chosen_l else "id"
             self.sm.set_language(new_lang)
-            self.sm.data["browser_integration"] = {
+            prev_bi = self.sm.data.get("browser_integration")
+            bi_out = dict(prev_bi) if isinstance(prev_bi, dict) else {}
+            bi_out.update({
                 "chrome": bool(self.cb_chrome_var.get()),
                 "edge": bool(self.cb_edge_var.get()),
                 "firefox": bool(self.cb_firefox_var.get()),
                 "opera": bool(self.cb_opera_var.get()),
-            }
+                "brave": bool(self.cb_brave_var.get()),
+            })
+            self.sm.data["browser_integration"] = bi_out
             self.sm.set_autorun_startup(bool(self.cb_startup_var.get()))
             self.sm.set_close_to_tray(bool(self.cb_close_tray_var.get()))
             self.sm.set_start_minimized(bool(self.cb_start_minimized_var.get()))
