@@ -3674,3 +3674,169 @@ class GlassPathField(tk.Canvas):
             raw = str(self._var.get() or "")
             disp = middle_ellipsis(raw, max_px=max(24, w - self._padx * 2), font_spec=self._font, widget=self)
             self.create_text(self._padx, h // 2, text=disp, fill=self._fg, font=self._font, anchor=tk.W)
+
+
+class DialogNoticeRow(tk.Frame):
+    """Fixed-height muted 12px notice row for modal metadata headers (DownloadProgressDialog c1 & DownloadCompleteDialog c2).
+
+    Wraps up to `max_lines` (default 2) with clean end-ellipsis when exceeding available width,
+    attaches a full-text Tooltip, and keeps fixed vertical slot height so parent dialog height never jumps.
+    """
+
+    def __init__(
+        self,
+        parent: tk.Widget,
+        *,
+        parent_bg: str = "#0e141f",
+        max_lines: int = 2,
+        font_px: int = 12,
+        fg: Optional[str] = None,
+    ):
+        self._scale = get_dpi_scale(parent)
+        self._bg = parent_bg
+        self._fg = fg or THEME["text_muted"]
+        self._max_lines = max(1, int(max_lines))
+        self._font = dialog_font(font_px, scale=self._scale)
+        line_h = scale_px(16, scale=self._scale)
+        self._slot_h = max(line_h, line_h * self._max_lines)
+        self._full_text: str = ""
+        self._display_text: str = ""
+
+        super().__init__(
+            parent,
+            bg=self._bg,
+            height=self._slot_h,
+            bd=0,
+            highlightthickness=0,
+        )
+        self.pack_propagate(False)
+        self.grid_propagate(False)
+
+        self.label = tk.Label(
+            self,
+            text="",
+            bg=self._bg,
+            fg=self._fg,
+            font=self._font,
+            anchor=tk.NW,
+            justify=tk.LEFT,
+            padx=0,
+            pady=0,
+            bd=0,
+        )
+        self.label.pack(fill=tk.BOTH, expand=True)
+
+        self.tooltip_obj = Tooltip(self.label, "")
+        self._frame_tip = Tooltip(self, "")
+        self.bind("<Configure>", lambda _e: self._reflow(), add="+")
+
+    def set_bg(self, bg_hex: str):
+        self._bg = bg_hex
+        self.configure(bg=bg_hex)
+        self.label.configure(bg=bg_hex)
+
+    def get_full_text(self) -> str:
+        return self._full_text
+
+    def get_display_text(self) -> str:
+        return self._display_text
+
+    def set_text(self, message: Optional[str]):
+        clean = " ".join(str(message or "").split())
+        self._full_text = clean
+        self.tooltip_obj.set_text(clean)
+        self._frame_tip.set_text(clean)
+        if not clean:
+            self.tooltip_obj._hide()
+            self._frame_tip._hide()
+        self._reflow()
+
+    @staticmethod
+    def _truncate_line_end(text: str, max_px: int, font_obj: tkfont.Font) -> str:
+        if not text:
+            return ""
+        if font_obj.measure(text) <= max_px:
+            return text
+        ell = "…"
+        if font_obj.measure(ell) >= max_px:
+            return ell
+        lo, hi = 0, len(text)
+        best = ell
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            cand = text[:mid].rstrip() + ell
+            if font_obj.measure(cand) <= max_px:
+                best = cand
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        return best
+
+    def _wrap_ellipsis(self, text: str, max_px: int) -> str:
+        if not text:
+            return ""
+        try:
+            f_obj = tkfont.Font(root=self, font=self._font)
+        except Exception:
+            return text
+        max_px = max(60, int(max_px))
+        if self._max_lines <= 1 or f_obj.measure(text) <= max_px:
+            return self._truncate_line_end(text, max_px, f_obj)
+
+        words = text.split(" ")
+        lines: list[str] = []
+        idx = 0
+        n = len(words)
+        while idx < n and len(lines) < self._max_lines - 1:
+            cur = words[idx]
+            if f_obj.measure(cur) > max_px:
+                # Split extra-long single token cleanly on current line
+                lo, hi = 1, len(cur)
+                fit_len = 1
+                while lo <= hi:
+                    mid = (lo + hi) // 2
+                    if f_obj.measure(cur[:mid]) <= max_px:
+                        fit_len = mid
+                        lo = mid + 1
+                    else:
+                        hi = mid - 1
+                lines.append(cur[:fit_len])
+                words[idx] = cur[fit_len:]
+                continue
+            idx += 1
+            while idx < n:
+                cand = f"{cur} {words[idx]}"
+                if f_obj.measure(cand) <= max_px:
+                    cur = cand
+                    idx += 1
+                else:
+                    break
+            lines.append(cur)
+
+        if idx < n:
+            rem = " ".join(words[idx:])
+            lines.append(self._truncate_line_end(rem, max_px, f_obj))
+        return "\n".join(lines)
+
+    def _reflow(self):
+        if not self._full_text:
+            self._display_text = ""
+            try:
+                self.label.config(text="")
+            except Exception:
+                pass
+            return
+        w = self.winfo_width()
+        if w <= 24:
+            try:
+                p_w = self.master.winfo_width() if self.master is not None else 0
+            except Exception:
+                p_w = 0
+            w = p_w if p_w > 40 else scale_px(460, scale=self._scale)
+        disp = self._wrap_ellipsis(self._full_text, max(80, w - 4))
+        self._display_text = disp
+        try:
+            self.label.config(text=disp)
+        except Exception:
+            pass
+

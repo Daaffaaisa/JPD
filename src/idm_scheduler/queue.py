@@ -51,6 +51,7 @@ class DownloadTask:
     part_ranges: Optional[list[dict]] = None
     is_stream: bool = False
     resume_notice: Optional[str] = None
+    engine_resume_reason: Optional[str] = None
     content_encoding: Optional[str] = None
     transfer_encoding: Optional[str] = None
     probe_reason: Optional[str] = None
@@ -242,6 +243,7 @@ class DownloadQueue:
                     "part_ranges": [dict(p) for p in t.part_ranges] if isinstance(t.part_ranges, list) else None,
                     "is_stream": bool(t.is_stream),
                     "resume_notice": t.resume_notice,
+                    "engine_resume_reason": t.engine_resume_reason,
                     "content_encoding": t.content_encoding,
                     "transfer_encoding": t.transfer_encoding,
                     "probe_reason": t.probe_reason,
@@ -322,6 +324,7 @@ class DownloadQueue:
                         part_ranges=part_ranges,
                         is_stream=bool(item.get("is_stream", False)),
                         resume_notice=item.get("resume_notice"),
+                        engine_resume_reason=item.get("engine_resume_reason"),
                         content_encoding=item.get("content_encoding"),
                         transfer_encoding=item.get("transfer_encoding"),
                         probe_reason=item.get("probe_reason"),

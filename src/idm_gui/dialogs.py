@@ -45,6 +45,7 @@ from idm_gui.theme import (
 )
 from idm_gui.dialog_widgets import (
     ConnectionTableViewport,
+    DialogNoticeRow,
     GlassBrowserChip,
     GlassCardBox,
     GlassCheckBox,
@@ -1395,6 +1396,7 @@ class DownloadProgressDialog:
         on_speed_limit_change: Optional[Callable[[int], None]] = None,
         resume_supported: Optional[bool] = None,
         preview_demo: bool = False,
+        initial_notice: Optional[str] = None,
     ):
         self.parent = parent
         self.task_id = task_id
@@ -1408,6 +1410,8 @@ class DownloadProgressDialog:
         self.on_speed_limit_change = on_speed_limit_change
         self.resume_supported = resume_supported
         self.preview_demo = bool(preview_demo)
+        self.notice_text: Optional[str] = initial_notice
+        self._raw_notice_text: Optional[str] = initial_notice
 
         self.filename = os.path.basename(output_path) or "download.bin"
         folder_raw = os.path.dirname(output_path) or output_path
@@ -1480,7 +1484,7 @@ class DownloadProgressDialog:
 
         win_w = scale_px(620, scale=s)
         self._expanded_h = scale_px(672, scale=s)
-        self._collapsed_h = scale_px(438, scale=s)
+        self._collapsed_h = scale_px(456, scale=s)
 
         init_pct = 38 if self.preview_demo else 0
         self.top.title(f"{init_pct}% \u00b7 {self.filename}")
@@ -1518,9 +1522,9 @@ class DownloadProgressDialog:
         self._btn_font = dialog_font(13, semibold=True, scale=s)
         self._pill_font = dialog_font(12, semibold=True, scale=s)
 
-        # 1. File Header Row (44px ext tile + filename/source + Receiving data pill)
+        # 1. File Header Row (44px ext tile + filename/source + Receiving data pill + fixed 12px notice row)
         hdr = tk.Frame(self._body_wrap, bg=bg, bd=0, highlightthickness=0)
-        hdr.grid(row=0, column=0, sticky=tk.EW, pady=(scale_px(20, scale=s), scale_px(15, scale=s)))
+        hdr.grid(row=0, column=0, sticky=tk.EW, pady=(scale_px(16, scale=s), scale_px(8, scale=s)))
         hdr.columnconfigure(1, weight=1)
 
         tile_sz = scale_px(44, scale=s)
@@ -1585,9 +1589,21 @@ class DownloadProgressDialog:
         self.status_badge.grid(row=0, column=2, rowspan=2, sticky=tk.E)
         self.lbl_status = self.status_badge
 
+        self.notice_row = DialogNoticeRow(
+            hdr,
+            parent_bg=bg,
+            max_lines=2,
+            font_px=12,
+            fg=fg_muted,
+        )
+        self.notice_row.grid(row=2, column=1, columnspan=2, sticky=tk.EW, pady=(scale_px(4, scale=s), 0))
+        self.lbl_notice = self.notice_row.label
+        if self.notice_text:
+            self.notice_row.set_text(self.notice_text)
+
         # 2. Percentage Hero + "X of Y" + 8px Gradient Pill Progress Bar
         hero = tk.Frame(self._body_wrap, bg=bg, bd=0, highlightthickness=0)
-        hero.grid(row=1, column=0, sticky=tk.EW, pady=(0, scale_px(16, scale=s)))
+        hero.grid(row=1, column=0, sticky=tk.EW, pady=(0, scale_px(11, scale=s)))
         hero.columnconfigure(0, weight=1)
 
         top_hero = tk.Frame(hero, bg=bg, bd=0, highlightthickness=0)
@@ -1635,7 +1651,7 @@ class DownloadProgressDialog:
 
         # 3. Three Equal Metric Cards (SPEED | TIME LEFT | CONNECTIONS)
         metrics_row = tk.Frame(self._body_wrap, bg=bg, bd=0, highlightthickness=0)
-        metrics_row.grid(row=2, column=0, sticky=tk.EW, pady=(0, scale_px(16, scale=s)))
+        metrics_row.grid(row=2, column=0, sticky=tk.EW, pady=(0, scale_px(11, scale=s)))
         metrics_row.columnconfigure(0, weight=1, uniform="mcard")
         metrics_row.columnconfigure(1, minsize=scale_px(10, scale=s))
         metrics_row.columnconfigure(2, weight=1, uniform="mcard")
@@ -1687,7 +1703,7 @@ class DownloadProgressDialog:
 
         # 4. Segmented Tab Bar (Status | Speed limit | When done)
         tab_bar = tk.Frame(self._body_wrap, bg=bg, bd=0, highlightthickness=0)
-        tab_bar.grid(row=3, column=0, sticky=tk.EW, pady=(0, scale_px(16, scale=s)))
+        tab_bar.grid(row=3, column=0, sticky=tk.EW, pady=(0, scale_px(10, scale=s)))
 
         self.lbl_tab1 = GlassSegmentedTabButton(tab_bar, tr("prog_pill_tab_status"), lambda: self._switch_tab(1), active=True, parent_bg=bg, font=self._tab_font)
         self.lbl_tab1.pack(side=tk.LEFT, padx=(0, scale_px(4, scale=s)))
@@ -1709,7 +1725,7 @@ class DownloadProgressDialog:
 
         # Row 5a: Resume supported + Pill Badge (Yes / No / Checking)
         resume_row = tk.Frame(self.tab1_frame, bg=bg, bd=0, highlightthickness=0)
-        resume_row.grid(row=0, column=0, sticky=tk.EW, pady=(0, scale_px(20, scale=s)))
+        resume_row.grid(row=0, column=0, sticky=tk.EW, pady=(0, scale_px(11, scale=s)))
         resume_row.columnconfigure(0, weight=1)
 
         self.lbl_resume_label = tk.Label(
@@ -1784,7 +1800,7 @@ class DownloadProgressDialog:
 
         # Row 5c: Virtualized Table + Scroll Hint
         self.detail_frame = tk.Frame(self.tab1_frame, bg=bg, bd=0, highlightthickness=0)
-        self.detail_frame.grid(row=2, column=0, sticky=tk.NSEW, pady=(0, scale_px(16, scale=s)))
+        self.detail_frame.grid(row=2, column=0, sticky=tk.NSEW, pady=(0, scale_px(10, scale=s)))
         self.detail_frame.columnconfigure(0, weight=1)
 
         self.conn_table = ConnectionTableViewport(
@@ -1973,6 +1989,8 @@ class DownloadProgressDialog:
             if f_avail >= 90:
                 prefix = tr("prog_saving_to", folder="")
                 self.lbl_saving_to.config(text=prefix + middle_ellipsis(self.folder_display, max(60, f_avail - 75), self._hint_font, widget=self.top))
+            if hasattr(self, "notice_row") and self.notice_row is not None:
+                self.notice_row._reflow()
         except Exception:
             pass
 
@@ -2100,9 +2118,18 @@ class DownloadProgressDialog:
             except Exception:
                 pass
 
-    def set_notice(self, message: Optional[str]):
-        """Stores a non-blocking resume/restart notice and notifies attached listener hooks."""
+    def set_notice(self, message: Optional[str], raw_message: Optional[str] = None):
+        """Updates the visible metadata notice row without changing dialog height, and notifies listeners."""
         self.notice_text = message
+        if raw_message is not None or message is None:
+            self._raw_notice_text = raw_message if raw_message is not None else None
+        elif self._raw_notice_text is None:
+            self._raw_notice_text = message
+        if hasattr(self, "notice_row") and self.notice_row is not None:
+            try:
+                self.notice_row.set_text(message)
+            except Exception:
+                pass
         cb = getattr(self, "on_notice_changed", None)
         if cb is not None:
             try:

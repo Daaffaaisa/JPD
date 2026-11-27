@@ -374,6 +374,12 @@ def build_details_snapshot(app: Any, tasks: list[Any], lang: str = "en") -> dict
         else:
             primary_mode = "disabled"
 
+        raw_ev = str(getattr(t, "resume_notice", None) or "").strip()
+        if raw_ev and hasattr(app, "_translate_resume_notice"):
+            last_event_txt = str(app._translate_resume_notice(raw_ev, lang=lang) or "").strip()
+        else:
+            last_event_txt = raw_ev
+
         return {
             "mode": "single",
             "lang": lang,
@@ -391,6 +397,8 @@ def build_details_snapshot(app: Any, tasks: list[Any], lang: str = "en") -> dict
             "size_text": size_txt,
             "save_to_full": raw_dir,
             "save_to_short": save_short,
+            "last_event_text": last_event_txt,
+            "has_last_event": bool(last_event_txt),
             "source_url": t.url or "",
             "primary_mode": primary_mode,
             "hdr_title": tr("det_title", lang=lang),
@@ -398,6 +406,7 @@ def build_details_snapshot(app: Any, tasks: list[Any], lang: str = "en") -> dict
             "lbl_eta": tr("det_time_left", lang=lang),
             "lbl_size": tr("det_size", lang=lang),
             "lbl_save": tr("det_save_to", lang=lang),
+            "lbl_last_event": tr("det_last_event", lang=lang),
             "lbl_source": tr("det_source", lang=lang),
             "lbl_pause": tr("tb_pause", lang=lang),
             "lbl_start": tr("det_btn_start", lang=lang),
@@ -558,11 +567,11 @@ def _ensure_details_pool(canvas: tk.Canvas, state: dict[str, Any], tags: str):
         "div_line": canvas.create_line(0, 0, 10, 0, fill=THEME["glass_border"], width=1, state="hidden", tags=tags),
         "kv_lbls": [
             canvas.create_text(0, 0, text="", fill=THEME["text_muted"], font=f_sub, anchor=tk.NW, state="hidden", tags=tags)
-            for _ in range(4)
+            for _ in range(5)
         ],
         "kv_vals": [
             canvas.create_text(0, 0, text="", fill=THEME["text_primary"], font=f_kv_v, anchor=tk.NE, state="hidden", tags=tags)
-            for _ in range(4)
+            for _ in range(5)
         ],
         "src_hdr": canvas.create_text(0, 0, text="", fill=THEME["text_tertiary"], font=f_hdr, anchor=tk.NW, state="hidden", tags=tags),
         "copied_badge": canvas.create_text(0, 0, text="", fill=THEME["accent_primary"], font=(FONT_DISPLAY, 8, "bold"), anchor=tk.NE, state="hidden", tags=tags),
@@ -605,6 +614,7 @@ def _details_snap_sig(snap: dict[str, Any]) -> Any:
             snap.get("time_left_text"),
             snap.get("size_text"),
             snap.get("save_to_short"),
+            snap.get("last_event_text"),
             snap.get("source_url"),
             snap.get("primary_mode"),
             snap.get("hdr_title"),
@@ -612,6 +622,7 @@ def _details_snap_sig(snap: dict[str, Any]) -> Any:
             snap.get("lbl_eta"),
             snap.get("lbl_size"),
             snap.get("lbl_save"),
+            snap.get("lbl_last_event"),
             snap.get("lbl_source"),
             snap.get("lbl_pause"),
             snap.get("lbl_resume"),
@@ -826,7 +837,7 @@ def paint_details_surface(
         canvas.itemconfigure(it["div_line"], fill=_fade_hex(THEME["glass_border"], a), state="normal")
         cur_y += (6 if ultra_v else (8 if compact_v else 14))
 
-        # Key-value rows (Speed, Time left, Size, Save to)
+        # Key-value rows (Speed, Time left, Size, Save to, and optional Last event)
         f_lbl = _get_font(canvas, state, (FONT_FAMILY, 9), dpi=dpi)
         f_lbl_key = _font_cache_key(f_lbl)
         f_val = _get_font(canvas, state, (FONT_DISPLAY, 9, "bold"), dpi=dpi)
@@ -836,16 +847,30 @@ def paint_details_surface(
             (snap["lbl_size"], snap["size_text"]),
             (snap["lbl_save"], snap["save_to_short"]),
         ]
-        kv_step = 15 if ultra_v else (18 if compact_v else 24)
-        for idx, (kl, kv) in enumerate(kv_rows):
-            canvas.coords(it["kv_lbls"][idx], in_x, cur_y)
-            canvas.itemconfigure(it["kv_lbls"][idx], text=kl, fill=_fade_hex(THEME["text_muted"], a), state="normal")
-            kl_w = _measure_text_cached(kl, f_lbl_key, f_lbl)
-            val_max_w = max(40, in_w - kl_w - 12)
-            disp_v = wrap_lines_to_width(kv, val_max_w, f_val, max_lines=1)[0]
-            canvas.coords(it["kv_vals"][idx], in_x + in_w, cur_y)
-            canvas.itemconfigure(it["kv_vals"][idx], text=disp_v, fill=_fade_hex(THEME["text_primary"], a), state="normal")
-            cur_y += kv_step
+        if snap.get("has_last_event") and snap.get("last_event_text"):
+            kv_rows.append((snap.get("lbl_last_event", "Last event"), snap["last_event_text"]))
+        kv_step = (
+            (13 if ultra_v else (16 if compact_v else 20))
+            if len(kv_rows) >= 5
+            else (15 if ultra_v else (18 if compact_v else 24))
+        )
+        for idx in range(5):
+            if idx < len(kv_rows):
+                kl, kv = kv_rows[idx]
+                canvas.coords(it["kv_lbls"][idx], in_x, cur_y)
+                canvas.itemconfigure(it["kv_lbls"][idx], text=kl, fill=_fade_hex(THEME["text_muted"], a), state="normal")
+                kl_w = _measure_text_cached(kl, f_lbl_key, f_lbl)
+                val_max_w = max(40, in_w - kl_w - 12)
+                disp_v = wrap_lines_to_width(kv, val_max_w, f_val, max_lines=1)[0]
+                canvas.coords(it["kv_vals"][idx], in_x + in_w, cur_y)
+                canvas.itemconfigure(it["kv_vals"][idx], text=disp_v, fill=_fade_hex(THEME["text_primary"], a), state="normal")
+                if idx == 4:
+                    bounds["last_event"] = (in_x, cur_y, in_x + in_w, cur_y + kv_step)
+                    rel_bounds_top["last_event"] = (in_x - ox, cur_y - oy, in_x - ox + in_w, cur_y - oy + kv_step)
+                cur_y += kv_step
+            else:
+                canvas.itemconfigure(it["kv_lbls"][idx], state="hidden", text="")
+                canvas.itemconfigure(it["kv_vals"][idx], state="hidden", text="")
 
         cur_y += (2 if ultra_v else (4 if compact_v else 8))
         canvas.itemconfigure(it["multi_hint"], state="hidden", text="")
@@ -980,7 +1005,7 @@ def paint_details_surface(
             (snap["lbl_total_size"], snap["total_size_text"]),
             (snap["lbl_downloaded"], snap["downloaded_text"]),
         ]
-        for idx in range(4):
+        for idx in range(5):
             if idx < len(multi_kvs):
                 kl, kv = multi_kvs[idx]
                 canvas.coords(it["kv_lbls"][idx], in_x, cur_y)
@@ -1159,7 +1184,13 @@ def render_details_bitmaps(
             (snap["lbl_size"], snap["size_text"]),
             (snap["lbl_save"], snap["save_to_short"]),
         ]
-        kv_step = 15 if ultra_v else (18 if compact_v else 24)
+        if snap.get("has_last_event") and snap.get("last_event_text"):
+            kv_rows.append((snap.get("lbl_last_event", "Last event"), snap["last_event_text"]))
+        kv_step = (
+            (13 if ultra_v else (16 if compact_v else 20))
+            if len(kv_rows) >= 5
+            else (15 if ultra_v else (18 if compact_v else 24))
+        )
         for kl, kv in kv_rows:
             d.text((in_x, cur_y), kl, fill=_hex_rgba(THEME["text_muted"]), font=f_sub, anchor="lt")
             val_max_w = max(40, in_w - m_lbl.measure(kl) - 12)
@@ -1351,10 +1382,13 @@ class LiquidGlassDetailsPanel(tk.Canvas):
     def _on_motion(self, event):
         hit = self._hit_button(event.x, event.y)
         if hit != self._hover_btn:
+            prev_btn = self._hover_btn
             self._hover_btn = hit
-            self.configure(cursor="hand2" if hit else "")
+            is_clickable = hit in ("primary", "secondary", "copy", "close")
+            self.configure(cursor="hand2" if is_clickable else "")
             self._update_hover_tooltip(hit)
-            self._redraw_fg()
+            if (prev_btn in ("primary", "secondary", "copy", "close")) or is_clickable:
+                self._redraw_fg()
 
     def _update_hover_tooltip(self, hit: Optional[str]):
         mode = self._snap.get("mode", "hidden")
@@ -1367,6 +1401,8 @@ class LiquidGlassDetailsPanel(tk.Canvas):
             txt = tr("tip_resume") if pmode == "resume" else tr("tip_pause")
         elif hit == "secondary":
             txt = tr("tip_delete") if mode == "multi" else tr("tip_folder")
+        elif hit == "last_event":
+            txt = str(self._snap.get("last_event_text") or "")
         else:
             txt = ""
         self.tooltip_obj.set_text(txt)

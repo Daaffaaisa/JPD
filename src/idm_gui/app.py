@@ -5889,6 +5889,7 @@ class IDMGUIApp:
                 task.url = final_url
                 task.output_path = final_path
                 if action == DialogAction.START:
+                    init_n = self._translate_resume_notice(task.resume_notice) if (task and task.resume_notice) else None
                     prog_dlg = DownloadProgressDialog(
                         parent=self.root,
                         task_id=task_id,
@@ -5897,10 +5898,13 @@ class IDMGUIApp:
                         total_bytes=task.total_bytes,
                         parts=1 if task.resume_supported is False else chosen_parts,
                         resume_supported=task.resume_supported,
+                        initial_notice=init_n,
                         on_pause=lambda tid: self.pause_task_by_id(tid),
                         on_cancel=lambda tid: self.delete_task_by_id(tid),
                         on_resume=lambda tid: self.resume_task_by_id(tid),
                     )
+                    if init_n and task and task.resume_notice:
+                        prog_dlg._raw_notice_text = task.resume_notice
                     self.progress_dialogs[task_id] = prog_dlg
                     self._run_task_thread(task_id, parts=chosen_parts, progress_dlg=prog_dlg)
                 elif action == DialogAction.LATER:
@@ -6172,6 +6176,7 @@ class IDMGUIApp:
                 self.server.stop()
             except Exception:
                 pass
+        self._close_resume_notice_popup()
         try:
             self.root.destroy()
         except Exception:
@@ -6810,8 +6815,6 @@ class IDMGUIApp:
             padx=0,
             pady=2,
         )
-        self.statusbar.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-
         self.lbl_status_ipc = tk.Label(
             self.statusbar_container,
             text=tr("statusbar_ipc"),
@@ -6841,6 +6844,12 @@ class IDMGUIApp:
         self.lbl_settings_notice.bind("<Button-1>", lambda _e: self._dismiss_settings_notice())
 
         self._resume_notice_raw: Optional[str] = None
+        self._resume_notice_full_text: str = ""
+        self._resume_notice_shown_at: float = 0.0
+        self._resume_notice_min_hold_s: float = 5.0
+        self._resume_notice_popup: Optional[tk.Toplevel] = None
+        self._resume_notice_popup_lbl: Optional[tk.Label] = None
+        self._statusbar_summary_full: str = ""
         self.lbl_resume_notice = tk.Label(
             self.statusbar_container,
             text="",
@@ -6853,7 +6862,13 @@ class IDMGUIApp:
             padx=8,
             cursor="hand2",
         )
-        self.lbl_resume_notice.bind("<Button-1>", lambda _e: self._dismiss_resume_notice())
+        self._resume_notice_tip = Tooltip(self.lbl_resume_notice, "")
+        self._statusbar_left_tip = Tooltip(self.statusbar, "")
+        self.lbl_resume_notice.bind("<Button-1>", lambda _e: self._on_click_resume_notice())
+
+        # Pack left summary AFTER right-side indicators so narrow 640px windows prioritize active notices
+        self.statusbar.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        self.statusbar_container.bind("<Configure>", lambda _e: self._reflow_statusbar(), add="+")
 
         notice_bak = settings.consume_corrupt_notice() if hasattr(settings, "consume_corrupt_notice") else None
         if notice_bak:
@@ -6945,24 +6960,175 @@ class IDMGUIApp:
             return tr("resume_notice_disk_full", lang=lang)
         return msg
 
+    @staticmethod
+    def _end_ellipsis_px(text: str, max_px: int, font_spec: Any, widget: tk.Misc) -> str:
+        if not text:
+            return ""
+        try:
+            f_obj = tkfont.Font(root=widget, font=font_spec)
+        except Exception:
+            return text
+        max_px = max(24, int(max_px))
+        if f_obj.measure(text) <= max_px:
+            return text
+        ell = "…"
+        if f_obj.measure(ell) >= max_px:
+            return ell
+        lo, hi = 0, len(text)
+        best = ell
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            cand = text[:mid].rstrip() + ell
+            if f_obj.measure(cand) <= max_px:
+                best = cand
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        return best
+
+    def _reflow_statusbar(self):
+        if not hasattr(self, "statusbar_container") or not self.statusbar_container.winfo_exists():
+            return
+        try:
+            cont_w = self.statusbar_container.winfo_width()
+            if cont_w <= 40:
+                cont_w = max(320, self.root.winfo_width() - 32)
+            ipc_w = self.lbl_status_ipc.winfo_reqwidth() if hasattr(self, "lbl_status_ipc") else 135
+            set_w = (
+                self.lbl_settings_notice.winfo_reqwidth() + 10
+                if (hasattr(self, "lbl_settings_notice") and self.lbl_settings_notice.winfo_ismapped())
+                else 0
+            )
+            notice_used_w = 0
+            if getattr(self, "_resume_notice_raw", None) and hasattr(self, "lbl_resume_notice"):
+                cur_lang = getattr(self, "_active_lang", None)
+                full_n = self._translate_resume_notice(self._resume_notice_raw, lang=cur_lang)
+                self._resume_notice_full_text = full_n
+                # Prioritize notice at narrow 640px widths while keeping compact left summary visible
+                min_left_reserve = 96 if cont_w < 760 else 170
+                max_notice_px = max(180, cont_w - ipc_w - set_w - min_left_reserve - 26)
+                disp_n = self._end_ellipsis_px(full_n, max_notice_px, FONT_SMALL, self.lbl_resume_notice)
+                self.lbl_resume_notice.config(text=disp_n)
+                if hasattr(self, "_resume_notice_tip") and self._resume_notice_tip:
+                    self._resume_notice_tip.set_text(full_n)
+                notice_used_w = self.lbl_resume_notice.winfo_reqwidth() + 10
+                if self._resume_notice_popup is not None and self._resume_notice_popup.winfo_exists() and self._resume_notice_popup_lbl is not None:
+                    self._resume_notice_popup_lbl.config(text=full_n)
+            else:
+                self._resume_notice_full_text = ""
+                if hasattr(self, "_resume_notice_tip") and self._resume_notice_tip:
+                    self._resume_notice_tip.set_text("")
+                    self._resume_notice_tip._hide()
+
+            full_left = getattr(self, "_statusbar_summary_full", "") or ""
+            if full_left and hasattr(self, "statusbar"):
+                avail_left = max(60, cont_w - ipc_w - set_w - notice_used_w - 14)
+                disp_left = self._end_ellipsis_px(full_left, avail_left, FONT_SMALL, self.statusbar)
+                self.statusbar.config(text=disp_left)
+                if hasattr(self, "_statusbar_left_tip") and self._statusbar_left_tip:
+                    self._statusbar_left_tip.set_text(full_left if disp_left != full_left else "")
+        except Exception:
+            pass
+
+    def _close_resume_notice_popup(self):
+        pop = getattr(self, "_resume_notice_popup", None)
+        self._resume_notice_popup = None
+        self._resume_notice_popup_lbl = None
+        if pop is not None:
+            try:
+                if pop.winfo_exists():
+                    pop.destroy()
+            except Exception:
+                pass
+
+    def _on_click_resume_notice(self):
+        """Clicking the statusbar notice reveals a full-text popover so truncated notices at 640px are always readable."""
+        if not getattr(self, "_resume_notice_raw", None):
+            return
+        if self._resume_notice_popup is not None and self._resume_notice_popup.winfo_exists():
+            self._close_resume_notice_popup()
+            return
+        cur_lang = getattr(self, "_active_lang", None)
+        full_n = self._translate_resume_notice(self._resume_notice_raw, lang=cur_lang)
+        if not full_n:
+            return
+        try:
+            from idm_gui.dialog_widgets import modal_surface_palette
+            pal = modal_surface_palette()
+            pop = tk.Toplevel(self.root)
+            pop.wm_overrideredirect(True)
+            pop.attributes("-topmost", True)
+            pop.configure(bg=pal["popup_bg"], highlightbackground=pal["border"], highlightthickness=1, padx=12, pady=10)
+            row = tk.Frame(pop, bg=pal["popup_bg"])
+            row.pack(fill=tk.BOTH, expand=True)
+            lbl = tk.Label(
+                row,
+                text=full_n,
+                bg=pal["popup_bg"],
+                fg=THEME["text_primary"],
+                font=FONT_SMALL,
+                wraplength=380,
+                justify=tk.LEFT,
+                anchor=tk.W,
+            )
+            lbl.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 10))
+            btn_dismiss = create_modern_button(
+                row,
+                text=tr("notice_dismiss", lang=cur_lang),
+                command=lambda: self._dismiss_resume_notice(force=True),
+                kind="secondary",
+                height=24,
+                padx=10,
+                pady=0,
+                radius=6,
+                specular=False,
+            )
+            btn_dismiss.pack(side=tk.RIGHT, anchor=tk.N)
+            pop.bind("<Escape>", lambda _e: self._close_resume_notice_popup())
+            pop.update_idletasks()
+            pw = max(220, pop.winfo_reqwidth())
+            ph = max(38, pop.winfo_reqheight())
+            bx = self.lbl_resume_notice.winfo_rootx() + self.lbl_resume_notice.winfo_width() - pw
+            by = self.lbl_resume_notice.winfo_rooty() - ph - 6
+            rx = self.root.winfo_rootx()
+            rw = self.root.winfo_width()
+            bx = max(rx + 8, min(bx, rx + rw - pw - 8))
+            by = max(8, by)
+            pop.geometry(f"{pw}x{ph}+{bx}+{by}")
+            self._resume_notice_popup = pop
+            self._resume_notice_popup_lbl = lbl
+        except Exception:
+            self._close_resume_notice_popup()
+
     def _show_resume_notice(self, raw_msg: Optional[str]):
         if not raw_msg:
             return
         self._resume_notice_raw = raw_msg
+        self._resume_notice_shown_at = time.monotonic()
         if hasattr(self, "lbl_resume_notice") and self.lbl_resume_notice:
             try:
-                disp = self._translate_resume_notice(raw_msg, lang=getattr(self, "_active_lang", None))
-                self.lbl_resume_notice.config(text=disp)
-                self.lbl_resume_notice.pack(side=tk.RIGHT, padx=(0, 10))
+                if self.lbl_resume_notice.winfo_manager() != "pack":
+                    if hasattr(self, "statusbar") and self.statusbar.winfo_manager() == "pack":
+                        self.lbl_resume_notice.pack(side=tk.RIGHT, padx=(0, 10), before=self.statusbar)
+                    else:
+                        self.lbl_resume_notice.pack(side=tk.RIGHT, padx=(0, 10))
+                self._reflow_statusbar()
             except Exception:
                 pass
 
-    def _dismiss_resume_notice(self):
+    def _dismiss_resume_notice(self, force: bool = True):
+        if not force and getattr(self, "_resume_notice_raw", None):
+            elapsed = time.monotonic() - float(getattr(self, "_resume_notice_shown_at", 0.0) or 0.0)
+            if elapsed < float(getattr(self, "_resume_notice_min_hold_s", 5.0)):
+                return
+        self._close_resume_notice_popup()
         self._resume_notice_raw = None
+        self._resume_notice_full_text = ""
         if hasattr(self, "lbl_resume_notice") and self.lbl_resume_notice:
             try:
                 self.lbl_resume_notice.pack_forget()
                 self.lbl_resume_notice.config(text="")
+                self._reflow_statusbar()
             except Exception:
                 pass
 
@@ -7949,7 +8115,8 @@ class IDMGUIApp:
                 return
 
             task.error = None
-            task.resume_notice = None
+            # Preserve task.resume_notice (UI display Last event) & task.engine_resume_reason (engine state)
+            # instead of wiping resume_notice before worker() reads prior state.
             dlg = self.progress_dialogs.get(task_id)
             if dlg:
                 try:
@@ -8104,6 +8271,7 @@ class IDMGUIApp:
 
             if action == DialogAction.START:
                 eff_parts = 1 if (task and task.resume_supported is False) else chosen_parts
+                init_n = self._translate_resume_notice(task.resume_notice) if (task and task.resume_notice) else None
                 prog_dlg = DownloadProgressDialog(
                     parent=self.root,
                     task_id=task_id,
@@ -8112,10 +8280,13 @@ class IDMGUIApp:
                     total_bytes=task.total_bytes if task else 0,
                     parts=eff_parts,
                     resume_supported=task.resume_supported if task else None,
+                    initial_notice=init_n,
                     on_pause=lambda tid: self.pause_task_by_id(tid),
                     on_cancel=lambda tid: self.delete_task_by_id(tid),
                     on_resume=lambda tid: self.resume_task_by_id(tid),
                 )
+                if init_n and task and task.resume_notice:
+                    prog_dlg._raw_notice_text = task.resume_notice
                 self.progress_dialogs[task_id] = prog_dlg
                 self._run_task_thread(task_id, parts=chosen_parts, progress_dlg=prog_dlg)
             elif action == DialogAction.LATER:
@@ -8294,9 +8465,18 @@ class IDMGUIApp:
             if _is_stale():
                 return
             task.resume_notice = raw_msg
+            low_m = (raw_msg or "").lower()
+            if low_m.startswith("resumed from "):
+                task.engine_resume_reason = None
+            elif any(k in low_m for k in ("does not support resume", "ignores range", "content-encoding", "single connection mode")):
+                task.engine_resume_reason = raw_msg
+            self._persist_queue(force=False)
             self._post_to_main(lambda m=raw_msg: self._show_resume_notice(m))
             if progress_dlg:
-                self._post_to_main(lambda d=progress_dlg, m=raw_msg: d.set_notice(self._translate_resume_notice(m)))
+                self._post_to_main(
+                    lambda d=progress_dlg, m=raw_msg: d.set_notice(self._translate_resume_notice(m), raw_message=m)
+                )
+            self._post_to_main(self._notify_task_state_changed)
 
         def phase_cb(phase: str):
             if _is_stale():
@@ -8516,6 +8696,9 @@ class IDMGUIApp:
                     if "User-Agent" not in req_headers:
                         req_headers["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
 
+                engine_prior_reason = getattr(task, "engine_resume_reason", None)
+                if not engine_prior_reason and task.resume_notice and "restarting" in task.resume_notice.lower():
+                    engine_prior_reason = task.resume_notice
                 resume_state = {
                     "final_url": task.final_url,
                     "etag": task.etag,
@@ -8528,7 +8711,7 @@ class IDMGUIApp:
                     "num_parts": task.num_parts,
                     "parts_dir": task.parts_dir,
                     "part_ranges": task.part_ranges,
-                    "resume_notice": task.resume_notice,
+                    "resume_notice": engine_prior_reason,
                     "probe_reason": getattr(task, "probe_reason", None),
                     "probed_at": getattr(task, "probed_at", None),
                 }
@@ -8572,7 +8755,7 @@ class IDMGUIApp:
                 if res.resume_supported is not None:
                     meta_patch["resume_supported"] = res.resume_supported
                 self.queue.update_task_metadata(task_id, **meta_patch)
-                if res.notice and not task.resume_notice:
+                if res.notice and res.notice != task.resume_notice:
                     notice_cb(res.notice)
 
                 if stop_event.is_set() or task.status in (TaskStatus.PAUSED, TaskStatus.CANCELLED) or (not res.success and "stopped" in (res.error or "").lower()):
@@ -9095,11 +9278,12 @@ class IDMGUIApp:
 
         self._sync_contextual_toolbar(allow_animate=False)
 
-        self.statusbar.config(
-            text=tr("statusbar_summary_v2", total=len(all_tasks), active=running_count, speed=speed_val_str)
+        self._statusbar_summary_full = tr(
+            "statusbar_summary_v2", total=len(all_tasks), active=running_count, speed=speed_val_str
         )
         if hasattr(self, "lbl_status_ipc") and self.lbl_status_ipc:
             self.lbl_status_ipc.config(text=tr("statusbar_ipc"))
+        self._reflow_statusbar()
         ov_res = getattr(self, "_resize_overlay", None)
         if ov_res is not None and ov_res.active:
             ov_res.sync_live()
@@ -10373,9 +10557,7 @@ class IDMGUIApp:
                     text=tr("settings_corrupt_notice", backup=os.path.basename(self._corrupt_notice_backup), lang=norm_lang)
                 )
             if hasattr(self, "lbl_resume_notice") and getattr(self, "_resume_notice_raw", None):
-                self.lbl_resume_notice.config(
-                    text=self._translate_resume_notice(self._resume_notice_raw, lang=norm_lang)
-                )
+                self._reflow_statusbar()
             if hasattr(self, "tree") and hasattr(self.tree, "refresh_language"):
                 self.tree.refresh_language()
 
@@ -10417,6 +10599,9 @@ class IDMGUIApp:
             for pd in list(getattr(self, "progress_dialogs", {}).values()):
                 if pd is not None and hasattr(pd, "refresh_language"):
                     pd.refresh_language()
+                    raw_n = getattr(pd, "_raw_notice_text", None)
+                    if raw_n:
+                        pd.set_notice(self._translate_resume_notice(raw_n, lang=norm_lang), raw_message=raw_n)
 
         _step("open_dialogs", _upd_dialogs)
 
