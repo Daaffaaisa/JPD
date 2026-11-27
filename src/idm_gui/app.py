@@ -5895,7 +5895,8 @@ class IDMGUIApp:
                         url=final_url,
                         output_path=final_path,
                         total_bytes=task.total_bytes,
-                        parts=chosen_parts,
+                        parts=1 if task.resume_supported is False else chosen_parts,
+                        resume_supported=task.resume_supported,
                         on_pause=lambda tid: self.pause_task_by_id(tid),
                         on_cancel=lambda tid: self.delete_task_by_id(tid),
                         on_resume=lambda tid: self.resume_task_by_id(tid),
@@ -5921,9 +5922,10 @@ class IDMGUIApp:
                 is_probing=probed_size <= 0,
             )
 
-            if probed_size <= 0 and not os.environ.get("PYTEST_CURRENT_TEST"):
+            force_probe = os.environ.get("JPD_FORCE_DIALOG_PROBE") == "1"
+            if probed_size <= 0 and (force_probe or not os.environ.get("PYTEST_CURRENT_TEST")):
                 def probe_incoming_worker():
-                    sz = 0
+                    pinfo: dict = {}
                     if is_stream_url:
                         try:
                             import yt_dlp
@@ -5945,26 +5947,25 @@ class IDMGUIApp:
                                         if fmt.get("filesize"):
                                             sz = fmt["filesize"]
                                             break
+                                if sz > 0:
+                                    pinfo = {"ok": True, "content_length": int(sz), "accept_ranges": True, "probed_at": time.time()}
                         except Exception:
                             pass
                     else:
                         try:
-                            sz, _ = self.engine.probe(url, headers=req_headers)
+                            pinfo = self.engine.probe_info(url, headers=req_headers)
                         except Exception:
-                            pass
+                            pinfo = {}
 
-                    if sz > 0:
-                        task.total_bytes = sz
-                        def apply_size():
+                    if pinfo:
+                        self._apply_probe_info_to_task(task_id, pinfo)
+                        def apply_size(meta=dict(pinfo)):
                             try:
                                 if dlg and hasattr(dlg, "top") and dlg.top.winfo_exists():
-                                    dlg.update_probed_size(sz)
+                                    dlg.update_probed_info(meta)
                             except Exception:
                                 pass
-                        try:
-                            self.root.after(0, apply_size)
-                        except Exception:
-                            pass
+                        self._post_to_main(apply_size)
 
                 threading.Thread(target=probe_incoming_worker, daemon=True).start()
 
@@ -6888,6 +6889,8 @@ class IDMGUIApp:
         reason_map_id = {
             "server returned 200 instead of 206": "server mengembalikan 200 bukan 206",
             "server has no accept-ranges": "server tidak mengirim Accept-Ranges",
+            "chunked transfer without range": "transfer chunked tanpa dukungan Range",
+            "missing or invalid content-range": "Content-Range tidak ada atau tidak valid",
             "etag mismatch (weak etag)": "ETag tidak cocok (weak ETag)",
             "etag mismatch": "ETag berubah",
             "last-modified changed": "Last-Modified berubah",
@@ -6898,6 +6901,13 @@ class IDMGUIApp:
             "part file missing or invalid": "berkas part hilang atau tidak valid",
             "precondition failed (412)": "prasyarat If-Range gagal (412)",
         }
+
+        if "server ignores range, switching to single connection" in low:
+            return (
+                "Server ignores Range, switching to single connection"
+                if is_en
+                else "Server mengabaikan Range, beralih ke satu koneksi"
+            )
 
         def _tx_reason(part: str) -> str:
             if is_en:
@@ -6912,6 +6922,8 @@ class IDMGUIApp:
             head, detail = msg.split(":", 1)
             h_low = head.strip().lower()
             detail_clean = detail.strip()
+            if "single connection mode" in h_low:
+                return f"Single connection mode: {detail_clean}" if is_en else f"Mode satu koneksi: {_tx_reason(detail_clean)}"
             if "file changed on server" in h_low:
                 return f"{head.strip()}: {detail_clean}" if is_en else f"Berkas di server berubah, memulai ulang dari 0%: {_tx_reason(detail_clean)}"
             if "does not support resume" in h_low:
@@ -8034,32 +8046,72 @@ class IDMGUIApp:
             pass
         self._notify_task_state_changed()
 
+    def _apply_probe_info_to_task(self, task_id: str, info: Optional[dict]) -> None:
+        """Transfers complete non-lossy probe metadata onto DownloadTask (tri-state accept_ranges, validators, final_url)."""
+        if not info or not isinstance(info, dict):
+            return
+        task = self.queue.get_task(task_id)
+        if not task:
+            return
+        patch: dict[str, Any] = {}
+        cl = int(info.get("content_length", 0) or 0)
+        if cl > 0:
+            patch["total_bytes"] = cl
+        ar = info.get("accept_ranges")
+        if ar is True or ar is False or ar is None:
+            patch["resume_supported"] = ar
+        if info.get("etag") is not None:
+            patch["etag"] = info.get("etag")
+        if info.get("last_modified") is not None:
+            patch["last_modified"] = info.get("last_modified")
+        if info.get("final_url"):
+            patch["final_url"] = info.get("final_url")
+        if info.get("content_encoding") is not None:
+            patch["content_encoding"] = info.get("content_encoding") or ""
+        if info.get("transfer_encoding") is not None:
+            patch["transfer_encoding"] = info.get("transfer_encoding") or ""
+        if info.get("probe_reason") is not None:
+            patch["probe_reason"] = info.get("probe_reason")
+        if isinstance(info.get("probed_at"), (int, float)):
+            patch["probed_at"] = float(info["probed_at"])
+        if patch:
+            self.queue.update_task_metadata(task_id, **patch)
+
     def _show_download_info_for_url(self, url: str):
         raw_title = self.engine.get_filename(url)
         category = self._detect_category(url, raw_title)
         title = self._get_clean_title_with_ext(url, raw_title, category)
         is_yt = any(d in url for d in ["youtube.com", "youtu.be"])
 
-        dlg_ref = {}
+        dlg_ref: dict[str, Any] = {}
+        probe_state: dict[str, Any] = {"meta": None, "task_id": None}
 
         def on_action(action: DialogAction, final_url: str, final_path: str, chosen_parts: int):
             if action == DialogAction.CANCEL:
                 return
 
-            current_size = dlg_ref["dlg"].probed_size if "dlg" in dlg_ref else 0
+            dlg_inst = dlg_ref.get("dlg")
+            current_size = dlg_inst.probed_size if dlg_inst is not None else 0
+            meta = dict(dlg_inst.probe_meta) if (dlg_inst is not None and getattr(dlg_inst, "probe_meta", None)) else probe_state.get("meta")
             task_id = self.queue.add_task(url=final_url, output_path=final_path)
+            probe_state["task_id"] = task_id
             task = self.queue.get_task(task_id)
-            if task and current_size > 0:
-                task.total_bytes = current_size
+            if task:
+                if meta and final_url == url:
+                    self._apply_probe_info_to_task(task_id, meta)
+                elif current_size > 0:
+                    task.total_bytes = current_size
 
             if action == DialogAction.START:
+                eff_parts = 1 if (task and task.resume_supported is False) else chosen_parts
                 prog_dlg = DownloadProgressDialog(
                     parent=self.root,
                     task_id=task_id,
                     url=final_url,
                     output_path=final_path,
                     total_bytes=task.total_bytes if task else 0,
-                    parts=chosen_parts,
+                    parts=eff_parts,
+                    resume_supported=task.resume_supported if task else None,
                     on_pause=lambda tid: self.pause_task_by_id(tid),
                     on_cancel=lambda tid: self.delete_task_by_id(tid),
                     on_resume=lambda tid: self.resume_task_by_id(tid),
@@ -8084,7 +8136,7 @@ class IDMGUIApp:
         dlg_ref["dlg"] = dlg
 
         def probe_worker():
-            size = 0
+            pinfo: dict[str, Any] = {}
             if is_yt:
                 try:
                     import yt_dlp
@@ -8097,27 +8149,34 @@ class IDMGUIApp:
                                 if fmt.get("filesize"):
                                     size = fmt["filesize"]
                                     break
+                        if size > 0:
+                            pinfo = {"ok": True, "content_length": int(size), "accept_ranges": True, "probed_at": time.time()}
                 except Exception:
                     pass
             else:
                 try:
-                    size, _ = self.engine.probe(url)
+                    pinfo = self.engine.probe_info(url)
                 except Exception:
-                    pass
+                    pinfo = {}
 
-            if size > 0:
-                def apply_probe():
+            if pinfo:
+                probe_state["meta"] = dict(pinfo)
+                def apply_probe(meta=dict(pinfo)):
                     try:
                         if dlg and hasattr(dlg, "top") and dlg.top.winfo_exists():
-                            dlg.update_probed_size(size)
+                            dlg.update_probed_info(meta)
+                        tid_created = probe_state.get("task_id")
+                        if tid_created:
+                            t_cur = self.queue.get_task(tid_created)
+                            if t_cur and t_cur.status == TaskStatus.QUEUED and t_cur.url == url:
+                                self._apply_probe_info_to_task(tid_created, meta)
+                                self._persist_queue(force=False)
                     except Exception:
                         pass
-                try:
-                    self.root.after(0, apply_probe)
-                except Exception:
-                    pass
+                self._post_to_main(apply_probe)
 
-        if not os.environ.get("PYTEST_CURRENT_TEST"):
+        force_probe = os.environ.get("JPD_FORCE_DIALOG_PROBE") == "1"
+        if force_probe or not os.environ.get("PYTEST_CURRENT_TEST"):
             threading.Thread(target=probe_worker, daemon=True).start()
 
     def start_download(self, url: str, folder: str, parts: Optional[int] = None):
@@ -8128,14 +8187,14 @@ class IDMGUIApp:
         active_parts = parts or settings.get_max_connections()
         task_id = self.queue.add_task(url=url, output_path=out_path)
         self._notify_task_state_changed()
-        
-        # Probe size in background to populate table immediately
+
+        # Probe full metadata in background to populate task before starting
         def probe_and_start():
             task = self.queue.get_task(task_id)
             if not task:
                 return
-            size, range_ok = self.engine.probe(url)
-            task.total_bytes = size
+            pinfo = self.engine.probe_info(url)
+            self._apply_probe_info_to_task(task_id, pinfo)
             self._run_task_thread(task_id, active_parts)
 
         th = threading.Thread(target=probe_and_start, daemon=True)
@@ -8462,6 +8521,7 @@ class IDMGUIApp:
                     "etag": task.etag,
                     "last_modified": task.last_modified,
                     "content_encoding": getattr(task, "content_encoding", None),
+                    "transfer_encoding": getattr(task, "transfer_encoding", None),
                     "total_bytes": task.total_bytes,
                     "bytes_downloaded": task.bytes_downloaded,
                     "resume_supported": task.resume_supported,
@@ -8470,6 +8530,7 @@ class IDMGUIApp:
                     "part_ranges": task.part_ranges,
                     "resume_notice": task.resume_notice,
                     "probe_reason": getattr(task, "probe_reason", None),
+                    "probed_at": getattr(task, "probed_at", None),
                 }
                 req_timeout, req_retries, req_backoff = _connection_preset_params()
                 res: DownloadResult = self.engine.download(
@@ -8501,10 +8562,12 @@ class IDMGUIApp:
                     "etag": res.etag if res.etag is not None else task.etag,
                     "last_modified": res.last_modified if res.last_modified is not None else task.last_modified,
                     "content_encoding": getattr(res, "content_encoding", None) if getattr(res, "content_encoding", None) is not None else getattr(task, "content_encoding", None),
+                    "transfer_encoding": getattr(res, "transfer_encoding", None) if getattr(res, "transfer_encoding", None) is not None else getattr(task, "transfer_encoding", None),
                     "num_parts": res.num_parts or task.num_parts,
                     "parts_dir": res.parts_dir if res.parts_dir is not None else task.parts_dir,
                     "part_ranges": res.part_ranges if res.part_ranges is not None else task.part_ranges,
                     "probe_reason": getattr(res, "probe_reason", None) if getattr(res, "probe_reason", None) is not None else getattr(task, "probe_reason", None),
+                    "probed_at": getattr(res, "probed_at", None) if getattr(res, "probed_at", None) is not None else getattr(task, "probed_at", None),
                 }
                 if res.resume_supported is not None:
                     meta_patch["resume_supported"] = res.resume_supported

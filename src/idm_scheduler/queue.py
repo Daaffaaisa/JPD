@@ -52,7 +52,9 @@ class DownloadTask:
     is_stream: bool = False
     resume_notice: Optional[str] = None
     content_encoding: Optional[str] = None
+    transfer_encoding: Optional[str] = None
     probe_reason: Optional[str] = None
+    probed_at: Optional[float] = None
 
 
 class DownloadQueue:
@@ -241,7 +243,9 @@ class DownloadQueue:
                     "is_stream": bool(t.is_stream),
                     "resume_notice": t.resume_notice,
                     "content_encoding": t.content_encoding,
+                    "transfer_encoding": t.transfer_encoding,
                     "probe_reason": t.probe_reason,
+                    "probed_at": float(t.probed_at) if t.probed_at is not None else None,
                 })
         payload = {
             "version": TASKS_SCHEMA_VERSION,
@@ -319,7 +323,9 @@ class DownloadQueue:
                         is_stream=bool(item.get("is_stream", False)),
                         resume_notice=item.get("resume_notice"),
                         content_encoding=item.get("content_encoding"),
+                        transfer_encoding=item.get("transfer_encoding"),
                         probe_reason=item.get("probe_reason"),
+                        probed_at=float(item["probed_at"]) if isinstance(item.get("probed_at"), (int, float)) else None,
                     )
                     if task.parts_dir and task.part_ranges:
                         self.reconcile_task_parts_on_disk(task)

@@ -173,11 +173,13 @@ class DownloadInfoDialog:
         is_suspicious: bool = False,
         security_warning: Optional[str] = None,
         is_probing: bool = False,
+        probe_meta: Optional[dict[str, Any]] = None,
     ):
         self.parent = parent
         self.url = url
         self.title = title or "download"
         self.probed_size = probed_size
+        self.probe_meta: dict[str, Any] = dict(probe_meta or {})
         self.category = get_canonical_category_key(category)
         self.action = DialogAction.CANCEL
         self.on_action = on_action
@@ -968,8 +970,29 @@ class DownloadInfoDialog:
         except Exception:
             pass
 
+    def update_probed_info(self, info: dict[str, Any]):
+        """Applies full non-lossy probe metadata (size, tri-state accept_ranges, validators, final_url)."""
+        if isinstance(info, dict):
+            self.probe_meta.update(info)
+            cl = int(info.get("content_length", 0) or 0)
+            if cl > 0:
+                self.probed_size = cl
+            if info.get("accept_ranges") is False and not self._is_stream_url(self.url):
+                if hasattr(self, "conn_label") and self.conn_label is not None:
+                    try:
+                        self.conn_label.config(text=tr("dlg_info_accel_parallel", conns=1))
+                    except Exception:
+                        pass
+        self.is_probing = False
+        self._stop_shimmer()
+        try:
+            self._run_validation()
+        except Exception:
+            pass
+
     def update_probed_size(self, size: int):
         self.probed_size = size
+        self.probe_meta["content_length"] = int(size or 0)
         self.is_probing = False
         self._stop_shimmer()
         try:

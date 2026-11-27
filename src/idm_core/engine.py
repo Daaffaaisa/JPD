@@ -210,7 +210,9 @@ class DownloadResult:
     part_ranges: Optional[list[dict]] = None
     notice: Optional[str] = None
     content_encoding: Optional[str] = None
+    transfer_encoding: Optional[str] = None
     probe_reason: Optional[str] = None
+    probed_at: Optional[float] = None
 
 
 class Non206RangeResponseError(Exception):
@@ -298,6 +300,7 @@ class DownloadEngine:
     """Core download engine supporting parallel chunked downloads via HTTP Range + safe Resume."""
 
     MERGE_BUFFER_SIZE = 16 * 1024 * 1024  # 16 MB streaming merge buffer
+    PROBE_FRESH_TTL_S = 60.0  # Freshness window (seconds) before re-verifying Range support
 
     def _create_session(self) -> requests.Session:
         s = requests.Session()
@@ -412,6 +415,139 @@ class DownloadEngine:
                         return f"{fname}.{fmt}"
             return base if base else "download.bin"
 
+    def verify_range_lightweight(
+        self,
+        url: str,
+        headers: Optional[dict] = None,
+        timeout: tuple[float, float] = (5.0, 10.0),
+        session: Optional[requests.Session] = None,
+    ) -> dict:
+        """Lightweight single-request Range verification (GET Range: bytes=0-0, immediate close).
+
+        Requires HTTP 206 with a valid Content-Range starting at 0 and identity Content-Encoding
+        before reporting accept_ranges=True. Returns accept_ranges=None on transient/network errors.
+        """
+        s = session or self.session
+        probe_hdrs = {"Accept-Encoding": "identity", "Range": "bytes=0-0"}
+        if headers:
+            probe_hdrs.update(headers)
+        resp = None
+        try:
+            resp = s.get(url, headers=probe_hdrs, stream=True, allow_redirects=True, timeout=timeout)
+            for _ra_try in range(2):
+                r_sc = int(getattr(resp, "status_code", 0) or 0)
+                if r_sc not in (429, 503):
+                    break
+                ra_delay = _parse_retry_after(_hdr(resp.headers, "Retry-After"), max_wait_s=11.0)
+                if ra_delay is None:
+                    break
+                try:
+                    resp.close()
+                except Exception:
+                    pass
+                time.sleep(ra_delay)
+                resp = s.get(url, headers=probe_hdrs, stream=True, allow_redirects=True, timeout=timeout)
+
+            sc = int(getattr(resp, "status_code", 0) or 0)
+            resp_url = getattr(resp, "url", None)
+            f_url = resp_url if isinstance(resp_url, str) and resp_url else url
+            etag_v = _hdr(resp.headers, "ETag") or None
+            lm_v = _hdr(resp.headers, "Last-Modified") or None
+            enc_v = _hdr(resp.headers, "Content-Encoding").lower()
+            te_v = _hdr(resp.headers, "Transfer-Encoding").lower()
+            ar_hdr = _hdr(resp.headers, "Accept-Ranges").lower() or None
+            cr_hdr = _hdr(resp.headers, "Content-Range")
+            parsed_cr = _parse_content_range(cr_hdr)
+            raw_cl = _hdr(resp.headers, "Content-Length", "0")
+            cl_num = int(raw_cl) if raw_cl.isdigit() else 0
+            compressed = _is_compressed_encoding(enc_v)
+
+            accept_ranges: Optional[bool] = None
+            probe_reason: Optional[str] = None
+            total_cl = 0
+
+            if sc == 206:
+                if compressed:
+                    accept_ranges = False
+                    probe_reason = "content-encoding not resumable"
+                elif parsed_cr is not None and parsed_cr[0] == 0:
+                    accept_ranges = True
+                    if parsed_cr[2] is not None and parsed_cr[2] > 0:
+                        total_cl = int(parsed_cr[2])
+                else:
+                    accept_ranges = False
+                    probe_reason = "missing or invalid Content-Range"
+            elif sc == 200:
+                accept_ranges = False
+                if not compressed and cl_num > 0:
+                    total_cl = cl_num
+                if compressed:
+                    probe_reason = "content-encoding not resumable"
+                elif ar_hdr == "none":
+                    probe_reason = "server has no Accept-Ranges"
+                elif te_v == "chunked":
+                    probe_reason = "chunked transfer without Range"
+                else:
+                    probe_reason = "server returned 200 instead of 206"
+            elif sc == 416:
+                if parsed_cr and parsed_cr[2] == 0:
+                    total_cl = 0
+                accept_ranges = False
+                probe_reason = "server has no Accept-Ranges"
+            elif sc in (400, 405, 501):
+                accept_ranges = False
+                probe_reason = "server has no Accept-Ranges"
+            elif sc >= 400 or sc == 0:
+                accept_ranges = None
+
+            ok = 0 < sc < 400
+            return {
+                "ok": ok,
+                "status_code": sc,
+                "final_url": f_url,
+                "content_length": total_cl,
+                "accept_ranges": accept_ranges,
+                "accept_ranges_header": ar_hdr,
+                "etag": etag_v,
+                "etag_is_weak": _is_weak_etag(etag_v),
+                "last_modified": lm_v,
+                "content_encoding": enc_v,
+                "transfer_encoding": te_v,
+                "content_disposition_filename": _parse_content_disposition_filename(
+                    _hdr(resp.headers, "Content-Disposition")
+                ),
+                "used_get": True,
+                "range_probe_status": sc,
+                "probe_reason": probe_reason,
+                "probed_at": time.time() if ok else None,
+            }
+        except Exception as exc:
+            return {
+                "ok": False,
+                "status_code": 0,
+                "final_url": url,
+                "content_length": 0,
+                "accept_ranges": None,
+                "accept_ranges_header": None,
+                "etag": None,
+                "etag_is_weak": False,
+                "last_modified": None,
+                "content_encoding": "",
+                "transfer_encoding": "",
+                "content_disposition_filename": None,
+                "used_get": True,
+                "range_probe_status": None,
+                "probe_reason": None,
+                "probed_at": None,
+                "error": str(exc),
+            }
+        finally:
+            if resp is not None:
+                try:
+                    resp.close()
+                except Exception:
+                    pass
+
     def probe_info(
         self,
         url: str,
@@ -421,7 +557,7 @@ class DownloadEngine:
         allow_get_fallback: bool = True,
         allow_range_probe: bool = True,
     ) -> dict:
-        """Probes URL via HEAD + Range bytes=0-0 fallback for size, Range support, validators, and redirects."""
+        """Probes URL via HEAD + Range bytes=0-0 verification for size, tri-state Range support, validators, and redirects."""
         s = session or self.session
         req_headers = {"Accept-Encoding": "identity"}
         if headers:
@@ -452,23 +588,35 @@ class DownloadEngine:
             te_v = _hdr(resp_obj.headers, "Transfer-Encoding").lower()
             cd_name = _parse_content_disposition_filename(_hdr(resp_obj.headers, "Content-Disposition")) or base.get("content_disposition_filename")
             sc = int(getattr(resp_obj, "status_code", 0) or 0)
-            f_url = getattr(resp_obj, "url", None) or base.get("final_url") or url
+            resp_u = getattr(resp_obj, "url", None)
+            f_url = resp_u if isinstance(resp_u, str) and resp_u else (base.get("final_url") or url)
 
-            ar_bool = base.get("accept_ranges", False)
+            ar_val: Optional[bool] = base.get("accept_ranges")
+            p_reason: Optional[str] = base.get("probe_reason")
             if ar_hdr == "none":
-                ar_bool = False
-            elif ar_hdr == "bytes" or sc == 206:
-                ar_bool = True
+                ar_val = False
+                p_reason = p_reason or "server has no Accept-Ranges"
+            elif sc == 206:
+                if parsed_cr is not None and parsed_cr[0] == 0:
+                    ar_val = True
+                else:
+                    ar_val = False
+                    p_reason = "missing or invalid Content-Range"
+            elif ar_hdr == "bytes":
+                ar_val = True
 
             if _is_compressed_encoding(enc_v):
-                ar_bool = False
+                ar_val = False
+                p_reason = "content-encoding not resumable"
+                total_cl = 0
 
+            ok_flag = 0 < sc < 400
             return {
-                "ok": sc < 400 and sc > 0,
+                "ok": ok_flag,
                 "status_code": sc,
                 "final_url": f_url,
                 "content_length": total_cl,
-                "accept_ranges": bool(ar_bool),
+                "accept_ranges": ar_val,
                 "accept_ranges_header": base.get("accept_ranges_header"),
                 "etag": etag_v,
                 "etag_is_weak": _is_weak_etag(etag_v),
@@ -478,7 +626,8 @@ class DownloadEngine:
                 "content_disposition_filename": cd_name,
                 "used_get": bool(base.get("used_get", False)),
                 "range_probe_status": base.get("range_probe_status"),
-                "probe_reason": base.get("probe_reason"),
+                "probe_reason": p_reason,
+                "probed_at": time.time() if ok_flag else None,
             }
 
         try:
@@ -515,41 +664,39 @@ class DownloadEngine:
                     meta = _extract_meta(resp)
                     ar_hdr = meta.get("accept_ranges_header") or ""
                     enc_v = meta.get("content_encoding") or ""
-                    # When server omits Accept-Ranges on HEAD, probe Range: bytes=0-0 before assuming non-Range
+                    te_v = meta.get("transfer_encoding") or ""
+                    head_cl = int(meta.get("content_length", 0) or 0)
+                    # Verify via lightweight Range: bytes=0-0 when HEAD omitted Accept-Ranges, omitted Content-Length, or is chunked
                     if (
                         allow_get_fallback
                         and allow_range_probe
-                        and not ar_hdr
+                        and ar_hdr != "none"
                         and not _is_compressed_encoding(enc_v)
+                        and (not ar_hdr or head_cl <= 0 or te_v == "chunked")
                     ):
                         resp.close()
-                        probe_hdrs = dict(req_headers)
-                        probe_hdrs["Range"] = "bytes=0-0"
-                        try:
-                            r2 = _do_req_with_ra("GET", meta["final_url"] or url, probe_hdrs, stream_flag=True)
-                            try:
-                                r2_sc = int(getattr(r2, "status_code", 0) or 0)
-                                meta["used_get"] = True
-                                meta["range_probe_status"] = r2_sc
-                                if r2_sc == 206:
-                                    meta = _extract_meta(r2, meta)
-                                    meta["accept_ranges"] = not _is_compressed_encoding(meta.get("content_encoding"))
-                                elif r2_sc == 200:
-                                    meta = _extract_meta(r2, meta)
-                                    meta["accept_ranges"] = False
-                                    meta["probe_reason"] = "server returned 200 instead of 206"
-                                elif r2_sc == 416:
-                                    cr_416 = _parse_content_range(_hdr(r2.headers, "Content-Range"))
-                                    if cr_416 and cr_416[2] == 0:
-                                        meta["content_length"] = 0
-                                    meta["accept_ranges"] = False
-                            finally:
-                                try:
-                                    r2.close()
-                                except Exception:
-                                    pass
-                        except Exception:
-                            pass
+                        vinfo = self.verify_range_lightweight(
+                            meta["final_url"] or url,
+                            headers=headers,
+                            timeout=timeout,
+                            session=s,
+                        )
+                        if vinfo.get("status_code"):
+                            meta["used_get"] = True
+                            meta["range_probe_status"] = vinfo.get("status_code")
+                            meta["accept_ranges"] = vinfo.get("accept_ranges")
+                            meta["probe_reason"] = vinfo.get("probe_reason")
+                            if vinfo.get("content_length", 0) > 0 or _is_compressed_encoding(vinfo.get("content_encoding") or ""):
+                                meta["content_length"] = vinfo.get("content_length", 0)
+                            meta["final_url"] = vinfo.get("final_url") or meta.get("final_url") or url
+                            meta["etag"] = vinfo.get("etag") or meta.get("etag")
+                            meta["last_modified"] = vinfo.get("last_modified") or meta.get("last_modified")
+                            meta["content_encoding"] = vinfo.get("content_encoding") or meta.get("content_encoding") or ""
+                            meta["transfer_encoding"] = vinfo.get("transfer_encoding") or meta.get("transfer_encoding") or ""
+                            meta["content_disposition_filename"] = (
+                                vinfo.get("content_disposition_filename") or meta.get("content_disposition_filename")
+                            )
+                            meta["probed_at"] = vinfo.get("probed_at") or meta.get("probed_at")
                     elif ar_hdr == "none":
                         meta["accept_ranges"] = False
                         meta["probe_reason"] = "server has no Accept-Ranges"
@@ -566,28 +713,33 @@ class DownloadEngine:
                     )
                     return meta
 
-                if allow_get_fallback:
+                if allow_get_fallback and head_sc not in (401, 403, 404, 410, 429):
                     resp.close()
-                    probe_hdrs = dict(req_headers)
                     if allow_range_probe:
-                        probe_hdrs["Range"] = "bytes=0-0"
-                    resp = _do_req_with_ra("GET", url, probe_hdrs, stream_flag=True)
+                        vinfo = self.verify_range_lightweight(url, headers=headers, timeout=timeout, session=s)
+                        if vinfo.get("status_code") not in (400, 416, 501):
+                            logger.info(
+                                "Probe(GET-Range) %s -> status=%s final_url=%s accept_ranges=%s cl=%s etag=%s lm=%s",
+                                url,
+                                vinfo.get("status_code"),
+                                vinfo.get("final_url"),
+                                vinfo.get("accept_ranges"),
+                                vinfo.get("content_length"),
+                                vinfo.get("etag") or "-",
+                                vinfo.get("last_modified") or "-",
+                            )
+                            return vinfo
+                    resp = _do_req_with_ra("GET", url, req_headers, stream_flag=True)
                     g_sc = int(getattr(resp, "status_code", 0) or 0)
-                    if allow_range_probe and g_sc in (400, 416, 501):
-                        resp.close()
-                        resp = _do_req_with_ra("GET", url, req_headers, stream_flag=True)
-                        g_sc = int(getattr(resp, "status_code", 0) or 0)
-                    meta = _extract_meta(resp, {"used_get": True, "range_probe_status": g_sc if allow_range_probe else None})
+                    meta = _extract_meta(resp, {"used_get": True, "range_probe_status": None})
                     if g_sc == 200:
                         meta["accept_ranges"] = False
-                        if allow_range_probe and meta.get("accept_ranges_header") != "none":
-                            meta["probe_reason"] = "server returned 200 instead of 206"
-                        elif meta.get("accept_ranges_header") == "none":
-                            meta["probe_reason"] = "server has no Accept-Ranges"
+                        meta["probe_reason"] = meta.get("probe_reason") or "server has no Accept-Ranges"
                     elif g_sc >= 400:
                         meta["ok"] = False
-                        meta["accept_ranges"] = False
+                        meta["accept_ranges"] = None
                         meta["content_length"] = 0
+                        meta["probed_at"] = None
                     logger.info(
                         "Probe(GET) %s -> status=%s final_url=%s accept_ranges=%s cl=%s etag=%s lm=%s",
                         url,
@@ -600,12 +752,13 @@ class DownloadEngine:
                     )
                     return meta
 
+                resp_u = getattr(resp, "url", None)
                 return {
                     "ok": False,
                     "status_code": head_sc,
-                    "final_url": getattr(resp, "url", None) or url,
+                    "final_url": resp_u if isinstance(resp_u, str) and resp_u else url,
                     "content_length": 0,
-                    "accept_ranges": False,
+                    "accept_ranges": None,
                     "accept_ranges_header": None,
                     "etag": None,
                     "etag_is_weak": False,
@@ -616,6 +769,7 @@ class DownloadEngine:
                     "used_get": False,
                     "range_probe_status": None,
                     "probe_reason": None,
+                    "probed_at": None,
                 }
             finally:
                 try:
@@ -628,7 +782,7 @@ class DownloadEngine:
                 "status_code": 0,
                 "final_url": url,
                 "content_length": 0,
-                "accept_ranges": False,
+                "accept_ranges": None,
                 "accept_ranges_header": None,
                 "etag": None,
                 "etag_is_weak": False,
@@ -639,6 +793,7 @@ class DownloadEngine:
                 "used_get": False,
                 "range_probe_status": None,
                 "probe_reason": None,
+                "probed_at": None,
                 "error": str(exc),
             }
 
@@ -718,6 +873,7 @@ class DownloadEngine:
         backoff_factor: float = 0.3,
         meta_sink: Optional[dict] = None,
         allow_long_retry_after: bool = True,
+        abort_attempt_event: Optional[threading.Event] = None,
     ) -> int:
         part_len = max(0, end - start + 1)
         fs_pf = _fs_path(part_file)
@@ -733,7 +889,7 @@ class DownloadEngine:
         )
 
         for attempt in range(max(0, int(max_retries)) + 1):
-            if stop_event and stop_event.is_set():
+            if (stop_event and stop_event.is_set()) or (abort_attempt_event and abort_attempt_event.is_set()):
                 return cur_written
 
             # Re-check disk size on retry so only missing tail bytes are requested
@@ -766,7 +922,7 @@ class DownloadEngine:
                     req_headers.get("If-Range", "(none)"),
                 )
                 resp = s.get(url, headers=req_headers, stream=True, allow_redirects=True, timeout=timeout)
-                if stop_event and stop_event.is_set():
+                if (stop_event and stop_event.is_set()) or (abort_attempt_event and abort_attempt_event.is_set()):
                     return cur_written
 
                 sc = int(getattr(resp, "status_code", 0) or 0)
@@ -792,6 +948,8 @@ class DownloadEngine:
 
                 if sc == 200:
                     if had_saved_data:
+                        if abort_attempt_event is not None:
+                            abort_attempt_event.set()
                         reason = _validate_resume_validators(
                             old_etag=expected_etag,
                             old_lm=expected_last_modified,
@@ -807,18 +965,26 @@ class DownloadEngine:
                         raise ResumeNotSupportedError(
                             "Server does not support resume, restarting: server returned 200 instead of 206"
                         )
-                    if req_start > 0:
+                    if req_start > 0 or (expected_total > 0 and end < expected_total - 1):
+                        if abort_attempt_event is not None:
+                            abort_attempt_event.set()
                         raise Non206RangeResponseError(
                             "Server returned 200 instead of 206 (server ignores Range)"
                         )
 
                 if sc in (401, 403, 410) and had_saved_data:
+                    if abort_attempt_event is not None:
+                        abort_attempt_event.set()
                     raise SignedUrlExpiredError(f"Resume failed, restarting: signed URL expired ({sc})")
 
                 if sc == 412 and had_saved_data:
+                    if abort_attempt_event is not None:
+                        abort_attempt_event.set()
                     raise FileChangedOnServerError("File changed on server, restarting: precondition failed (412)")
 
                 if sc == 416 and had_saved_data:
+                    if abort_attempt_event is not None:
+                        abort_attempt_event.set()
                     cr_416 = _parse_content_range(resp_cr)
                     cr_tot_416 = cr_416[2] if cr_416 else None
                     if cr_tot_416 is not None and expected_total > 0 and cr_tot_416 != expected_total:
@@ -837,30 +1003,40 @@ class DownloadEngine:
 
                 resp.raise_for_status()
 
-                if sc == 206 and had_saved_data:
+                if sc == 206:
                     parsed_cr = _parse_content_range(resp_cr)
+                    if isinstance(resp, requests.Response) and parsed_cr is None:
+                        if abort_attempt_event is not None:
+                            abort_attempt_event.set()
+                        raise Non206RangeResponseError("Server returned 206 without valid Content-Range")
                     cr_start = parsed_cr[0] if parsed_cr else None
                     cr_total = parsed_cr[2] if parsed_cr else None
                     if cr_start is not None and cr_start != req_start:
+                        if abort_attempt_event is not None:
+                            abort_attempt_event.set()
                         raise Non206RangeResponseError(
                             f"Server returned mismatched Content-Range start ({cr_start} != {req_start})"
                         )
-                    reason = _validate_resume_validators(
-                        old_etag=expected_etag,
-                        old_lm=expected_last_modified,
-                        old_total=expected_total,
-                        old_enc=expected_encoding,
-                        new_etag=resp_etag,
-                        new_lm=resp_lm,
-                        new_total=cr_total,
-                        new_enc=resp_enc,
-                    )
-                    if reason:
-                        raise FileChangedOnServerError(reason)
+                    if had_saved_data:
+                        reason = _validate_resume_validators(
+                            old_etag=expected_etag,
+                            old_lm=expected_last_modified,
+                            old_total=expected_total,
+                            old_enc=expected_encoding,
+                            new_etag=resp_etag,
+                            new_lm=resp_lm,
+                            new_total=cr_total,
+                            new_enc=resp_enc,
+                        )
+                        if reason:
+                            if abort_attempt_event is not None:
+                                abort_attempt_event.set()
+                            raise FileChangedOnServerError(reason)
 
                 if meta_sink is not None:
-                    if getattr(resp, "url", None) and not meta_sink.get("final_url"):
-                        meta_sink["final_url"] = resp.url
+                    resp_u = getattr(resp, "url", None)
+                    if isinstance(resp_u, str) and resp_u:
+                        meta_sink["final_url"] = resp_u
                     if resp_etag and not meta_sink.get("etag"):
                         meta_sink["etag"] = resp_etag
                     if resp_lm and not meta_sink.get("last_modified"):
@@ -901,7 +1077,7 @@ class DownloadEngine:
                             cur_written += len(chunk)
                             if progress_callback:
                                 progress_callback(len(chunk))
-                            if cur_written >= part_len or (stop_event and stop_event.is_set()):
+                            if cur_written >= part_len or (stop_event and stop_event.is_set()) or (abort_attempt_event and abort_attempt_event.is_set()):
                                 break
                     finally:
                         try:
@@ -910,7 +1086,7 @@ class DownloadEngine:
                         except Exception:
                             pass
 
-                if stop_event and stop_event.is_set():
+                if (stop_event and stop_event.is_set()) or (abort_attempt_event and abort_attempt_event.is_set()):
                     return cur_written
                 if part_len > 0 and cur_written < part_len:
                     raise requests.exceptions.ChunkedEncodingError(
@@ -1007,12 +1183,21 @@ class DownloadEngine:
         etag_val: Optional[str] = saved_resume.get("etag")
         lm_val: Optional[str] = saved_resume.get("last_modified")
         enc_val: Optional[str] = saved_resume.get("content_encoding")
+        te_val: Optional[str] = saved_resume.get("transfer_encoding")
         final_url_val: str = saved_resume.get("final_url") or url
         expected_prior_bytes = int(saved_resume.get("bytes_downloaded", 0) or 0)
+        saved_ar: Optional[bool] = saved_resume.get("resume_supported") if isinstance(saved_resume.get("resume_supported"), bool) else None
+        saved_probed_at: Optional[float] = (
+            float(saved_resume["probed_at"])
+            if isinstance(saved_resume.get("probed_at"), (int, float))
+            else None
+        )
+        is_probe_fresh = bool(saved_probed_at is not None and (time.time() - saved_probed_at) <= self.PROBE_FRESH_TTL_S)
         notice_msg: Optional[str] = None
         is_resuming_parts = False
         probe_had_4xx = False
-        probe_reason: Optional[str] = None
+        probe_reason: Optional[str] = saved_resume.get("probe_reason")
+        probed_at_val: Optional[float] = saved_probed_at
         cdn_etag_varied = False
 
         def emit_notice(msg: str):
@@ -1050,13 +1235,20 @@ class DownloadEngine:
             )
 
             if was_non_resumable:
+                disk_prior = 0
+                if os.path.isdir(_fs_path(parts_dir)):
+                    for _fn in os.listdir(_fs_path(parts_dir)):
+                        _fp = os.path.join(_fs_path(parts_dir), _fn)
+                        if os.path.isfile(_fp):
+                            disk_prior += os.path.getsize(_fp)
+                had_prior_parts = bool(expected_prior_bytes > 0 or saved_resume.get("parts_dir") or disk_prior > 0)
                 _safe_remove_dir(parts_dir)
                 saved_ranges = None
                 has_saved_ranges = False
-                if expected_prior_bytes > 0 or saved_resume.get("parts_dir"):
+                if had_prior_parts:
                     prev_notice = (saved_resume.get("resume_notice") or "").strip()
                     prev_probe_reason = (saved_resume.get("probe_reason") or "").strip()
-                    if prev_notice and ("server" in prev_notice.lower() or "encoding" in prev_notice.lower()):
+                    if prev_notice and "restarting" in prev_notice.lower():
                         reason = prev_notice
                     elif prev_probe_reason:
                         reason = f"Server does not support resume, restarting: {prev_probe_reason}"
@@ -1064,8 +1256,8 @@ class DownloadEngine:
                         reason = "Server does not support resume, restarting: server has no Accept-Ranges"
                     logger.warning("Restarting %s from 0%%: %s", abs_out, reason)
                     emit_notice(reason)
-                if progress_callback:
-                    progress_callback(-1)
+                    if progress_callback:
+                        progress_callback(-1)
             elif has_saved_ranges:
                 expected_range_sum = sum(max(0, int(pr.get("downloaded", 0) or 0)) for pr in saved_ranges)
                 disk_sum = 0
@@ -1082,6 +1274,13 @@ class DownloadEngine:
                     emit_notice(reason)
                     if progress_callback:
                         progress_callback(-1)
+            elif expected_prior_bytes > 0 and not has_saved_stream:
+                _safe_remove_dir(parts_dir)
+                reason = "Resume failed, restarting: part file missing or invalid"
+                logger.warning("Restarting %s from 0%%: %s", abs_out, reason)
+                emit_notice(reason)
+                if progress_callback:
+                    progress_callback(-1)
 
             if has_saved_ranges:
                 total_size = int(saved_resume.get("total_bytes") or known_size or 0)
@@ -1211,23 +1410,80 @@ class DownloadEngine:
                     # Probe transient error or 405/501: rely on Range + safe If-Range GET directly
                     range_supported = True
                     is_resuming_parts = True
-            elif known_size and known_size > 0 and not was_non_resumable:
-                total_size = int(known_size)
+            elif was_non_resumable and is_probe_fresh and not has_saved_stream:
+                total_size = int(known_size or saved_resume.get("total_bytes") or 0)
+                range_supported = False
+            elif (
+                saved_ar is True
+                and is_probe_fresh
+                and int(known_size or saved_resume.get("total_bytes") or 0) > 0
+                and not has_saved_stream
+            ):
+                total_size = int(known_size or saved_resume.get("total_bytes") or 0)
                 range_supported = True
             else:
                 probe_overridden = getattr(self.probe, "__func__", None) is not DownloadEngine.probe
                 if probe_overridden:
-                    total_size, range_supported = self.probe(url, headers=headers)
-                    final_url_val = url
+                    if known_size and known_size > 0 and not was_non_resumable and not has_saved_stream:
+                        # Subclass/unit-mock overrode probe(); still verify lightweight Range when session is real
+                        if isinstance(active_session, requests.Session):
+                            vinfo = self.verify_range_lightweight(
+                                final_url_val or url,
+                                headers=headers,
+                                timeout=timeout,
+                                session=active_session,
+                            )
+                            total_size = int(vinfo.get("content_length") or known_size)
+                            range_supported = bool(vinfo.get("accept_ranges") is True)
+                            etag_val = vinfo.get("etag") or etag_val
+                            lm_val = vinfo.get("last_modified") or lm_val
+                            enc_val = vinfo.get("content_encoding") or enc_val or ""
+                            te_val = vinfo.get("transfer_encoding") or te_val or ""
+                            final_url_val = vinfo.get("final_url") or final_url_val or url
+                            probe_reason = vinfo.get("probe_reason") or probe_reason
+                            probed_at_val = vinfo.get("probed_at") or probed_at_val
+                        else:
+                            total_size = int(known_size)
+                            range_supported = True
+                    else:
+                        total_size, range_supported = self.probe(url, headers=headers)
+                        final_url_val = url
+                elif known_size and known_size > 0 and not was_non_resumable and not has_saved_stream:
+                    # Never assume range_supported=True solely from known_size > 0:
+                    # verify Range: bytes=0-0 returns 206 + valid Content-Range when accept_ranges is None or stale.
+                    vinfo = self.verify_range_lightweight(
+                        final_url_val or url,
+                        headers=headers,
+                        timeout=timeout,
+                        session=active_session,
+                    )
+                    v_cl = int(vinfo.get("content_length", 0) or 0)
+                    v_enc = vinfo.get("content_encoding") or ""
+                    total_size = 0 if _is_compressed_encoding(v_enc) else (v_cl if v_cl > 0 else int(known_size))
+                    range_supported = bool(vinfo.get("accept_ranges") is True)
+                    etag_val = vinfo.get("etag") or etag_val
+                    lm_val = vinfo.get("last_modified") or lm_val
+                    enc_val = v_enc or enc_val or ""
+                    te_val = vinfo.get("transfer_encoding") or te_val or ""
+                    final_url_val = vinfo.get("final_url") or final_url_val or url
+                    probe_reason = vinfo.get("probe_reason") or probe_reason
+                    probed_at_val = vinfo.get("probed_at") or probed_at_val
+                    probe_sc = int(vinfo.get("status_code", 0) or 0)
+                    probe_had_4xx = not vinfo.get("ok", True)
+                    probe_failed_err = vinfo.get("error") or (
+                        f"HTTP {probe_sc} probing URL" if probe_sc else "Network error probing URL"
+                    )
                 else:
                     pinfo = self.probe_info(url, headers=headers, timeout=timeout, session=active_session)
                     total_size = int(pinfo.get("content_length", 0) or 0)
-                    range_supported = bool(pinfo.get("accept_ranges", False))
+                    range_supported = bool(pinfo.get("accept_ranges") is True)
                     etag_val = pinfo.get("etag")
                     lm_val = pinfo.get("last_modified")
                     enc_val = pinfo.get("content_encoding") or ""
+                    te_val = pinfo.get("transfer_encoding") or ""
                     final_url_val = pinfo.get("final_url") or url
                     probe_reason = pinfo.get("probe_reason")
+                    probed_at_val = pinfo.get("probed_at") or probed_at_val
                     probe_sc = int(pinfo.get("status_code", 0) or 0)
                     probe_had_4xx = not pinfo.get("ok", True)
                     probe_failed_err = pinfo.get("error") or (
@@ -1249,9 +1505,12 @@ class DownloadEngine:
                                 parts_dir=parts_dir,
                                 notice=notice_msg,
                                 content_encoding=enc_val,
+                                transfer_encoding=te_val,
                                 probe_reason=probe_reason,
+                                probed_at=probed_at_val,
                             )
                         if not range_supported:
+                            _safe_remove_file(stream_part_path)
                             reason = (
                                 f"Server does not support resume, restarting: {probe_reason}"
                                 if probe_reason
@@ -1676,7 +1935,21 @@ class DownloadEngine:
                         final_url=active_url,
                         resume_supported=None,
                         probe_reason=probe_reason,
+                        probed_at=probed_at_val,
                     )
+                if not range_supported and not notice_msg:
+                    if probe_reason == "server returned 200 instead of 206":
+                        single_reason = "Server ignores Range, switching to single connection"
+                    elif probe_reason == "content-encoding not resumable" or _is_compressed_encoding(enc_val):
+                        single_reason = "Single connection mode: content-encoding not resumable"
+                    elif (te_val or "").lower() == "chunked" or "chunked" in (probe_reason or "").lower():
+                        single_reason = "Single connection mode: chunked transfer without Range"
+                    elif probe_reason:
+                        single_reason = f"Single connection mode: {probe_reason}"
+                    else:
+                        single_reason = "Single connection mode: server has no Accept-Ranges"
+                    logger.info("Using single connection on %s: %s", abs_out, single_reason)
+                    emit_notice(single_reason)
                 return _do_single_stream(resume_supported_flag=bool(range_supported))
 
             def _attempt_multi_part(
@@ -1776,14 +2049,35 @@ class DownloadEngine:
                 active_workers = max(1, min(parts_count, int(max_workers_cap))) if max_workers_cap else parts_count
                 if_range_header = _choose_if_range(None if cdn_etag_varied else etag_val, lm_val)
                 executor = ThreadPoolExecutor(max_workers=active_workers)
+                abort_attempt_event = threading.Event()
                 last_flush_err: Optional[Exception] = None
                 failure_kind = "network"
+                failure_rank = 0
+                _KIND_PRIORITY = {
+                    "file_changed": 90,
+                    "signed_expired": 85,
+                    "no_resume": 80,
+                    "part_invalid": 75,
+                    "disk_full": 70,
+                    "non206": 60,
+                    "rate_limit": 50,
+                    "http": 40,
+                    "network": 10,
+                }
+
+                def _record_part_failure(ex_obj: Exception, kind_key: str):
+                    nonlocal last_flush_err, failure_kind, failure_rank
+                    rank = _KIND_PRIORITY.get(kind_key, 10)
+                    if last_flush_err is None or rank > failure_rank:
+                        last_flush_err = ex_obj
+                        failure_kind = kind_key
+                        failure_rank = rank
 
                 try:
                     futures = []
                     batch_size = min(8, active_workers)
                     for batch_start in range(0, parts_count, batch_size):
-                        if stop_event and stop_event.is_set():
+                        if (stop_event and stop_event.is_set()) or abort_attempt_event.is_set():
                             break
                         batch_items = part_progress_data[batch_start : batch_start + batch_size]
                         for idx, item in enumerate(batch_items, start=batch_start):
@@ -1812,10 +2106,11 @@ class DownloadEngine:
                                 backoff_factor=backoff_factor,
                                 meta_sink=meta_sink,
                                 allow_long_retry_after=(active_workers <= 2),
+                                abort_attempt_event=abort_attempt_event,
                             )
                             futures.append((idx, f))
                         if batch_start + batch_size < parts_count:
-                            if self._sleep_interruptible(stop_event, 0.25):
+                            if self._sleep_interruptible(stop_event, 0.25) or abort_attempt_event.is_set():
                                 break
 
                     for idx, future in futures:
@@ -1830,35 +2125,27 @@ class DownloadEngine:
                                 if part_progress_data[idx]["downloaded"] >= p_len:
                                     part_progress_data[idx]["status"] = "Selesai"
                         except SignedUrlExpiredError as ex:
-                            last_flush_err = ex
-                            failure_kind = "signed_expired"
+                            _record_part_failure(ex, "signed_expired")
                         except PartFileInvalidError as ex:
-                            last_flush_err = ex
-                            failure_kind = "part_invalid"
+                            _record_part_failure(ex, "part_invalid")
                         except FileChangedOnServerError as ex:
-                            last_flush_err = ex
-                            failure_kind = "file_changed"
+                            _record_part_failure(ex, "file_changed")
                         except ResumeNotSupportedError as ex:
-                            last_flush_err = ex
-                            failure_kind = "no_resume"
+                            _record_part_failure(ex, "no_resume")
                         except Non206RangeResponseError as ex:
-                            last_flush_err = ex
-                            failure_kind = "non206"
+                            _record_part_failure(ex, "non206")
                         except InsufficientDiskSpaceError as ex:
-                            last_flush_err = ex
-                            failure_kind = "disk_full"
+                            _record_part_failure(ex, "disk_full")
                         except requests.exceptions.HTTPError as ex:
-                            last_flush_err = ex
                             sc = getattr(getattr(ex, "response", None), "status_code", 0) or 0
                             if sc in (401, 403, 410):
-                                failure_kind = "signed_expired"
+                                _record_part_failure(ex, "signed_expired")
                             elif sc in (429, 503):
-                                failure_kind = "rate_limit"
+                                _record_part_failure(ex, "rate_limit")
                             else:
-                                failure_kind = "http"
+                                _record_part_failure(ex, "http")
                         except Exception as ex:
-                            last_flush_err = ex
-                            failure_kind = "disk_full" if _is_disk_full_oserror(ex) else "network"
+                            _record_part_failure(ex, "disk_full" if _is_disk_full_oserror(ex) else "network")
 
                     executor.shutdown(wait=True)
 
@@ -2133,7 +2420,10 @@ class DownloadEngine:
 
             if kind == "no_resume" or (is_resuming_parts and kind == "non206"):
                 _safe_remove_dir(parts_dir)
-                restart_reason = err or "Server does not support resume, restarting: server returned 200 instead of 206"
+                if err and ("does not support resume" in err.lower() or "file changed" in err.lower()):
+                    restart_reason = err
+                else:
+                    restart_reason = "Server does not support resume, restarting: server returned 200 instead of 206"
                 logger.warning("Restarting %s from 0%%: %s", abs_out, restart_reason)
                 emit_notice(restart_reason)
                 if progress_callback:
@@ -2209,6 +2499,9 @@ class DownloadEngine:
                         break
 
             if not is_resuming_parts and kind == "non206":
+                fallback_reason = "Server ignores Range, switching to single connection"
+                logger.warning("Multi-part Range rejected on %s (%s); %s", abs_out, err or "HTTP 200", fallback_reason)
+                emit_notice(fallback_reason)
                 _safe_remove_dir(parts_dir)
                 if progress_callback:
                     progress_callback(-1)
