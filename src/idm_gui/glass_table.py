@@ -162,6 +162,7 @@ class GlassTableView(tk.Frame):
         # Hit-test maps for live viewport interactions
         self._retry_bounds: dict[str, tuple[int, int, int, int]] = {}
         self._name_hover_bounds: dict[str, dict[str, Any]] = {}
+        self._status_hover_bounds: dict[str, dict[str, Any]] = {}
 
         # Persistent canvas item pool & typography measurement caches
         self._row_widgets: dict[str, dict[str, Any]] = {}
@@ -253,11 +254,15 @@ class GlassTableView(tk.Frame):
         self.bind("<Destroy>", self._on_destroy_cleanup, add="+")
 
     def cancel_timers(self):
-        for attr in ("_shimmer_timer_id", "_hover_retry_id"):
+        for attr in ("_shimmer_timer_id", "_hover_retry_id", "_coalesced_render_id"):
             aid = getattr(self, attr, None)
             if aid is not None:
                 try:
                     self.after_cancel(aid)
+                except Exception:
+                    pass
+                try:
+                    self.viewport.after_cancel(aid)
                 except Exception:
                     pass
                 setattr(self, attr, None)
@@ -646,14 +651,26 @@ class GlassTableView(tk.Frame):
 
         self.viewport.configure(cursor="")
         if row_id:
+            st_info = self._status_hover_bounds.get(row_id)
+            if st_info and st_info["x1"] <= event.x <= st_info["x2"] and st_info["y1"] <= event.y <= st_info["y2"]:
+                if st_info.get("text"):
+                    self._show_url_tooltip(event.x_root, event.y_root, st_info["text"])
+                    return
             info = self._name_hover_bounds.get(row_id)
             if info and info["x1"] <= event.x <= info["x2"] and info["y1"] <= event.y <= info["y2"]:
+                diag = info.get("diag", "")
                 if info["url"]:
                     tip_txt = f"{info['full_name']}\n{info['url']}" if info["clipped"] else info["url"]
+                    if diag:
+                        tip_txt = f"{tip_txt}\n{diag}"
                     self._show_url_tooltip(event.x_root, event.y_root, tip_txt)
                     return
                 elif info["clipped"] and info["full_name"]:
-                    self._show_url_tooltip(event.x_root, event.y_root, info["full_name"])
+                    tip_txt = f"{info['full_name']}\n{diag}" if diag else info["full_name"]
+                    self._show_url_tooltip(event.x_root, event.y_root, tip_txt)
+                    return
+                elif diag:
+                    self._show_url_tooltip(event.x_root, event.y_root, diag)
                     return
         self._hide_url_tooltip()
 
@@ -852,6 +869,7 @@ class GlassTableView(tk.Frame):
         self._row_sigs.pop(item_id, None)
         self._retry_bounds.pop(item_id, None)
         self._name_hover_bounds.pop(item_id, None)
+        self._status_hover_bounds.pop(item_id, None)
         if rw:
             try:
                 self.viewport.delete(*rw["all"])
@@ -861,6 +879,7 @@ class GlassTableView(tk.Frame):
     def _clear_all_row_widgets(self):
         self._retry_bounds.clear()
         self._name_hover_bounds.clear()
+        self._status_hover_bounds.clear()
         if not self._row_widgets:
             self._row_sigs.clear()
             return
@@ -1064,10 +1083,16 @@ class GlassTableView(tk.Frame):
         if self._render_scheduled:
             return
         self._render_scheduled = True
-        self.viewport.after_idle(self._coalesced_render)
+        self._coalesced_render_id = self.viewport.after_idle(self._coalesced_render)
 
     def _coalesced_render(self):
+        self._coalesced_render_id = None
         self._render_scheduled = False
+        try:
+            if not self.winfo_exists() or not self.viewport.winfo_exists():
+                return
+        except Exception:
+            return
         if getattr(self, "_sliding", False) or getattr(self, "_resizing", False):
             self._pending_coalesced_after_slide = True
             return
@@ -1301,8 +1326,13 @@ class GlassTableView(tk.Frame):
             kind = "paused"
         elif "failed" in tags or "cancelled" in tags or "error" in tags or "gagal" in st_lower or "failed" in st_lower:
             kind = "failed"
-        elif "queued" in tags or "mengantri" in st_lower or "queued" in st_lower:
+        elif "queued" in tags or "antre" in st_lower or "mengantri" in st_lower or "queued" in st_lower:
             kind = "queued"
+
+        diag_txt = str(meta.get("resume_notice") or "").strip()
+        err_txt = str(meta.get("error") or "").strip()
+        if err_txt and not diag_txt:
+            diag_txt = err_txt
 
         return {
             "fn_clean": fn_clean,
@@ -1316,6 +1346,7 @@ class GlassTableView(tk.Frame):
             "pct_val": pct_val,
             "pct_frac": max(0.0, min(1.0, pct_val / 100.0)),
             "kind": kind,
+            "diag": diag_txt,
         }
 
     def _paint_row_items(
@@ -1527,6 +1558,7 @@ class GlassTableView(tk.Frame):
                 "clipped": bool(disp_name and disp_name != fn_clean),
                 "url": info["url"],
                 "is_completed": (kind == "completed"),
+                "diag": info.get("diag", ""),
             }
 
         if rsig.get("name_xy") != (text_x, line1_y, avail_text_w < 20 or hide_line1):
@@ -1656,6 +1688,17 @@ class GlassTableView(tk.Frame):
         if "status" in col_x and not hide_mid:
             st_col_x = ox + col_x["status"]
             st_col_w = int(col_widths["status"])
+            if is_live_vp:
+                if info.get("diag"):
+                    self._status_hover_bounds[item_id] = {
+                        "x1": st_col_x,
+                        "y1": y,
+                        "x2": min(st_col_x + st_col_w, limit_r),
+                        "y2": y + rh,
+                        "text": info["diag"],
+                    }
+                else:
+                    self._status_hover_bounds.pop(item_id, None)
             st_x = st_col_x + 12
             avail_st_w = min(st_col_x + st_col_w - 4, limit_r - 4) - (st_x + 12)
             hide_dot = clip_right is not None and (st_x >= limit_r - 8)

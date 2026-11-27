@@ -62,6 +62,19 @@ def test_mixed_selection_pause_resume_remove_and_clear_rules(d_lite_app):
     assert app.btn_delete.cget("state") == "disabled"
     assert app.btn_clean.cget("state") == "normal"
 
+    # 1b. Single statuses follow Queued->Start, Failed->Retry, Downloading->Pause
+    app.tree.selection_set(t_dl)
+    assert app.btn_toggle_pause_resume.cget("state") == "normal"
+    assert app.btn_toggle_pause_resume.cget("text") == "Pause"
+
+    app.tree.selection_set(t_q)
+    assert app.btn_toggle_pause_resume.cget("state") == "normal"
+    assert app.btn_toggle_pause_resume.cget("text") == "Start"
+
+    app.tree.selection_set(t_f)
+    assert app.btn_toggle_pause_resume.cget("state") == "normal"
+    assert app.btn_toggle_pause_resume.cget("text") == "Retry"
+
     # 2. Only Completed (single or multiple): Pause/Resume disabled, Remove enabled
     app.tree.selection_set(t_c1)
     assert app.btn_toggle_pause_resume.cget("state") == "disabled"
@@ -70,7 +83,7 @@ def test_mixed_selection_pause_resume_remove_and_clear_rules(d_lite_app):
     assert app.btn_toggle_pause_resume.cget("state") == "disabled"
     assert app.btn_delete.cget("state") == "normal"
 
-    # 3. Mixed Downloading + Queued + Paused + Failed + Completed -> Pause shown, pauses ALL active (DL & Q) only
+    # 3. Mixed Downloading + Queued + Paused + Failed + Completed -> Pause shown, pauses ONLY Downloading (Queued stays Queued!)
     app.tree.selection_set([t_dl, t_q, t_p, t_f, t_c1])
     assert app.btn_toggle_pause_resume.cget("state") == "normal"
     assert app.btn_toggle_pause_resume.cget("text") == "Pause"
@@ -78,13 +91,13 @@ def test_mixed_selection_pause_resume_remove_and_clear_rules(d_lite_app):
 
     app.btn_toggle_pause_resume.command()
     assert app.queue.get_task(t_dl).status == TaskStatus.PAUSED
-    assert app.queue.get_task(t_q).status == TaskStatus.PAUSED
+    assert app.queue.get_task(t_q).status == TaskStatus.QUEUED
     assert app.queue.get_task(t_p).status == TaskStatus.PAUSED
     assert app.queue.get_task(t_f).status == TaskStatus.FAILED
     assert app.queue.get_task(t_c1).status == TaskStatus.COMPLETED
 
-    # 4. Now nothing active in selection, Paused/Failed present -> flips to Resume; resumes only resumable
-    assert app.btn_toggle_pause_resume.cget("text") == "Resume"
+    # 4. No Downloading in selection, Queued present with Paused/Failed/Completed -> Start shown; starts Queued + resumes Paused/Failed
+    assert app.btn_toggle_pause_resume.cget("text") == "Start"
     assert app.btn_toggle_pause_resume.cget("state") == "normal"
 
     resumed_ids = []
@@ -93,16 +106,20 @@ def test_mixed_selection_pause_resume_remove_and_clear_rules(d_lite_app):
     assert set(resumed_ids) == {t_dl, t_q, t_p, t_f}
     assert app.queue.get_task(t_c1).status == TaskStatus.COMPLETED
 
-    # 5. Indonesian labels for mixed states
+    # 5. Indonesian labels for Queued ("Mulai") vs Failed ("Coba lagi") vs Downloading ("Jeda")
     app.set_language("id")
-    app.tree.selection_set([t_q, t_c1])
     app.queue.get_task(t_q).status = TaskStatus.QUEUED
+    app.tree.selection_set([t_q, t_c1])
     app._sync_contextual_toolbar()
-    assert app.btn_toggle_pause_resume.cget("text") == "Jeda"
+    assert app.btn_toggle_pause_resume.cget("text") == "Mulai"
     assert app.btn_delete.cget("text") == "Hapus"
 
     app.tree.selection_set([t_f, t_c1])
-    assert app.btn_toggle_pause_resume.cget("text") == "Lanjutkan"
+    assert app.btn_toggle_pause_resume.cget("text") == "Coba lagi"
+
+    app.queue.get_task(t_dl).status = TaskStatus.DOWNLOADING
+    app.tree.selection_set([t_dl, t_q])
+    assert app.btn_toggle_pause_resume.cget("text") == "Jeda"
 
 
 def test_keyboard_shortcuts_delete_esc_ctrl_a_enter(d_lite_app):

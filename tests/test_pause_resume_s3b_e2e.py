@@ -845,7 +845,7 @@ def test_s3b_e2e_duplicate_output_filenames_do_not_collide(tmp_path):
 
 @pytest.mark.unit_stub
 def test_s3b_stream_hd_resume_shows_restart_notice(tmp_path, monkeypatch):
-    """E2E pair: BELUM (offline Stream HD yt-dlp restart-notice integration check with stubbed yt_dlp)."""
+    """E2E pair: test_s3b_stream_hd_real_ytdlp_local_progressive_and_hls_resume (stub fallback when Stream HD cannot resume)."""
     root, app = _create_app(str(tmp_path), max_conns=4, lang="en")
     captured_opts = []
 
@@ -865,12 +865,18 @@ def test_s3b_stream_hd_resume_shows_restart_notice(tmp_path, monkeypatch):
 
         def extract_info(self, url, download=True):
             out = str(tmp_path / "stream_clip.mp4")
+            part = str(tmp_path / "stream_clip.mp4.part")
+            with open(part, "wb") as pf:
+                pf.write(b"PART-" * 100)
             for hook in self.opts.get("progress_hooks", []):
                 hook({"status": "downloading", "downloaded_bytes": 512, "total_bytes": 1024, "speed": 256.0})
             if len(captured_opts) == 1:
                 app.pause_task_by_id(tid)
                 for hook in self.opts.get("progress_hooks", []):
                     hook({"status": "downloading", "downloaded_bytes": 512, "total_bytes": 1024, "speed": 256.0})
+            if len(captured_opts) == 2:
+                # Simulate expired / unresumable URL failing continuedl=True so fallback runs continuedl=False cleanly
+                raise RuntimeError("HTTP Error 403: Forbidden")
             with open(out, "wb") as f:
                 f.write(b"MP4-STREAM-DATA-" * 64)
             return {"id": "fake"}
@@ -884,14 +890,19 @@ def test_s3b_stream_hd_resume_shows_restart_notice(tmp_path, monkeypatch):
         app._run_task_thread(tid, parts=4)
         assert _pump_until(app, lambda: task.status == TaskStatus.PAUSED, timeout_s=5.0)
         assert task.is_stream is True
-        assert task.resume_supported is False
+        # Partial .part kept on Pause (not deleted prematurely!)
+        assert os.path.exists(str(tmp_path / "stream_clip.mp4.part"))
 
         app.resume_task_by_id(tid)
         assert _pump_until(app, lambda: task.status == TaskStatus.COMPLETED, timeout_s=5.0)
         app._tick_ui()
         app.root.update()
+        # First resume attempted continuedl=True, then honest fallback ran continuedl=False
+        assert captured_opts[1]["continuedl"] is True
+        assert captured_opts[1]["overwrites"] is False
         assert captured_opts[-1]["continuedl"] is False
+        assert captured_opts[-1]["overwrites"] is True
         assert app.lbl_resume_notice.winfo_ismapped()
-        assert "Resume restarts this download" in app.lbl_resume_notice.cget("text")
+        assert "Stream HD source cannot resume, restarting" in app.lbl_resume_notice.cget("text")
     finally:
         _destroy_app(root, app)

@@ -363,12 +363,14 @@ def build_details_snapshot(app: Any, tasks: list[Any], lang: str = "en") -> dict
             raw_dir = app.settings.get_category_path("General")
         save_short = _format_save_to_short(raw_dir)
 
-        can_pause = st in (TaskStatus.DOWNLOADING, TaskStatus.QUEUED)
-        can_resume = st in (TaskStatus.PAUSED, TaskStatus.FAILED, TaskStatus.CANCELLED)
-        if can_pause:
+        if st == TaskStatus.DOWNLOADING:
             primary_mode = "pause"
-        elif can_resume:
+        elif st == TaskStatus.QUEUED:
+            primary_mode = "start"
+        elif st in (TaskStatus.PAUSED, TaskStatus.CANCELLED):
             primary_mode = "resume"
+        elif st == TaskStatus.FAILED:
+            primary_mode = "retry"
         else:
             primary_mode = "disabled"
 
@@ -398,6 +400,8 @@ def build_details_snapshot(app: Any, tasks: list[Any], lang: str = "en") -> dict
             "lbl_save": tr("det_save_to", lang=lang),
             "lbl_source": tr("det_source", lang=lang),
             "lbl_pause": tr("tb_pause", lang=lang),
+            "lbl_start": tr("det_btn_start", lang=lang),
+            "lbl_retry": tr("btn_retry", lang=lang),
             "lbl_resume": tr("tb_resume", lang=lang),
             "lbl_folder": tr("det_folder", lang=lang),
             "lbl_copied": tr("det_copied", lang=lang),
@@ -411,14 +415,17 @@ def build_details_snapshot(app: Any, tasks: list[Any], lang: str = "en") -> dict
         else max(0, int(getattr(t, "bytes_downloaded", 0) or 0))
         for t in tasks
     )
-    cnt_active = sum(1 for t in tasks if t.status in (TaskStatus.DOWNLOADING, TaskStatus.QUEUED))
+    cnt_dl = sum(1 for t in tasks if t.status == TaskStatus.DOWNLOADING)
+    cnt_queued = sum(1 for t in tasks if t.status == TaskStatus.QUEUED)
     cnt_paused = sum(1 for t in tasks if t.status == TaskStatus.PAUSED)
     cnt_failed = sum(1 for t in tasks if t.status in (TaskStatus.FAILED, TaskStatus.CANCELLED))
     cnt_done = sum(1 for t in tasks if t.status == TaskStatus.COMPLETED)
 
     parts_summary = []
-    if cnt_active:
-        parts_summary.append(tr("det_multi_active", lang=lang, count=cnt_active))
+    if cnt_dl:
+        parts_summary.append(tr("det_multi_active", lang=lang, count=cnt_dl))
+    if cnt_queued:
+        parts_summary.append(tr("det_multi_queued", lang=lang, count=cnt_queued))
     if cnt_paused:
         parts_summary.append(tr("det_multi_paused", lang=lang, count=cnt_paused))
     if cnt_failed:
@@ -426,8 +433,12 @@ def build_details_snapshot(app: Any, tasks: list[Any], lang: str = "en") -> dict
     if cnt_done:
         parts_summary.append(tr("det_multi_completed", lang=lang, count=cnt_done))
 
-    if cnt_active > 0:
+    if cnt_dl > 0:
         primary_mode = "pause"
+    elif cnt_queued > 0:
+        primary_mode = "start"
+    elif cnt_failed > 0 and cnt_paused == 0:
+        primary_mode = "retry"
     elif (cnt_paused + cnt_failed) > 0:
         primary_mode = "resume"
     else:
@@ -448,9 +459,24 @@ def build_details_snapshot(app: Any, tasks: list[Any], lang: str = "en") -> dict
         "lbl_downloaded": tr("det_multi_downloaded", lang=lang),
         "lbl_hint": tr("det_multi_hint", lang=lang),
         "lbl_pause": tr("tb_pause", lang=lang),
+        "lbl_start": tr("det_btn_start", lang=lang),
+        "lbl_retry": tr("btn_retry", lang=lang),
         "lbl_resume": tr("tb_resume", lang=lang),
         "lbl_remove": tr("tb_remove", lang=lang),
     }
+
+
+def _primary_btn_spec(snap: dict[str, Any]) -> tuple[str, str, str]:
+    pmode = snap.get("primary_mode", "disabled")
+    if pmode == "start":
+        return snap.get("lbl_start", "Start"), "resume", "normal"
+    if pmode == "retry":
+        return snap.get("lbl_retry", "Retry"), "resume", "normal"
+    if pmode == "resume":
+        return snap.get("lbl_resume", "Resume"), "resume", "normal"
+    if pmode == "pause":
+        return snap.get("lbl_pause", "Pause"), "pause", "normal"
+    return snap.get("lbl_pause", "Pause"), "pause", "disabled"
 
 
 def _fade_hex(col_hex: str, alpha: float, base_hex: str = THEME["surface"]) -> str:
@@ -879,13 +905,7 @@ def paint_details_surface(
         prim_w = rem_w // 2
         sec_w = rem_w - prim_w
 
-        pmode = snap["primary_mode"]
-        if pmode == "resume":
-            p_txt, p_icon, p_state = snap["lbl_resume"], "resume", "normal"
-        elif pmode == "pause":
-            p_txt, p_icon, p_state = snap["lbl_pause"], "pause", "normal"
-        else:
-            p_txt, p_icon, p_state = snap["lbl_pause"], "pause", "disabled"
+        p_txt, p_icon, p_state = _primary_btn_spec(snap)
 
         p_ph = _get_faded_btn_photo(
             canvas, photos, prim_w, btn_h, RADIUS_BTN, "secondary_card", p_txt, p_icon, p_state, dpi, hover_btn == "primary", a
@@ -988,13 +1008,7 @@ def paint_details_surface(
         rem_w = max(80, in_w - gap)
         prim_w = rem_w // 2
         sec_w = rem_w - prim_w
-        pmode = snap["primary_mode"]
-        if pmode == "resume":
-            p_txt, p_icon, p_state = snap["lbl_resume"], "resume", "normal"
-        elif pmode == "pause":
-            p_txt, p_icon, p_state = snap["lbl_pause"], "pause", "normal"
-        else:
-            p_txt, p_icon, p_state = snap["lbl_pause"], "pause", "disabled"
+        p_txt, p_icon, p_state = _primary_btn_spec(snap)
 
         p_ph = _get_faded_btn_photo(
             canvas, photos, prim_w, btn_h, RADIUS_BTN, "secondary_card", p_txt, p_icon, p_state, dpi, hover_btn == "primary", a
@@ -1183,13 +1197,7 @@ def render_details_bitmaps(
         rem_w = max(80, in_w - copy_w - (gap * 2))
         prim_w = rem_w // 2
         sec_w = rem_w - prim_w
-        pmode = snap["primary_mode"]
-        if pmode == "resume":
-            p_txt, p_icon, p_state = snap["lbl_resume"], "resume", "normal"
-        elif pmode == "pause":
-            p_txt, p_icon, p_state = snap["lbl_pause"], "pause", "normal"
-        else:
-            p_txt, p_icon, p_state = snap["lbl_pause"], "pause", "disabled"
+        p_txt, p_icon, p_state = _primary_btn_spec(snap)
 
         p_im = render_button_rgba(prim_w, btn_h, RADIUS_BTN, "secondary_card", p_txt, p_icon, state=p_state, dpi=dpi)
         fg.alpha_composite(p_im, (in_x, btn_y))
@@ -1229,13 +1237,7 @@ def render_details_bitmaps(
         rem_w = max(80, in_w - gap)
         prim_w = rem_w // 2
         sec_w = rem_w - prim_w
-        pmode = snap["primary_mode"]
-        if pmode == "resume":
-            p_txt, p_icon, p_state = snap["lbl_resume"], "resume", "normal"
-        elif pmode == "pause":
-            p_txt, p_icon, p_state = snap["lbl_pause"], "pause", "normal"
-        else:
-            p_txt, p_icon, p_state = snap["lbl_pause"], "pause", "disabled"
+        p_txt, p_icon, p_state = _primary_btn_spec(snap)
         p_im = render_button_rgba(prim_w, btn_h, RADIUS_BTN, "secondary_card", p_txt, p_icon, state=p_state, dpi=dpi)
         fg.alpha_composite(p_im, (in_x, btn_y))
         r_im = render_button_rgba(sec_w, btn_h, RADIUS_BTN, "danger", snap["lbl_remove"], "delete", state="normal", dpi=dpi)

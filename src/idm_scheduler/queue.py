@@ -51,6 +51,8 @@ class DownloadTask:
     part_ranges: Optional[list[dict]] = None
     is_stream: bool = False
     resume_notice: Optional[str] = None
+    content_encoding: Optional[str] = None
+    probe_reason: Optional[str] = None
 
 
 class DownloadQueue:
@@ -238,6 +240,8 @@ class DownloadQueue:
                     "part_ranges": [dict(p) for p in t.part_ranges] if isinstance(t.part_ranges, list) else None,
                     "is_stream": bool(t.is_stream),
                     "resume_notice": t.resume_notice,
+                    "content_encoding": t.content_encoding,
+                    "probe_reason": t.probe_reason,
                 })
         payload = {
             "version": TASKS_SCHEMA_VERSION,
@@ -314,6 +318,8 @@ class DownloadQueue:
                         part_ranges=part_ranges,
                         is_stream=bool(item.get("is_stream", False)),
                         resume_notice=item.get("resume_notice"),
+                        content_encoding=item.get("content_encoding"),
+                        probe_reason=item.get("probe_reason"),
                     )
                     if task.parts_dir and task.part_ranges:
                         self.reconcile_task_parts_on_disk(task)

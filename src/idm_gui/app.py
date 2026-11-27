@@ -5556,6 +5556,8 @@ class IDMGUIApp:
         self._task_ctrl_lock = threading.RLock()
         self._task_gen: dict[str, int] = {}
         self._task_phases: dict[str, str] = {}
+        self._manual_batch_queue: list[str] = []
+        self._manual_batch_max_concurrent: int = 3
         self._last_queue_save_ts: float = 0.0
         try:
             self.queue.load_from_file(self.settings.get_tasks_filepath())
@@ -5902,7 +5904,8 @@ class IDMGUIApp:
                     self._run_task_thread(task_id, parts=chosen_parts, progress_dlg=prog_dlg)
                 elif action == DialogAction.LATER:
                     task.status = TaskStatus.QUEUED
-                    self._sync_contextual_toolbar()
+                    self._persist_queue(force=True)
+                    self._notify_task_state_changed()
                 elif action == DialogAction.CANCEL:
                     self.delete_task_by_id(task_id)
 
@@ -6235,6 +6238,7 @@ class IDMGUIApp:
 
         # 3. Menu Unduh (Downloads)
         downloads_menu = tk.Menu(self.menubar, tearoff=0)
+        downloads_menu.add_command(label=tr("menu_start_all_queued"), command=self.start_all_queued)
         downloads_menu.add_command(label=tr("menu_pause_all"), command=self.pause_all)
         downloads_menu.add_command(label=tr("menu_resume_all"), command=self.resume_all)
         downloads_menu.add_command(label=tr("menu_stop_all"), command=self.stop_all)
@@ -6378,6 +6382,26 @@ class IDMGUIApp:
         self.context_menu.add_separator()
         self.context_menu.add_command(label=tr("ctx_delete_list"), command=self.delete_selected)
         self.context_menu.add_command(label=tr("ctx_delete_file"), command=self.delete_selected_file_from_disk)
+
+    def _sync_context_menu_for_selection(self):
+        if not hasattr(self, "context_menu") or not self.context_menu:
+            return
+        tids = self._get_selected_task_ids()
+        tasks = [self.queue.get_task(tid) for tid in tids]
+        valid = [t for t in tasks if t is not None]
+        has_dl = any(t.status == TaskStatus.DOWNLOADING for t in valid)
+        has_queued = any(t.status == TaskStatus.QUEUED for t in valid)
+        has_resumable = any(t.status in (TaskStatus.PAUSED, TaskStatus.FAILED, TaskStatus.CANCELLED) for t in valid)
+        try:
+            if has_queued and not has_dl:
+                self.context_menu.entryconfig(0, label=tr("ctx_start"), command=self.start_selected, state=tk.NORMAL)
+            elif has_resumable and not has_dl:
+                self.context_menu.entryconfig(0, label=tr("ctx_resume"), command=self.resume_selected, state=tk.NORMAL)
+            else:
+                self.context_menu.entryconfig(0, label=tr("ctx_resume"), command=self.resume_selected, state=tk.DISABLED)
+            self.context_menu.entryconfig(1, label=tr("ctx_pause"), state=tk.NORMAL if has_dl else tk.DISABLED)
+        except Exception:
+            pass
 
     def _build_main_content(self):
         self.paned = ModernMainPaned(self.root, bg=THEME["bg_dark"])
@@ -6700,7 +6724,9 @@ class IDMGUIApp:
         def _on_tree_right_click(event):
             item = self.tree.identify_row(event.y)
             if item:
-                self.tree.selection_set(item)
+                if item not in self.tree.selection():
+                    self.tree.selection_set(item)
+                self._sync_context_menu_for_selection()
                 try:
                     self.context_menu.tk_popup(event.x_root, event.y_root)
                 finally:
@@ -6845,8 +6871,58 @@ class IDMGUIApp:
             pass
 
     @staticmethod
-    def _translate_resume_notice(raw_msg: str, lang: Optional[str] = None) -> str:
-        low = (raw_msg or "").strip().lower()
+    def _translate_resume_notice(raw_msg: Optional[str], lang: Optional[str] = None) -> str:
+        msg = (raw_msg or "").strip()
+        if not msg:
+            return ""
+        low = msg.lower()
+        cur_lang = (lang or settings.get_language() or "id").lower()
+        is_en = cur_lang.startswith("en")
+
+        if low.startswith("resumed from "):
+            tail = msg[len("Resumed from "):].strip()
+            if tail.lower() == "partial stream":
+                return "Resumed from partial stream" if is_en else "Dilanjutkan dari aliran parsial"
+            return f"Resumed from {tail}" if is_en else f"Dilanjutkan dari {tail}"
+
+        reason_map_id = {
+            "server returned 200 instead of 206": "server mengembalikan 200 bukan 206",
+            "server has no accept-ranges": "server tidak mengirim Accept-Ranges",
+            "etag mismatch (weak etag)": "ETag tidak cocok (weak ETag)",
+            "etag mismatch": "ETag berubah",
+            "last-modified changed": "Last-Modified berubah",
+            "content-length changed": "Content-Length berubah",
+            "content-encoding changed": "Content-Encoding berubah",
+            "content-encoding not resumable": "Content-Encoding tidak dapat dilanjutkan",
+            "signed url expired (403/410)": "URL bertanda tangan kadaluarsa (403/410)",
+            "part file missing or invalid": "berkas part hilang atau tidak valid",
+            "precondition failed (412)": "prasyarat If-Range gagal (412)",
+        }
+
+        def _tx_reason(part: str) -> str:
+            if is_en:
+                return part
+            p_low = part.strip().lower()
+            for k, v_id in reason_map_id.items():
+                if k in p_low:
+                    return v_id
+            return part.strip()
+
+        if ":" in msg:
+            head, detail = msg.split(":", 1)
+            h_low = head.strip().lower()
+            detail_clean = detail.strip()
+            if "file changed on server" in h_low:
+                return f"{head.strip()}: {detail_clean}" if is_en else f"Berkas di server berubah, memulai ulang dari 0%: {_tx_reason(detail_clean)}"
+            if "does not support resume" in h_low:
+                return f"{head.strip()}: {detail_clean}" if is_en else f"Server tidak mendukung resume, memulai ulang dari 0%: {_tx_reason(detail_clean)}"
+            if "resume failed" in h_low:
+                return f"{head.strip()}: {detail_clean}" if is_en else f"Gagal melanjutkan, memulai ulang dari 0%: {_tx_reason(detail_clean)}"
+            if "stream hd source cannot resume" in h_low:
+                return f"Stream HD source cannot resume, restarting: {detail_clean}" if is_en else f"Sumber Stream HD tidak bisa dilanjutkan, mengulang dari 0%: {_tx_reason(detail_clean)}"
+
+        if "stream hd source cannot resume" in low:
+            return "Stream HD source cannot resume, restarting" if is_en else "Sumber Stream HD tidak bisa dilanjutkan, mengulang dari awal"
         if "file changed on server" in low:
             return tr("resume_notice_file_changed", lang=lang)
         if "does not support resume" in low:
@@ -6855,7 +6931,7 @@ class IDMGUIApp:
             return tr("resume_notice_stream_restarts", lang=lang)
         if "disk full" in low or "insufficient disk space" in low:
             return tr("resume_notice_disk_full", lang=lang)
-        return raw_msg
+        return msg
 
     def _show_resume_notice(self, raw_msg: Optional[str]):
         if not raw_msg:
@@ -7090,8 +7166,12 @@ class IDMGUIApp:
             )
 
         if self.btn_toggle_pause_resume:
-            has_active = any(t.status in (TaskStatus.DOWNLOADING, TaskStatus.QUEUED) for t in valid_tasks)
-            has_resumable = any(t.status in (TaskStatus.PAUSED, TaskStatus.FAILED, TaskStatus.CANCELLED) for t in valid_tasks)
+            has_downloading = any(t.status == TaskStatus.DOWNLOADING for t in valid_tasks)
+            has_queued = any(t.status == TaskStatus.QUEUED for t in valid_tasks)
+            has_paused_or_cancelled = any(
+                t.status in (TaskStatus.PAUSED, TaskStatus.CANCELLED) for t in valid_tasks
+            )
+            has_failed = any(t.status == TaskStatus.FAILED for t in valid_tasks)
             if n == 0:
                 self.btn_toggle_pause_resume.config(
                     text=tr("tb_pause"),
@@ -7100,7 +7180,7 @@ class IDMGUIApp:
                     tooltip=tr("tip_pause"),
                     state="disabled",
                 )
-            elif has_active:
+            elif has_downloading:
                 self.btn_toggle_pause_resume.config(
                     text=tr("tb_pause"),
                     icon="pause",
@@ -7108,7 +7188,23 @@ class IDMGUIApp:
                     tooltip=tr("tip_pause"),
                     state="normal",
                 )
-            elif has_resumable:
+            elif has_queued:
+                self.btn_toggle_pause_resume.config(
+                    text=tr("tb_start"),
+                    icon="resume",
+                    command=self.start_selected,
+                    tooltip=tr("tip_start"),
+                    state="normal",
+                )
+            elif has_failed and not has_paused_or_cancelled:
+                self.btn_toggle_pause_resume.config(
+                    text=tr("tb_retry"),
+                    icon="resume",
+                    command=self.resume_selected,
+                    tooltip=tr("tip_retry"),
+                    state="normal",
+                )
+            elif has_paused_or_cancelled or has_failed:
                 self.btn_toggle_pause_resume.config(
                     text=tr("tb_resume"),
                     icon="resume",
@@ -7546,8 +7642,10 @@ class IDMGUIApp:
         tids = self._get_selected_task_ids()
         valid = [self.queue.get_task(tid) for tid in tids]
         valid = [t for t in valid if t is not None]
-        if any(t.status in (TaskStatus.DOWNLOADING, TaskStatus.QUEUED) for t in valid):
+        if any(t.status == TaskStatus.DOWNLOADING for t in valid):
             self.pause_selected()
+        elif any(t.status == TaskStatus.QUEUED for t in valid):
+            self.start_selected()
         elif any(t.status in (TaskStatus.PAUSED, TaskStatus.FAILED, TaskStatus.CANCELLED) for t in valid):
             self.resume_selected()
 
@@ -7790,7 +7888,7 @@ class IDMGUIApp:
             # Defer/ignore pause once final atomic verification merge is in flight
             if self._task_phases.get(task_id) == "merging":
                 return
-            if task.status in (TaskStatus.DOWNLOADING, TaskStatus.QUEUED, TaskStatus.PAUSED):
+            if task.status in (TaskStatus.DOWNLOADING, TaskStatus.PAUSED):
                 task.status = TaskStatus.PAUSED
             ev = self.stop_events.get(task_id)
             if ev is not None:
@@ -7803,6 +7901,9 @@ class IDMGUIApp:
                 th.join(timeout=0.4)
             except Exception:
                 pass
+            if getattr(task, "is_stream", False) and not th.is_alive():
+                import gc
+                gc.collect()
 
         if task_id in self.progress_dialogs:
             try:
@@ -7858,6 +7959,8 @@ class IDMGUIApp:
 
     def delete_task_by_id(self, task_id: str):
         with self._task_ctrl_lock:
+            if task_id in getattr(self, "_manual_batch_queue", ()):
+                self._manual_batch_queue = [x for x in self._manual_batch_queue if x != task_id]
             task = self.queue.get_task(task_id)
             was_incomplete = task is not None and task.status != TaskStatus.COMPLETED
             self._task_gen[task_id] = self._task_gen.get(task_id, 0) + 1
@@ -7966,6 +8069,7 @@ class IDMGUIApp:
             elif action == DialogAction.LATER:
                 if task:
                     task.status = TaskStatus.QUEUED
+                    self._persist_queue(force=True)
                     self._notify_task_state_changed()
 
         dlg = DownloadInfoDialog(
@@ -8158,6 +8262,9 @@ class IDMGUIApp:
                     pass
             if _is_stale() or stop_event.is_set() or task.status != TaskStatus.DOWNLOADING:
                 return
+            if prev_th is not None or is_resuming_prior:
+                import gc
+                gc.collect()
 
             referer = self.task_referers.get(task_id, "")
             stream_url = task.url
@@ -8168,37 +8275,67 @@ class IDMGUIApp:
             elif "tiktok.com" in stream_url and "/video/" not in stream_url and "/video/" in referer:
                 stream_url = referer
 
-            is_stream_site = any(d in stream_url for d in ["youtube.com", "youtu.be", "vimeo.com", "tiktok.com"]) or any(d in referer for d in ["tiktok.com", "instagram.com"])
+            url_low = stream_url.lower().split("?")[0]
+            is_hls_playlist = url_low.endswith(".m3u8")
+            is_stream_site = bool(
+                getattr(task, "is_stream", False)
+                or is_hls_playlist
+                or any(d in stream_url for d in ["youtube.com", "youtu.be", "vimeo.com", "tiktok.com"])
+                or any(d in referer for d in ["tiktok.com", "instagram.com"])
+            )
             if is_stream_site:
                 task.is_stream = True
-                task.resume_supported = False
-                if is_resuming_prior:
-                    notice_cb("Resume restarts this download")
-                    task.bytes_downloaded = 0
+                if not is_resuming_prior and task.resume_supported is None:
+                    task.resume_supported = True
+                prev_stream_bytes = int(task.bytes_downloaded or 0)
+                resumed_notice_emitted = False
                 try:
+                    import gc
                     import yt_dlp
+                    from idm_core.engine import _format_resume_pct
+
                     out_abs = os.path.abspath(task.output_path)
                     out_dir = os.path.dirname(out_abs)
                     out_stem = os.path.splitext(os.path.basename(out_abs))[0] or "video"
                     safe_stem = out_stem.replace("%", "%%")
-                    if is_resuming_prior and os.path.isdir(out_dir):
-                        for stale_f in os.listdir(out_dir):
-                            if stale_f.startswith(out_stem) and (stale_f.endswith(".part") or stale_f.endswith(".ytdl")):
-                                try:
-                                    os.remove(os.path.join(out_dir, stale_f))
-                                except Exception:
-                                    pass
+                    os.makedirs(out_dir, exist_ok=True)
+
+                    def _cleanup_stream_parts():
+                        if os.path.isdir(out_dir):
+                            for stale_f in os.listdir(out_dir):
+                                if stale_f.startswith(out_stem) and (".part" in stale_f or stale_f.endswith(".ytdl")):
+                                    try:
+                                        os.remove(os.path.join(out_dir, stale_f))
+                                    except Exception:
+                                        pass
 
                     def ydl_hook(d):
+                        nonlocal resumed_notice_emitted
                         if stop_event.is_set() or _is_stale() or task.status in (TaskStatus.PAUSED, TaskStatus.CANCELLED):
                             raise DownloadAborted("Download stopped by user")
 
                         if d.get("status") == "downloading":
+                            if is_resuming_prior and not resumed_notice_emitted:
+                                resumed_notice_emitted = True
+                                task.resume_supported = True
+                                tot_hint = int(task.total_bytes or d.get("total_bytes") or d.get("total_bytes_estimate") or 0)
+                                if prev_stream_bytes > 0 and tot_hint > 0:
+                                    pct_s = _format_resume_pct(prev_stream_bytes, tot_hint)
+                                    logger.info("Resuming Stream HD %s from %s/%s (%s%%)", task_id, prev_stream_bytes, tot_hint, pct_s)
+                                    notice_cb(f"Resumed from {pct_s}%")
+                                elif prev_stream_bytes > 0:
+                                    logger.info("Resuming Stream HD %s from %s bytes", task_id, prev_stream_bytes)
+                                    notice_cb("Resumed from partial stream")
                             total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
                             downloaded = d.get("downloaded_bytes", 0)
                             if total > 0:
-                                task.total_bytes = total
-                            task.bytes_downloaded = downloaded
+                                task.total_bytes = max(int(task.total_bytes or 0), int(total))
+                            if is_resuming_prior and prev_stream_bytes > 0 and downloaded < prev_stream_bytes and not d.get("fragment_index"):
+                                task.bytes_downloaded = prev_stream_bytes
+                            elif is_resuming_prior and d.get("fragment_index") and downloaded < prev_stream_bytes:
+                                task.bytes_downloaded = max(int(task.bytes_downloaded or 0), min(int(task.total_bytes or downloaded), prev_stream_bytes + int(downloaded)))
+                            else:
+                                task.bytes_downloaded = max(int(downloaded), int(prev_stream_bytes if is_resuming_prior else 0))
                             speed = d.get("speed") or 0.0
                             self.task_speeds[task_id] = float(speed)
                             if progress_dlg:
@@ -8207,49 +8344,73 @@ class IDMGUIApp:
                                 dlg = progress_dlg
                                 self._post_to_main(lambda b=curr_b, t=tot_b, s=float(speed), dl=dlg: dl.update_progress(b, t, s))
                         elif d.get("status") == "finished":
-                            task.bytes_downloaded = task.total_bytes
+                            if task.total_bytes > 0:
+                                task.bytes_downloaded = task.total_bytes
 
                     headers = {
                         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
                         "Referer": "https://www.tiktok.com/" if ("tiktok.com" in stream_url or "tiktok.com" in referer) else "https://www.google.com/",
                     }
 
-                    ydl_opts = {
-                        "outtmpl": os.path.join(out_dir, f"{safe_stem}.%(ext)s"),
-                        "http_headers": headers,
-                        "continuedl": False,
-                        "overwrites": True,
-                        # Prioritize H.264 (avc1) video + AAC (mp4a) audio so video displays perfectly on Windows
-                        "format": (
-                            "bestvideo[vcodec^=avc1]+bestaudio[acodec^=mp4a]/"
-                            "bestvideo[vcodec^=avc1]+bestaudio/"
-                            "best[vcodec^=avc1]/"
-                            "bestvideo[ext=mp4]+bestaudio[ext=m4a]/"
-                            "best"
-                        ),
-                        "merge_output_format": "mp4",
-                        "concurrent_fragment_downloads": 4,
-                        "buffersize": 1024 * 64,
-                        "progress_hooks": [ydl_hook],
-                        "quiet": True,
-                        "no_warnings": True,
-                    }
-                    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                        info = ydl.extract_info(stream_url, download=True)
-                        if stop_event.is_set() or _is_stale() or task.status in (TaskStatus.PAUSED, TaskStatus.CANCELLED):
-                            raise DownloadAborted("Download stopped by user")
-                        if info:
-                            downloaded_file = ydl.prepare_filename(info)
-                            if not os.path.exists(downloaded_file):
-                                base_stem, _ = os.path.splitext(downloaded_file)
-                                for ext in [".mp4", ".mkv", ".webm"]:
-                                    if os.path.exists(f"{base_stem}{ext}"):
-                                        downloaded_file = f"{base_stem}{ext}"
-                                        break
-                            task.output_path = downloaded_file
-                            if os.path.exists(downloaded_file):
-                                task.total_bytes = os.path.getsize(downloaded_file)
-                                task.bytes_downloaded = task.total_bytes
+                    def _build_ydl_opts(*, continuedl_flag: bool, overwrites_flag: bool) -> dict:
+                        return {
+                            "outtmpl": os.path.join(out_dir, f"{safe_stem}.%(ext)s"),
+                            "http_headers": headers,
+                            "continuedl": continuedl_flag,
+                            "overwrites": overwrites_flag,
+                            # Prioritize H.264 (avc1) video + AAC (mp4a) audio so video displays perfectly on Windows
+                            "format": (
+                                "bestvideo[vcodec^=avc1]+bestaudio[acodec^=mp4a]/"
+                                "bestvideo[vcodec^=avc1]+bestaudio/"
+                                "best[vcodec^=avc1]/"
+                                "bestvideo[ext=mp4]+bestaudio[ext=m4a]/"
+                                "best"
+                            ),
+                            "merge_output_format": "mp4",
+                            "concurrent_fragment_downloads": 4,
+                            "buffersize": 1024 * 64,
+                            "progress_hooks": [ydl_hook],
+                            "quiet": True,
+                            "no_warnings": True,
+                        }
+
+                    def _run_ydl(continuedl_flag: bool, overwrites_flag: bool):
+                        opts = _build_ydl_opts(continuedl_flag=continuedl_flag, overwrites_flag=overwrites_flag)
+                        with yt_dlp.YoutubeDL(opts) as ydl:
+                            info_res = ydl.extract_info(stream_url, download=True)
+                            if stop_event.is_set() or _is_stale() or task.status in (TaskStatus.PAUSED, TaskStatus.CANCELLED):
+                                raise DownloadAborted("Download stopped by user")
+                            return info_res, ydl.prepare_filename(info_res) if info_res else None
+
+                    gc.collect()
+                    try:
+                        info, prepared_name = _run_ydl(continuedl_flag=True, overwrites_flag=False)
+                    except DownloadAborted:
+                        raise
+                    except Exception as resume_exc:
+                        gc.collect()
+                        if not is_resuming_prior or stop_event.is_set() or _is_stale() or task.status in (TaskStatus.PAUSED, TaskStatus.CANCELLED):
+                            raise
+                        logger.warning("Stream HD resume failed for %s (%s); restarting from 0%%", task_id, resume_exc)
+                        _cleanup_stream_parts()
+                        task.resume_supported = False
+                        task.bytes_downloaded = 0
+                        prev_stream_bytes = 0
+                        notice_cb("Stream HD source cannot resume, restarting")
+                        info, prepared_name = _run_ydl(continuedl_flag=False, overwrites_flag=True)
+
+                    if info and prepared_name:
+                        downloaded_file = prepared_name
+                        if not os.path.exists(downloaded_file):
+                            base_stem, _ = os.path.splitext(downloaded_file)
+                            for ext in [".mp4", ".mkv", ".webm", ".ts"]:
+                                if os.path.exists(f"{base_stem}{ext}"):
+                                    downloaded_file = f"{base_stem}{ext}"
+                                    break
+                        task.output_path = downloaded_file
+                        if os.path.exists(downloaded_file):
+                            task.total_bytes = os.path.getsize(downloaded_file)
+                            task.bytes_downloaded = task.total_bytes
                     if _is_stale():
                         return
                     task.status = TaskStatus.COMPLETED
@@ -8280,6 +8441,7 @@ class IDMGUIApp:
                     self.task_speeds[task_id] = 0.0
                     self._persist_queue(force=True)
                     self._notify_task_state_changed()
+                    self._post_to_main(self._advance_manual_batch_queue)
                     if progress_dlg:
                         def _mark_failed(d=progress_dlg, err=str(e)):
                             if hasattr(d, "set_status_state"):
@@ -8299,12 +8461,15 @@ class IDMGUIApp:
                     "final_url": task.final_url,
                     "etag": task.etag,
                     "last_modified": task.last_modified,
+                    "content_encoding": getattr(task, "content_encoding", None),
                     "total_bytes": task.total_bytes,
                     "bytes_downloaded": task.bytes_downloaded,
                     "resume_supported": task.resume_supported,
                     "num_parts": task.num_parts,
                     "parts_dir": task.parts_dir,
                     "part_ranges": task.part_ranges,
+                    "resume_notice": task.resume_notice,
+                    "probe_reason": getattr(task, "probe_reason", None),
                 }
                 req_timeout, req_retries, req_backoff = _connection_preset_params()
                 res: DownloadResult = self.engine.download(
@@ -8335,13 +8500,17 @@ class IDMGUIApp:
                     "final_url": res.final_url or task.final_url,
                     "etag": res.etag if res.etag is not None else task.etag,
                     "last_modified": res.last_modified if res.last_modified is not None else task.last_modified,
+                    "content_encoding": getattr(res, "content_encoding", None) if getattr(res, "content_encoding", None) is not None else getattr(task, "content_encoding", None),
                     "num_parts": res.num_parts or task.num_parts,
                     "parts_dir": res.parts_dir if res.parts_dir is not None else task.parts_dir,
                     "part_ranges": res.part_ranges if res.part_ranges is not None else task.part_ranges,
+                    "probe_reason": getattr(res, "probe_reason", None) if getattr(res, "probe_reason", None) is not None else getattr(task, "probe_reason", None),
                 }
                 if res.resume_supported is not None:
                     meta_patch["resume_supported"] = res.resume_supported
                 self.queue.update_task_metadata(task_id, **meta_patch)
+                if res.notice and not task.resume_notice:
+                    notice_cb(res.notice)
 
                 if stop_event.is_set() or task.status in (TaskStatus.PAUSED, TaskStatus.CANCELLED) or (not res.success and "stopped" in (res.error or "").lower()):
                     if task.status == TaskStatus.DOWNLOADING:
@@ -8379,6 +8548,7 @@ class IDMGUIApp:
                         notice_cb(res.error)
                     self._persist_queue(force=True)
                     self._notify_task_state_changed()
+                    self._post_to_main(self._advance_manual_batch_queue)
                     if progress_dlg:
                         def _mark_failed_http(d=progress_dlg, err=str(res.error)):
                             if hasattr(d, "set_status_state"):
@@ -8620,6 +8790,7 @@ class IDMGUIApp:
                 self._pump_complete_queue()
 
             self._cleanup_task_tracking(task.task_id)
+            self._advance_manual_batch_queue()
             try:
                 if self.root.state() == "withdrawn":
                     self.root.after(800, self._trim_memory_if_idle)
@@ -8645,7 +8816,7 @@ class IDMGUIApp:
             if self.root.state() == "withdrawn":
                 all_tasks = self.queue.list_tasks() if hasattr(self, "queue") else []
                 has_active = any(
-                    t.status in (TaskStatus.DOWNLOADING, TaskStatus.QUEUED)
+                    t.status == TaskStatus.DOWNLOADING
                     for t in all_tasks
                 )
                 if not has_active:
@@ -8814,6 +8985,7 @@ class IDMGUIApp:
                 size_str,
                 speed_str,
             )
+            cur_lang = getattr(self, "_active_lang", None)
             meta = {
                 "url": task.url,
                 "pct": pct,
@@ -8822,6 +8994,8 @@ class IDMGUIApp:
                 "speed_bps": float(curr_speed),
                 "eta_text": eta_text,
                 "status_tag": status_tag,
+                "resume_notice": self._translate_resume_notice(getattr(task, "resume_notice", None), lang=cur_lang),
+                "error": getattr(task, "error", None) or "",
             }
 
             if self.tree.exists(tid):
@@ -8879,7 +9053,16 @@ class IDMGUIApp:
         tids = self._get_selected_task_ids()
         for tid in tids:
             task = self.queue.get_task(tid)
-            if task and task.status in (TaskStatus.PAUSED, TaskStatus.FAILED, TaskStatus.CANCELLED):
+            if task and task.status in (TaskStatus.PAUSED, TaskStatus.FAILED, TaskStatus.CANCELLED, TaskStatus.QUEUED):
+                self.resume_task_by_id(tid)
+        self._sync_contextual_toolbar()
+
+    def start_selected(self):
+        """Starts selected Queued items and resumes any Paused/Failed/Cancelled items in the selection."""
+        tids = self._get_selected_task_ids()
+        for tid in tids:
+            task = self.queue.get_task(tid)
+            if task and task.status in (TaskStatus.QUEUED, TaskStatus.PAUSED, TaskStatus.FAILED, TaskStatus.CANCELLED):
                 self.resume_task_by_id(tid)
         self._sync_contextual_toolbar()
 
@@ -8887,7 +9070,8 @@ class IDMGUIApp:
         tids = self._get_selected_task_ids()
         for tid in tids:
             task = self.queue.get_task(tid)
-            if task and task.status in (TaskStatus.DOWNLOADING, TaskStatus.QUEUED):
+            # Only Downloading items are paused; Queued items remain waiting for manual Start
+            if task and task.status == TaskStatus.DOWNLOADING:
                 self.pause_task_by_id(tid)
         self._sync_contextual_toolbar()
 
@@ -8926,10 +9110,20 @@ class IDMGUIApp:
         if target_dir and os.path.exists(target_dir):
             os.startfile(target_dir)
 
-    def on_double_click_item(self, event):
+    def on_double_click_item(self, event=None):
+        tids = self._get_selected_task_ids()
+        if len(tids) > 1:
+            tasks = [self.queue.get_task(t) for t in tids]
+            valid = [t for t in tasks if t is not None]
+            if any(t.status == TaskStatus.QUEUED for t in valid):
+                self.start_selected()
+                return
         tid = self._get_selected_task_id()
         if tid:
             task = self.queue.get_task(tid)
+            if task and task.status == TaskStatus.QUEUED:
+                self.resume_task_by_id(tid)
+                return
             if task and task.status == TaskStatus.COMPLETED and os.path.exists(task.output_path):
                 os.startfile(task.output_path)
             else:
@@ -8941,7 +9135,45 @@ class IDMGUIApp:
             tr("about_dialog_body"),
         )
 
+    def _advance_manual_batch_queue(self):
+        """Advances remaining items queued explicitly via start_all_queued up to max concurrency (3)."""
+        if getattr(self, "_shutting_down", False) or getattr(self, "_is_destroyed", False):
+            return
+        with self._task_ctrl_lock:
+            batch = getattr(self, "_manual_batch_queue", None)
+            if not batch:
+                return
+            cap = max(1, int(getattr(self, "_manual_batch_max_concurrent", 3) or 3))
+            active_now = sum(1 for t in self.queue.list_tasks() if t.status == TaskStatus.DOWNLOADING)
+            to_start: list[str] = []
+            while active_now + len(to_start) < cap and batch:
+                cand_tid = batch.pop(0)
+                t_obj = self.queue.get_task(cand_tid)
+                if t_obj and t_obj.status == TaskStatus.QUEUED:
+                    to_start.append(cand_tid)
+        for cand_tid in to_start:
+            self.resume_task_by_id(cand_tid)
+
+    def start_all_queued(self, max_concurrent: Optional[int] = None):
+        """Starts queued tasks manually, capped at max_concurrent (default 3) simultaneous downloads."""
+        with self._task_ctrl_lock:
+            cap = max(1, int(max_concurrent or getattr(self, "_manual_batch_max_concurrent", 3) or 3))
+            self._manual_batch_max_concurrent = cap
+            queued_tasks = self.queue.list_tasks(status=TaskStatus.QUEUED)
+            active_now = sum(1 for t in self.queue.list_tasks() if t.status == TaskStatus.DOWNLOADING)
+            slots = max(0, cap - active_now)
+            immediate = [t.task_id for t in queued_tasks[:slots]]
+            overflow = [t.task_id for t in queued_tasks[slots:]]
+            for tid in overflow:
+                if tid not in self._manual_batch_queue:
+                    self._manual_batch_queue.append(tid)
+        for tid in immediate:
+            self.resume_task_by_id(tid)
+        self._sync_contextual_toolbar()
+
     def pause_all(self):
+        with self._task_ctrl_lock:
+            self._manual_batch_queue.clear()
         for task in self.queue.list_tasks(status=TaskStatus.DOWNLOADING):
             self.pause_task_by_id(task.task_id)
 
