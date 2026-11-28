@@ -8,6 +8,7 @@ import math
 import threading
 import time
 import urllib.parse
+import weakref
 from collections import deque
 from typing import Optional, Any
 
@@ -5704,6 +5705,38 @@ class IDMGUIApp:
         self.root.bind("<Unmap>", self._on_root_unmap, add="+")
         self.root.bind("<Map>", self._on_root_map, add="+")
         self.root.bind("<Destroy>", self._on_root_destroy, add="+")
+        _root_wref = weakref.ref(self.root)
+        _tk_interp = self.root.tk
+        _orig_root_destroy = self.root.destroy
+
+        def _clean_root_destroy():
+            try:
+                _orig_root_destroy()
+            finally:
+                try:
+                    for _aid in list(_tk_interp.call("after", "info")):
+                        try:
+                            _tk_interp.call("after", "cancel", _aid)
+                        except Exception:
+                            pass
+                except Exception:
+                    pass
+                try:
+                    for _cmd in list(_tk_interp.call("info", "commands")):
+                        _cs = str(_cmd)
+                        if _cs and _cs[0].isdigit():
+                            try:
+                                _tk_interp.deletecommand(_cs)
+                            except Exception:
+                                pass
+                except Exception:
+                    pass
+                _r = _root_wref()
+                if _r is not None:
+                    _r.__dict__.pop("destroy", None)
+                drain_deferred_tk_gc()
+
+        self.root.destroy = _clean_root_destroy  # type: ignore[method-assign]
         self.root.after_idle(self._arm_resize_overlay)
 
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -7835,6 +7868,13 @@ class IDMGUIApp:
             tk.Misc.lift(det_ov.canvas)
             _drain_window_paint(self.root)
 
+        if used_overlay:
+            panel._snap = self._details_slide_snap
+            panel.cur_width = start_w
+            panel.panel_alpha = (1.0 if is_dock_sync else start_pa) if target_open else start_pa
+            panel.content_alpha = 0.0 if (target_open and start_ca <= 0.0) else start_ca
+            panel.overlay_mode = is_overlay
+
         def _step():
             if gen != self._details_slide_gen or not self.root.winfo_exists() or not panel.winfo_exists():
                 if det_ov is not None and det_ov.active:
@@ -7893,7 +7933,7 @@ class IDMGUIApp:
             self._details_slide_after_id = self.root.after(delay_ms, _step)
 
         if used_overlay:
-            self._details_slide_after_id = self.root.after(0, _step)
+            self._details_slide_after_id = self.root.after(16, _step)
         else:
             _step()
 
@@ -8769,9 +8809,6 @@ class IDMGUIApp:
                 return
             if _is_stale() or stop_event.is_set() or task.status != TaskStatus.DOWNLOADING:
                 return
-            if prev_th is not None or is_resuming_prior:
-                import gc
-                gc.collect()
 
             referer = self.task_referers.get(task_id, "")
             stream_url = task.url
@@ -8996,7 +9033,6 @@ class IDMGUIApp:
                     if self._task_gen.get(task_id) == my_gen:
                         self.task_speeds[task_id] = 0.0
                         self._persist_queue(force=True)
-                        _release_active_worker()
                         if task.status == TaskStatus.PAUSED and progress_dlg:
                             def _mark_paused(d=progress_dlg):
                                 if _is_stale():
@@ -9005,7 +9041,9 @@ class IDMGUIApp:
                                     d.set_status_state("paused")
                                 else:
                                     d.lbl_status.config(text=f"{tr('status_paused')}")
-                            self._post_to_main(_mark_paused)
+                            self._enqueue_main_callback(_mark_paused)
+                        _release_active_worker()
+                        self._wake_main_callbacks()
                     return
                 except Exception as e:
                     if _is_stale():
@@ -9019,7 +9057,6 @@ class IDMGUIApp:
                     task.error = str(e)
                     self.task_speeds[task_id] = 0.0
                     self._persist_queue(force=True)
-                    _release_active_worker()
 
                     def _finish_failed_stream(d=progress_dlg, err=str(e)):
                         self._advance_manual_batch_queue()
@@ -9033,7 +9070,9 @@ class IDMGUIApp:
                                 pass
                         self._notify_task_state_changed()
 
-                    self._post_to_main(_finish_failed_stream)
+                    self._enqueue_main_callback(_finish_failed_stream)
+                    _release_active_worker()
+                    self._wake_main_callbacks()
             else:
                 req_headers = dict(self.task_headers.get(task_id) or {})
                 if any(k in task.url for k in ["tiktokcdn.com", "byteoversea.com", "ibytedtos.com"]) or "tiktok.com" in referer:
@@ -9113,7 +9152,6 @@ class IDMGUIApp:
                         task.bytes_downloaded = res.bytes_downloaded
                     self.task_speeds[task_id] = 0.0
                     self._persist_queue(force=True)
-                    _release_active_worker()
 
                     def _finish_paused_http(d=progress_dlg, notices=tuple(pending_ui_notices)):
                         if not _is_stale():
@@ -9134,7 +9172,9 @@ class IDMGUIApp:
                                     pass
                         self._notify_task_state_changed()
 
-                    self._post_to_main(_finish_paused_http)
+                    self._enqueue_main_callback(_finish_paused_http)
+                    _release_active_worker()
+                    self._wake_main_callbacks()
                     return
 
                 if res.success:
@@ -9145,9 +9185,9 @@ class IDMGUIApp:
                     task.part_ranges = None
                     self.task_speeds[task_id] = 0.0
                     self._persist_queue(force=True)
-                    _release_active_worker()
                     for nm in pending_ui_notices:
                         _dispatch_notice_ui(nm)
+                    _release_active_worker()
                     self._on_download_complete(task, progress_dlg)
                 else:
                     task.error = res.error
@@ -9159,7 +9199,6 @@ class IDMGUIApp:
                         pending_ui_notices.append(res.error)
                     task.status = TaskStatus.FAILED
                     self._persist_queue(force=True)
-                    _release_active_worker()
 
                     def _finish_failed_http(d=progress_dlg, err=str(res.error), notices=tuple(pending_ui_notices)):
                         self._advance_manual_batch_queue()
@@ -9181,7 +9220,9 @@ class IDMGUIApp:
                                     pass
                         self._notify_task_state_changed()
 
-                    self._post_to_main(_finish_failed_http)
+                    self._enqueue_main_callback(_finish_failed_http)
+                    _release_active_worker()
+                    self._wake_main_callbacks()
 
         if not hasattr(self, "_live_worker_threads"):
             self._live_worker_threads: set[threading.Thread] = set()
@@ -9303,6 +9344,32 @@ class IDMGUIApp:
         if created is not None and hasattr(created, "top"):
             self._complete_dialog = created
 
+    def _enqueue_main_callback(self, fn: Any, *, drop_on_shutdown: bool = True) -> bool:
+        """Non-blocking O(1) enqueue into _main_cb_queue; returns True if a wakeup should be attempted."""
+        if getattr(self, "_is_destroyed", False) or getattr(self, "_shutting_down", False) or not getattr(self, "root", None):
+            return False
+        with self._main_cb_lock:
+            was_empty = not bool(self._main_cb_queue)
+            skip_wakeup = time.monotonic() < getattr(self, "_no_mainloop_until", 0.0)
+            if len(self._main_cb_queue) == self._main_cb_queue.maxlen:
+                import logging
+                logging.getLogger(__name__).warning("Main-thread callback fallback queue full; dropping oldest callback")
+            self._main_cb_queue.append((fn, drop_on_shutdown))
+            return was_empty and not skip_wakeup
+
+    def _wake_main_callbacks(self) -> None:
+        if getattr(self, "_is_destroyed", False) or getattr(self, "_shutting_down", False) or not getattr(self, "root", None):
+            return
+        with self._main_cb_lock:
+            if not self._main_cb_queue or time.monotonic() < getattr(self, "_no_mainloop_until", 0.0):
+                return
+        try:
+            self.root.after(0, self._drain_main_callbacks)
+        except Exception as exc:
+            if isinstance(exc, RuntimeError) and "main loop" in str(exc).lower():
+                with self._main_cb_lock:
+                    self._no_mainloop_until = time.monotonic() + 2.5
+
     def _post_to_main(self, fn: Any, *, drop_on_shutdown: bool = True) -> None:
         """Schedules a callback on the main Tk thread with a lock-protected FIFO queue fallback.
 
@@ -9322,41 +9389,8 @@ class IDMGUIApp:
             except Exception:
                 pass
             return
-        with self._main_cb_lock:
-            has_backlog = bool(self._main_cb_queue) or (
-                time.monotonic() < getattr(self, "_no_mainloop_until", 0.0)
-            )
-            if has_backlog:
-                if len(self._main_cb_queue) == self._main_cb_queue.maxlen:
-                    import logging
-                    logging.getLogger(__name__).warning("Main-thread callback fallback queue full; dropping oldest callback")
-                self._main_cb_queue.append((fn, drop_on_shutdown))
-                return
-        try:
-            def _run():
-                if getattr(self, "_shutting_down", False) or getattr(self, "_is_destroyed", False):
-                    if not drop_on_shutdown:
-                        try:
-                            fn()
-                        except Exception:
-                            pass
-                    return
-                self._drain_main_callbacks()
-                if not (getattr(self, "_shutting_down", False) or getattr(self, "_is_destroyed", False)):
-                    try:
-                        fn()
-                    except Exception:
-                        pass
-
-            self.root.after(0, _run)
-        except Exception as exc:
-            with self._main_cb_lock:
-                if isinstance(exc, RuntimeError) and "main loop" in str(exc).lower():
-                    self._no_mainloop_until = time.monotonic() + 2.5
-                if len(self._main_cb_queue) == self._main_cb_queue.maxlen:
-                    import logging
-                    logging.getLogger(__name__).warning("Main-thread callback fallback queue full; dropping oldest callback")
-                self._main_cb_queue.append((fn, drop_on_shutdown))
+        if self._enqueue_main_callback(fn, drop_on_shutdown=drop_on_shutdown):
+            self._wake_main_callbacks()
 
     def _drain_main_callbacks(self) -> None:
         while True:
@@ -10354,6 +10388,7 @@ class IDMGUIApp:
         if self._in_native_sizemove:
             return
         self._native_exit_pending = False
+        self._native_exit_ts = time.monotonic()
         try:
             if not self.root.winfo_exists():
                 return
@@ -10491,8 +10526,19 @@ class IDMGUIApp:
             return
         if dims == self._last_root_dims:
             return
+        now_cfg = time.monotonic()
+        just_exited_native = (not self._in_native_sizemove) and (
+            (now_cfg - float(getattr(self, "_native_exit_ts", 0.0) or 0.0)) < 0.18
+        )
+        if just_exited_native:
+            try:
+                cur_actual = (self.root.winfo_width(), self.root.winfo_height())
+                if dims != cur_actual and cur_actual == self._last_root_dims:
+                    return
+            except Exception:
+                pass
         self._last_root_dims = dims
-        self._last_configure_ts = time.monotonic()
+        self._last_configure_ts = now_cfg
         if state_transitioned:
             self._state_transition_ts = self._last_configure_ts
         in_zoom_restore = (self._last_configure_ts - float(getattr(self, "_state_transition_ts", 0.0) or 0.0)) < 0.32
@@ -10516,7 +10562,7 @@ class IDMGUIApp:
             except Exception:
                 pass
         elif not self._in_native_sizemove:
-            settle_delay = 40 if in_zoom_restore else 125
+            settle_delay = 20 if just_exited_native else (40 if in_zoom_restore else 125)
             self._resize_settle_id = self.root.after(settle_delay, self._finish_window_resize)
         else:
             self._schedule_resize_exit_poll()

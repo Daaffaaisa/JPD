@@ -16,26 +16,28 @@ Daftar fitur/kontrol UI yang teridentifikasi selama audit Tahap F-1 dan sengaja 
 - **Auto-close progress (`cb_auto_close_var` & `settings.autoclose_progress`)** — Status: **Akan dihubungkan di Tahap F-1c**
   - Saat ini `_on_download_complete` menutup dialog progres tanpa memeriksa preferensi `cb_auto_close_var` / `autoclose_progress`.
 
-## 3. Dialog `OptionsDialog` (tidak diubah di Tahap F-1)
-- **Tab General — Integrasi Browser (`chrome`, `edge`, `firefox`, `opera` → `settings.data["browser_integration"]`)**: **Tersimpan tapi tidak dipakai** di runtime oleh server IPC desktop atau pendaftar native host.
-- **Tab General — Pantau Clipboard (`cb_clipboard_var` → `settings.data["monitor_clipboard"]`)**: **Tersimpan tapi tidak dipakai** (tidak ada background watcher clipboard otomatis; `open_add_url_dialog` hanya membaca clipboard satu kali saat diklik).
-- **Tab File Types — Ekstensi Berkas Otomatis (`exts_entry` → `settings.data["file_types"]`)**: **Tersimpan tapi tidak dipakai** oleh `app.py`, `engine.py`, maupun `server.py`.
-- **Tab File Types — Pengecualian Situs (`exceptions_entry` → `settings.data["exceptions"]`)**: **Tersimpan tapi tidak dipakai** oleh aplikasi desktop (aturan blokir situs ekstensi dikelola di storage ekstensi browser).
-- **Tab Save To — Direktori Sementara (`temp_entry` → `settings.data["temp_dir"]`)**: **Tersimpan tapi tidak dipakai** (`engine.py` selalu membuat direktori bagian `.idm_parts_{parts_count}` di sebelah `output_path`).
-- **Tab Connection — Tipe / Kecepatan Sambungan (`conn_type_combo`)**: **Tidak terhubung & tidak tersimpan** (variabel lokal dekoratif tanpa pembacaan di `SettingsManager`).
+## 3. Dialog `Settings` (`OptionsDialog` — S2/S3 vs dijadwalkan S4)
+- **Tab General — Integrasi Browser (`chrome`, `edge`, `firefox`, `opera`, `brave` → `settings.data["browser_integration"]`)**: **Tersimpan di `Settings`, aktivasi HKCU penuh dijadwalkan S4**.
+- **Tab General — Pantau Clipboard (`cb_clipboard_var` → `settings.data["monitor_clipboard"]`)**: **Tersimpan di `Settings`, background watcher otomatis dijadwalkan S4** (`open_add_url_dialog` saat ini membaca clipboard satu kali saat dibuka).
+- **Tab File Types — Ekstensi Berkas Otomatis (`exts_entry` → `settings.data["file_types"]`)**: **Tersimpan & tervalidasi inline di `Settings`, pencocokan `fnmatch` runtime dijadwalkan S4**.
+- **Tab File Types — Pengecualian Situs (`exceptions_entry` → `settings.data["exceptions"]`)**: **Tersimpan & tervalidasi inline di `Settings`, penyaringan domain `fnmatch` runtime dijadwalkan S4**.
+- **Tab Save To — Direktori Sementara (`temp_entry` → `settings.data["temp_dir"]`)**: **Tersimpan di `Settings`, penempatan direktori `.jpd_<task_id>` ke `temp_dir` dijadwalkan S4**.
+- **Tab Connection — Tipe / Kecepatan Sambungan (`connection_type`: `high`/`medium`/`low`)**: **Tersimpan di `Settings` & preset timeout/retry sudah dibaca di `app.py`, verifikasi E2E penuh dijadwalkan S4**.
 
-### Kontrol `OptionsDialog` yang **Terhubung & Berfungsi**
-- `language` (`id` / `en`)
-- `autorun_startup` (Windows Registry Run key)
+### Kontrol `OptionsDialog` yang **Terhubung & Teruji E2E (S2b / S3)**
+- `language` (`id` / `en`, diterapkan penuh ke jendela utama & seluruh dialog saat *Save*)
+- `autorun_startup` (Windows Registry `HKCU\...\Run`)
 - `close_to_tray` & `start_minimized`
 - `play_sound_on_complete` & `confirm_on_delete`
 - `reduced_motion` & `opaque_mode`
-- `category_paths` & `max_connections` (1–32 jalur)
-- `autoclose_progress` *(tersimpan di settings; koneksi ke event selesai dialog progres di Tahap F-1c)*
-- `show_complete_dialog` *(akan ditambah di Tahap F-1b bersama `"Don't show this again"`)*
+- `category_paths` (7 kategori kanonik + migrasi kunci ganda) & `max_connections` (dinormalisasi ke `8`/`16`/`24`/`32`)
+- `show_complete_dialog` (termasuk *"Don't show this again"*)
+- `autoclose_progress` *(tersimpan di settings; koneksi ke penutupan otomatis dialog progres ditunda ke (c3) dengan kontrak `xfail(strict=True)`)*
 
-## 4. Antrean Batch & Navigasi Jendela Utama (Kelompok 3)
+## 4. Antrean Batch, Navigasi Jendela Utama, & Keamanan IPC (Kelompok 3–5 & S3c)
 - **Max simultaneous downloads** — Status: **Konstanta internal (`_manual_batch_max_concurrent = 3`), calon setelan masa depan di `Settings`**
   - Aksi batch (`Start all (N)` dan `Resume All`) membatasi maksimum 3 unduhan aktif secara bersamaan dan menempatkan sisanya sebagai `Queued` yang otomatis maju saat slot kosong (`Started 3 of N, M waiting`), sedangkan `Start` satu per satu tidak dibatasi. Direncanakan menjadi opsi konfigurasi pengguna (*Max simultaneous downloads*) di tab *Connection* / *General* pada iterasi berikutnya.
 - **Menu bar tersembunyi: pertimbangkan tombol menu terlihat** — Status: **Evaluasi UX lanjutan**
   - Saat `classic_menubar = False`, menu utama (`Pause all`, `Resume all`, `Stop all`, ekspor/impor) diakses lewat klik kanan tombol hamburger (`☰`, dengan tooltip eksplisit kiri/kanan), sementara `Start all (N)` sudah ditampilkan langsung di toolbar kontekstual. Pertimbangkan tombol menu eksplisit (`⋯` / `Menu`) bila pengguna membutuhkan akses klik kiri langsung ke aksi menu lainnya.
+- **Keamanan Server IPC Loopback & Token Otentikasi (`LocalDownloadServer`)** — Status: **Dijadwalkan di Tahap S3c**
+  - Pengamanan endpoint HTTP lokal `127.0.0.1:19900` dengan validasi token/origin untuk mencegah injeksi unduhan lintas proses lokal tanpa izin.

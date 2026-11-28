@@ -3084,10 +3084,11 @@ def drain_deferred_tk_gc() -> int:
 
 
 def install_threadsafe_tk_gc() -> None:
-    """Defers off-thread tk.Image / PIL.ImageTk.PhotoImage / tk.Variable __del__ calls to the main thread.
+    """Defers off-thread Tk/Font/PIL resource __del__ calls to the main thread.
 
-    Prevents Tcl interpreter deadlocks when CPython cyclic GC runs inside background
-    worker threads (e.g. HTTP download workers) after modal dialogs are closed.
+    Prevents Tcl interpreter panics/deadlocks when CPython cyclic GC runs inside background
+    worker threads (e.g. HTTP download workers, local server, or tray threads) after widgets
+    or modal dialogs are closed.
     """
     global _TK_GC_INSTALLED
     if _TK_GC_INSTALLED:
@@ -3096,6 +3097,7 @@ def install_threadsafe_tk_gc() -> None:
 
     orig_tk_image_del = tk.Image.__del__
     orig_tk_var_del = tk.Variable.__del__
+    orig_tk_font_del = tkfont.Font.__del__
 
     def _safe_tk_image_del(self):
         if threading.current_thread() is threading.main_thread():
@@ -3139,12 +3141,33 @@ def install_threadsafe_tk_gc() -> None:
             with _DEFERRED_TK_GC_LOCK:
                 _DEFERRED_TK_GC_ACTIONS.append(_cleanup)
 
+    def _safe_tk_font_del(self):
+        if threading.current_thread() is threading.main_thread():
+            try:
+                orig_tk_font_del(self)
+            except Exception:
+                pass
+            return
+        del_font = getattr(self, "delete_font", False)
+        nm = getattr(self, "name", None)
+        tk_i = getattr(self, "_tk", None)
+        try:
+            self.delete_font = False
+            self._tk = None
+        except Exception:
+            pass
+        if del_font and nm and tk_i is not None:
+            with _DEFERRED_TK_GC_LOCK:
+                _DEFERRED_TK_GC_ACTIONS.append(lambda t=tk_i, n=nm: t.call("font", "delete", n))
+
     tk.Image.__del__ = _safe_tk_image_del  # type: ignore[method-assign]
     tk.Variable.__del__ = _safe_tk_var_del  # type: ignore[method-assign]
+    tkfont.Font.__del__ = _safe_tk_font_del  # type: ignore[method-assign]
 
     try:
         from PIL import ImageTk
         orig_pil_photo_del = ImageTk.PhotoImage.__del__
+        orig_pil_bitmap_del = ImageTk.BitmapImage.__del__
 
         def _safe_pil_photo_del(self):
             if threading.current_thread() is threading.main_thread():
@@ -3166,7 +3189,28 @@ def install_threadsafe_tk_gc() -> None:
                 with _DEFERRED_TK_GC_LOCK:
                     _DEFERRED_TK_GC_ACTIONS.append(lambda t=tk_i, n=nm: t.call("image", "delete", n))
 
+        def _safe_pil_bitmap_del(self):
+            if threading.current_thread() is threading.main_thread():
+                try:
+                    orig_pil_bitmap_del(self)
+                except Exception:
+                    pass
+                return
+            ph = getattr(self, "_BitmapImage__photo", None)
+            if ph is None:
+                return
+            nm = getattr(ph, "name", None)
+            tk_i = getattr(ph, "tk", None)
+            try:
+                ph.name = None
+            except Exception:
+                pass
+            if nm and tk_i is not None:
+                with _DEFERRED_TK_GC_LOCK:
+                    _DEFERRED_TK_GC_ACTIONS.append(lambda t=tk_i, n=nm: t.call("image", "delete", n))
+
         ImageTk.PhotoImage.__del__ = _safe_pil_photo_del  # type: ignore[method-assign]
+        ImageTk.BitmapImage.__del__ = _safe_pil_bitmap_del  # type: ignore[method-assign]
     except Exception:
         pass
 

@@ -34,6 +34,28 @@ Ran 3 consecutive full pytest passes **without** `-m "not desktop_focus"` on `36
   - Run 2: `279 passed, 1 xfailed` — `309.93s`
   - Run 3: `279 passed, 1 xfailed` — `310.75s`
 
+## Post-Kelompok 4–5 Stabilization & Suite Verification
+During pre-commit full-suite verification after Kelompok 4 (`c9eac98`), several root-cause issues were diagnosed, proven, and fixed:
+1. **Off-thread `tkfont.Font.__del__` / `PIL.ImageTk.BitmapImage.__del__` Tcl Panic (`0x80000003` / `0xC0000005` at test #281) & `Tcl_Interp` Retention:**
+   - **Cause:** `install_threadsafe_tk_gc()` in `src/idm_gui/theme.py` wrapped `tk.Image.__del__`, `tk.Variable.__del__`, and `PIL.ImageTk.PhotoImage.__del__`, but missed `tkfont.Font.__del__` and `PIL.ImageTk.BitmapImage.__del__`. When background threads (`IDMServer.serve_forever`, `pystray`, or download workers) triggered Python cyclic GC after modal dialogs (`OptionsDialog` / `AddUrlDialog`) closed, `tkfont.Font.__del__` invoked `self._tk.call("font", "delete", ...)` off the main thread concurrently with `Canvas.itemconfigure`. Additionally, `StringVar.trace_add` callbacks and uncancelled `after` timers on `root.tk` prevented destroyed `IDMGUIApp` / `tk.Tk` instances from being garbage-collected across the 284-test session.
+   - **Fix:** Wrapped `tkfont.Font.__del__` and `PIL.ImageTk.BitmapImage.__del__` in `install_threadsafe_tk_gc()`, and wrapped `self.root.destroy` in `IDMGUIApp.__init__` to cancel remaining `after` timers and delete numeric Python command bindings on `root.tk` after teardown (`weakref(app)() is None` and `weakref(root)() is None` verified immediately after destroy).
+2. **Worker Callback Enqueue Ordering (`_enqueue_main_callback` before `_release_active_worker`):**
+   - **Cause:** Releasing `active_threads[task_id]` before appending `_finish_failed_http` / `_finish_paused_http` to `_main_cb_queue` opened a race window when `self.root.after(0, ...)` waited in `_tkinter`'s `WaitForMainloop` (`1.0s` when `mainloop()` is not active), allowing callers polling `task.status == FAILED and tid not in active_threads` to observe completion before `_resume_notice_full_text` was queued.
+   - **Fix:** Split `_post_to_main` into non-blocking `O(1)` `_enqueue_main_callback` (executed *before* `_release_active_worker()`) + `_wake_main_callbacks()` (executed *after* `_release_active_worker()`).
+3. **Loopback `TCP RST` Buffer Purge in `test_k4_item11` & Temp Path Glyph Width in `test_stage_f1_new_download_dialog`:**
+   - On Windows loopback (`127.0.0.1`), sending `SO_LINGER(1, 0)` (`TCP RST`) immediately after `wfile.write` purges unread bytes in the client socket's `SO_RCVBUF` before `iter_content` reads the first chunk (`bytes_downloaded == 0`); pacing `MidDropHandler` and dropping at `min(drop_limit, len(view) // 2)` makes partial mid-stream failure deterministic across retries.
+   - In `test_f1a_rest_state_pixel_parity_with_reference_commit`, random wide glyphs (e.g. `W`/`M`) in `tempfile.TemporaryDirectory()` pushed historical commit `ff1aa6b`'s `cb_remember` width from `568` to `569–571 px` while `HEAD` stayed `568 px`; using `p / "d"` keeps fixture setup deterministic without changing any assertion.
+4. **Full Suite Runs (Unlocked Desktop vs Windows Lock Screen):**
+   - **Unlocked desktop (`GetForegroundWindow() != 0`, `GetCursorPos() != 0` — full 284-test suite WITHOUT `-m` filter, including all 4 `desktop_focus` Win32 `SC_SIZE` tests):**
+     - `task-11936` Run 1: `283 passed, 1 xfailed` — `323.01s`
+     - `task-11980` Run 1: `283 passed, 1 xfailed` — `336.65s`
+     - `task-11980` Run 2: `283 passed, 1 xfailed` — `377.81s`
+     - *(Note: `task-11980` Run 3 experienced heavy CPU load `409.19s` + physical cursor movement during `SC_SIZE`, exposing `after(0, _step)` frame-0 timing in `_animate_details_slide`, fixed via `after(16, _step)` + initial panel alpha sync.)*
+   - **Locked Windows screen (`GetForegroundWindow() == 0`, `GetCursorPos() == 0` after ~22:50 WIB, which blocks Win32 `WM_SYSCOMMAND` `SC_SIZE` input-desktop access on the 4 `@pytest.mark.desktop_focus` tests — 3x consecutive `-m "not desktop_focus"` on final code):**
+     - Run 1: `279 passed, 4 deselected, 1 xfailed` — `368.26s` (`exit=0`)
+     - Run 2: `279 passed, 4 deselected, 1 xfailed` — `365.58s` (`exit=0`)
+     - Run 3: `279 passed, 4 deselected, 1 xfailed` — `365.68s` (`exit=0`)
+
 ## Protocol If Flakiness Recurs
 If any timing-sensitive or desktop-focus test fails intermittently in future runs:
 1. Capture the exact run number, command, failing test name, assertion values, and timestamp.

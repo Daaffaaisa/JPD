@@ -547,18 +547,23 @@ def test_k4_item11_server_closes_socket_midstream_multipart_and_single_resume_sh
                 self.wfile.flush()
                 return
 
+            eff_drop = max(16384, min(drop_limit, len(view) // 2)) if len(view) > 16384 else 1
             sent = 0
             while sent < len(view):
-                if armed and sent >= drop_limit:
+                if armed and sent >= eff_drop:
+                    time.sleep(0.03)
                     self._abort_sock()
                     return
-                chunk = bytes(view[sent : sent + 32768])
+                step_sz = min(16384, eff_drop - sent) if (armed and sent < eff_drop) else 32768
+                chunk = bytes(view[sent : sent + step_sz])
                 try:
                     self.wfile.write(chunk)
                     self.wfile.flush()
                 except Exception:
                     return
                 sent += len(chunk)
+                if armed:
+                    time.sleep(0.003)
 
     srv = _QuietServer(("127.0.0.1", 0), MidDropHandler)
     srv_th = threading.Thread(target=srv.serve_forever, daemon=True)

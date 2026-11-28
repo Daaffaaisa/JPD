@@ -109,3 +109,8 @@ All seams were tested red-to-green:
 - `tests/test_scheduler_queue.py`: Unit tests for priority queueing, task status tracking, and engine integration.
 - `tests/test_integration.py`: End-to-end integration test verifying Browser Command -> Queue -> Engine -> Assembly.
 - `tests/test_cli.py`: CLI parsing and command execution tests.
+- **Verifikasi Klik Nyata Desktop Interaktif (Satu Perintah):**
+  ```powershell
+  uv run python repro_s3b_real_clicks.py
+  ```
+  Lihat panduan lengkap (prasyarat, jaminan keamanan `settings.json` asli, cara membaca laporan, dan checklist uji manual 10 langkah) di [`docs/REPRO_S3B_README.md`](docs/REPRO_S3B_README.md).

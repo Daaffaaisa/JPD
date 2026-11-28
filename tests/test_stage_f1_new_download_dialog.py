@@ -157,7 +157,7 @@ root.destroy()
 
         (p / "cap.py").write_text(cap_code, encoding="utf-8")
         sfile = str(p / "s.json")
-        dl_dir = str(p / "dl")
+        dl_dir = str(p / "d")
         r_info = json.loads(subprocess.check_output([py_exe, str(p / "cap.py"), str(ref), str(p / "ref.png"), "ref", sfile, dl_dir]).decode().strip())
         c_info = json.loads(subprocess.check_output([py_exe, str(p / "cap.py"), str(repo_root / "src"), str(p / "cur.png"), "cur", sfile, dl_dir]).decode().strip())
 
