@@ -20,6 +20,20 @@ The earlier intermittent timing/pixel flakes seen on `859d15d` (`test_real_modal
 - Run 2: `226 passed, 0 failed` — `205.84s`
 - Run 3: `226 passed, 0 failed` — `206.54s`
 
+## Pre-Kelompok 3 Full Suite Including `desktop_focus` (`369bed4`) & DWM `after_max_restore` Fix (`3dc4d13`)
+Ran 3 consecutive full pytest passes **without** `-m "not desktop_focus"` on `369bed4`:
+- Run 1: `274 passed, 1 xfailed` — `359.74s` (all 3 `desktop_focus` Win32 modal drag tests passed)
+- Run 2: `274 passed, 1 xfailed` — `351.75s` (all 3 `desktop_focus` Win32 modal drag tests passed)
+- Run 3: `273 passed, 1 failed, 1 xfailed` — `354.54s` (all 3 `desktop_focus` tests passed; 1 failure in `test_real_clicks_hamburger_and_all_main_controls[after_max_restore]`: `assert not app._resize_overlay.active`)
+
+**Root Cause & Fix (`after_max_restore`):**
+- **Cause:** On Windows DWM, transitioning a window from `zoomed` back to `normal` emits a trailing `<Configure>` event near the end of the `350 ms` test pump window. With the standard `125 ms` interactive drag settle delay, `_resize_settle_id` had not fired yet when `assert not app._resize_overlay.active` ran.
+- **Fix (`3dc4d13`):** In `IDMGUIApp._on_root_configure` (`src/idm_gui/app.py`), `zoomed <-> normal` window-state transitions now use a `40 ms` settle timer (interactive edge-dragging keeps `125 ms`).
+- **Post-Kelompok 3 Verification (`3dc4d13`, 3x consecutive full suite including `desktop_focus`):**
+  - Run 1: `279 passed, 1 xfailed` — `311.22s`
+  - Run 2: `279 passed, 1 xfailed` — `309.93s`
+  - Run 3: `279 passed, 1 xfailed` — `310.75s`
+
 ## Protocol If Flakiness Recurs
 If any timing-sensitive or desktop-focus test fails intermittently in future runs:
 1. Capture the exact run number, command, failing test name, assertion values, and timestamp.

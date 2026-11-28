@@ -2,13 +2,17 @@ import faulthandler
 import functools
 import gc
 import os
+import random
 import sys
 import threading
+import time
 import tkinter as tk
 import weakref
 import _thread
 import pytest
 from idm_gui.settings import settings
+
+_RANDOM_ORDER_SEED: int | None = None
 
 _LIVE_TK_WINDOWS: "weakref.WeakSet[tk.Misc]" = weakref.WeakSet()
 _ORIG_TOPLEVEL_INIT = tk.Toplevel.__init__
@@ -31,11 +35,47 @@ tk.Toplevel.__init__ = _tracked_toplevel_init  # type: ignore[method-assign]
 tk.Tk.__init__ = _tracked_tk_init  # type: ignore[method-assign]
 
 
+def pytest_addoption(parser):
+    parser.addoption(
+        "--random-order",
+        action="store_true",
+        default=False,
+        help="Randomize collected test execution order to verify test isolation.",
+    )
+    parser.addoption(
+        "--random-order-seed",
+        action="store",
+        type=int,
+        default=None,
+        help="Explicit integer seed for --random-order.",
+    )
+
+
 def pytest_configure(config):
+    global _RANDOM_ORDER_SEED
     config.addinivalue_line(
         "markers",
         "timeout(seconds): abort/fail test if execution exceeds timeout seconds",
     )
+    if config.getoption("--random-order"):
+        seed = config.getoption("--random-order-seed")
+        if seed is None:
+            seed = int(time.time() * 1000) & 0x7FFFFFFF
+        _RANDOM_ORDER_SEED = seed
+    else:
+        _RANDOM_ORDER_SEED = None
+
+
+def pytest_report_header(config):
+    if _RANDOM_ORDER_SEED is not None:
+        return [f"random-order: enabled (seed={_RANDOM_ORDER_SEED})"]
+    return []
+
+
+def pytest_collection_modifyitems(config, items):
+    if _RANDOM_ORDER_SEED is not None:
+        rng = random.Random(_RANDOM_ORDER_SEED)
+        rng.shuffle(items)
 
 
 @pytest.hookimpl(tryfirst=True)

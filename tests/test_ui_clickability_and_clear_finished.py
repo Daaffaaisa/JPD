@@ -113,7 +113,10 @@ def real_mode_app(monkeypatch):
         "fresh",
         pytest.param(
             "after_drag",
-            marks=pytest.mark.skipif(sys.platform != "win32", reason="Win32 SC_SIZE drag required"),
+            marks=[
+                pytest.mark.desktop_focus,
+                pytest.mark.skipif(sys.platform != "win32", reason="Win32 SC_SIZE drag required"),
+            ],
         ),
         "after_max_restore",
     ],

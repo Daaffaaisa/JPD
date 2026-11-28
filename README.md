@@ -32,22 +32,28 @@ Atau via terminal:
 uv run idm-gui
 ```
 Fitur GUI:
-- **Toolbar**: ➕ Add URL, ⏸/▶ Pause/Resume/Start, 🗑 Remove, Bersihkan selesai (`Clear finished (N)`), dan Mulai semua (`Start all (N)`).
-- **Tabel Unduhan**: Nama file, Ukuran, Status, Persentase Progress, Transfer Rate (Speed/s), dan URL.
-- **Kategori**: All Downloads, Compressed, Documents, Programs, Video, Finished, Unfinished.
-- **Add URL Dialog**: Input URL dengan clipboard auto-detection, browse lokasi simpan, dan pemilihan koneksi paralel (8/16/24/32 bagian).
+- **Toolbar Kontekstual (ID / EN)**:
+  - `+ Tambah URL` / `+ Add URL` (`Ctrl+N`) — Tooltip: *"Tambah URL Baru (Ctrl+N)"* / *"Add New URL (Ctrl+N)"*
+  - `Jeda` / `Lanjutkan` / `Mulai` / `Coba lagi` (`Pause` / `Resume` / `Start` / `Retry`, pintasan `Space`) — Tooltip kontekstual mencantumkan `(Space)` di kedua bahasa.
+  - `Hapus` / `Remove` (`Del`) — Tooltip: *"Hapus Unduhan Terpilih (Del)"* / *"Delete Selected Download (Del)"*
+  - `Bersihkan selesai (N)` / `Clear finished (N)` — Tooltip: *"Hapus semua unduhan yang selesai dari daftar"* / *"Remove all finished downloads from the list"*
+  - `Mulai semua (N)` / `Start all (N)` — Aktif selama ada tugas berstatus `Queued` (`N > 0`) di seluruh antrean tanpa bergantung pada seleksi baris (`disabled` saat `N = 0`). Memulai hingga 3 unduhan paralel sekaligus dan memajukan sisanya otomatis saat slot kosong (*"Memulai 3 dari N, M menunggu"* / *"Started 3 of N, M waiting"*). Pada lebar tengah sempit (`< 680 px`, mis. jendela minimum `840x500`), otomatis tampil sebagai ikon kompak sambil mempertahankan tooltip penuh *"Mulai semua unduhan dalam antrean"* / *"Start all queued downloads"*.
+  - Tombol Hamburger (`☰`) — Tooltip: *"Klik kiri: buka/tutup bilah sisi, Klik kanan: menu"* / *"Left click: toggle sidebar, Right click: menu"* (`Pause all`, `Resume all`, `Stop all`).
+- **Tabel Unduhan**: Nama file, Ukuran, Status (dengan tooltip alasan *resume/restart*), Persentase Progress, Transfer Rate (Speed/s), dan URL.
+- **Kategori**: All Downloads, Compressed, Documents, Programs, Video, Music, Pictures, Finished, In Progress, Failed.
+- **Add URL & New Download Dialog**: Input URL dengan clipboard auto-detection, opsi *Start* atau *Download later* (`Queued`), browse lokasi simpan, dan koneksi paralel (8/16/24/32 bagian).
 
-### Pintasan Keyboard & Interaksi Tabel
-| Tombol / Aksi | Perilaku pada Tabel Unduhan |
+### Pintasan Keyboard & Interaksi Tabel (ID / EN)
+| Tombol / Aksi | Perilaku pada Tabel Unduhan (ID / EN) |
 |---|---|
-| `Space` | `Pause` / `Resume` / `Start` sesuai aturan toolbar kontekstual (termasuk seleksi banyak/campuran) |
-| `Enter` / Klik dua kali (`Completed`) | Membuka berkas hasil unduhan |
-| `Enter` / Klik dua kali (`Queued`) | Memulai unduhan (`Start`) |
-| `Enter` / Klik dua kali (`Paused` / `Failed`) | Melanjutkan / mencoba ulang unduhan (`Resume` / `Retry`) |
-| `Enter` / Klik dua kali (`Downloading`) | Membuka atau menutup panel `Details` (tidak membuka folder) |
-| `Delete` | Menghapus unduhan terpilih dari daftar |
+| `Space` | `Jeda` / `Lanjutkan` / `Mulai` (`Pause` / `Resume` / `Start`) mengikuti aturan toolbar kontekstual, termasuk seleksi campuran |
+| `Enter` / Klik dua kali (`Completed`) | Membuka berkas hasil unduhan (*Open File*) |
+| `Enter` / Klik dua kali (`Queued`) | Memulai unduhan terpilih (`Mulai` / `Start`) |
+| `Enter` / Klik dua kali (`Paused` / `Failed`) | Melanjutkan atau mencoba ulang unduhan (`Lanjutkan` / `Coba lagi` — `Resume` / `Retry`) |
+| `Enter` / Klik dua kali (`Downloading`) | Membuka atau menutup panel `Details` (tidak membuka folder tujuan) |
+| `Delete` | Menghapus unduhan terpilih dari daftar (`Hapus` / `Remove`) |
 | `Ctrl+A` / `Esc` | Memilih semua baris / menghapus seleksi & menutup panel `Details` |
-| `Ctrl+N` / `Ctrl+,` | Membuka dialog *New download* / *Settings* |
+| `Ctrl+N` / `Ctrl+,` | Membuka dialog *Unduhan baru* (*New download*) / *Pengaturan* (*Settings*) |
 
 ### 2. Pasang Ekstensi Browser (Chrome / Edge / Firefox)
 1. Daftarkan host ke Windows Registry dengan mengklik dua kali:
