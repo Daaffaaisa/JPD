@@ -6983,6 +6983,16 @@ class IDMGUIApp:
 
         if low == "still stopping, try again":
             return tr("notice_still_stopping", lang=cur_lang)
+        if low == "finishing merge, cannot pause now":
+            return tr("notice_finishing_merge", lang=cur_lang)
+        if low == "connection closed mid-transfer, resume available":
+            return tr("notice_conn_closed_resumable", lang=cur_lang)
+        if low == "connection closed by server":
+            return tr("notice_conn_closed", lang=cur_lang)
+        if low == "server timed out (no response), resume available":
+            return tr("notice_server_timeout_resumable", lang=cur_lang)
+        if low == "server timed out (no response)":
+            return tr("notice_server_timeout", lang=cur_lang)
 
         m_batch = re.match(r"^started\s+(\d+)\s+of\s+(\d+),\s*(\d+)\s+waiting$", low)
         if m_batch:
@@ -8219,8 +8229,18 @@ class IDMGUIApp:
             task = self.queue.get_task(task_id)
             if not task:
                 return
-            # Defer/ignore pause once final atomic verification merge is in flight
+            # Defer/ignore pause once final atomic verification or ffmpeg merge is in flight
             if self._task_phases.get(task_id) == "merging":
+                merge_raw = "Finishing merge, cannot pause now"
+                task.resume_notice = merge_raw
+                dlg_m = self.progress_dialogs.get(task_id)
+                self._persist_queue(force=False)
+                self._post_to_main(lambda m=merge_raw: self._show_resume_notice(m))
+                if dlg_m is not None:
+                    self._post_to_main(
+                        lambda d=dlg_m, m=merge_raw: d.set_notice(self._translate_resume_notice(m), raw_message=m)
+                    )
+                self._notify_task_state_changed()
                 return
             if task.status in (TaskStatus.DOWNLOADING, TaskStatus.PAUSED):
                 task.status = TaskStatus.PAUSED
@@ -8790,39 +8810,68 @@ class IDMGUIApp:
                     def _cleanup_stream_parts():
                         if os.path.isdir(out_dir):
                             for stale_f in os.listdir(out_dir):
-                                if stale_f.startswith(out_stem) and (".part" in stale_f or stale_f.endswith(".ytdl")):
+                                if stale_f.startswith(out_stem) and (
+                                    ".part" in stale_f
+                                    or stale_f.endswith(".ytdl")
+                                    or stale_f.startswith(f"{out_stem}.f")
+                                ):
                                     try:
                                         os.remove(os.path.join(out_dir, stale_f))
                                     except Exception:
                                         pass
+
+                    completed_tracks: dict[str, int] = {}
+                    if is_resuming_prior and os.path.isdir(out_dir):
+                        for ex_f in os.listdir(out_dir):
+                            if (
+                                ex_f.startswith(f"{out_stem}.f")
+                                and ".part" not in ex_f
+                                and not ex_f.endswith(".ytdl")
+                            ):
+                                ex_full = os.path.abspath(os.path.join(out_dir, ex_f))
+                                if os.path.isfile(ex_full):
+                                    try:
+                                        completed_tracks[ex_full] = os.path.getsize(ex_full)
+                                    except Exception:
+                                        pass
+                    if completed_tracks:
+                        prev_stream_bytes = max(prev_stream_bytes, sum(completed_tracks.values()))
 
                     def ydl_hook(d):
                         nonlocal resumed_notice_emitted
                         if stop_event.is_set() or _is_stale() or task.status in (TaskStatus.PAUSED, TaskStatus.CANCELLED):
                             raise DownloadAborted("Download stopped by user")
 
+                        cur_fn = os.path.abspath(d.get("filename") or "") if d.get("filename") else ""
+                        done_other_bytes = sum(sz for fn, sz in completed_tracks.items() if fn != cur_fn)
+
                         if d.get("status") == "downloading":
+                            cur_total = int(d.get("total_bytes") or d.get("total_bytes_estimate") or 0)
+                            cur_dl = int(d.get("downloaded_bytes") or 0)
+                            combined_dl = done_other_bytes + cur_dl
+                            combined_tot = (done_other_bytes + cur_total) if cur_total > 0 else int(task.total_bytes or 0)
+
                             if is_resuming_prior and not resumed_notice_emitted:
                                 resumed_notice_emitted = True
                                 task.resume_supported = True
-                                tot_hint = int(task.total_bytes or d.get("total_bytes") or d.get("total_bytes_estimate") or 0)
-                                if prev_stream_bytes > 0 and tot_hint > 0:
+                                tot_hint = max(combined_tot, int(task.total_bytes or 0))
+                                if prev_stream_bytes > 0 and tot_hint > prev_stream_bytes:
                                     pct_s = _format_resume_pct(prev_stream_bytes, tot_hint)
                                     logger.info("Resuming Stream HD %s from %s/%s (%s%%)", task_id, prev_stream_bytes, tot_hint, pct_s)
                                     notice_cb(f"Resumed from {pct_s}%")
                                 elif prev_stream_bytes > 0:
                                     logger.info("Resuming Stream HD %s from %s bytes", task_id, prev_stream_bytes)
                                     notice_cb("Resumed from partial stream")
-                            total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
-                            downloaded = d.get("downloaded_bytes", 0)
-                            if total > 0:
-                                task.total_bytes = max(int(task.total_bytes or 0), int(total))
-                            if is_resuming_prior and prev_stream_bytes > 0 and downloaded < prev_stream_bytes and not d.get("fragment_index"):
-                                task.bytes_downloaded = prev_stream_bytes
-                            elif is_resuming_prior and d.get("fragment_index") and downloaded < prev_stream_bytes:
-                                task.bytes_downloaded = max(int(task.bytes_downloaded or 0), min(int(task.total_bytes or downloaded), prev_stream_bytes + int(downloaded)))
+
+                            if is_resuming_prior and d.get("fragment_index") and not completed_tracks and cur_dl < prev_stream_bytes:
+                                candidate_dl = min(max(combined_tot, prev_stream_bytes + cur_dl), prev_stream_bytes + cur_dl)
                             else:
-                                task.bytes_downloaded = max(int(downloaded), int(prev_stream_bytes if is_resuming_prior else 0))
+                                candidate_dl = combined_dl
+                            floor_b = max(int(task.bytes_downloaded or 0), prev_stream_bytes if is_resuming_prior else 0)
+                            task.bytes_downloaded = max(floor_b, int(candidate_dl))
+                            if combined_tot > 0:
+                                task.total_bytes = max(int(task.total_bytes or 0), int(combined_tot), int(task.bytes_downloaded))
+
                             speed = d.get("speed") or 0.0
                             self.task_speeds[task_id] = float(speed)
                             if progress_dlg:
@@ -8831,20 +8880,46 @@ class IDMGUIApp:
                                 dlg = progress_dlg
                                 self._post_to_main(lambda b=curr_b, t=tot_b, s=float(speed), dl=dlg: dl.update_progress(b, t, s))
                         elif d.get("status") == "finished":
-                            if task.total_bytes > 0:
-                                task.bytes_downloaded = task.total_bytes
+                            if cur_fn and os.path.isfile(cur_fn):
+                                try:
+                                    completed_tracks[cur_fn] = os.path.getsize(cur_fn)
+                                except Exception:
+                                    pass
+                            done_sum = sum(completed_tracks.values())
+                            if done_sum > 0:
+                                task.bytes_downloaded = max(int(task.bytes_downloaded or 0), done_sum)
+                                task.total_bytes = max(int(task.total_bytes or 0), done_sum)
+
+                    def ydl_pp_hook(d):
+                        if _is_stale() or task.status == TaskStatus.CANCELLED:
+                            return
+                        if d.get("status") == "started":
+                            phase_cb("merging")
+                            if progress_dlg:
+                                def _set_merging_ui(dl=progress_dlg):
+                                    if _is_stale():
+                                        return
+                                    try:
+                                        if hasattr(dl, "set_status_state"):
+                                            dl.set_status_state("merging")
+                                        else:
+                                            dl.lbl_status.config(text=tr("status_merging"))
+                                    except Exception:
+                                        pass
+                                self._post_to_main(_set_merging_ui)
 
                     headers = {
                         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
                         "Referer": "https://www.tiktok.com/" if ("tiktok.com" in stream_url or "tiktok.com" in referer) else "https://www.google.com/",
                     }
 
-                    def _build_ydl_opts(*, continuedl_flag: bool, overwrites_flag: bool) -> dict:
+                    def _build_ydl_opts(*, continuedl_flag: bool, overwrites_flag: bool, strict_fragments: bool = False) -> dict:
                         return {
                             "outtmpl": os.path.join(out_dir, f"{safe_stem}.%(ext)s"),
                             "http_headers": headers,
                             "continuedl": continuedl_flag,
                             "overwrites": overwrites_flag,
+                            "skip_unavailable_fragments": not strict_fragments,
                             # Prioritize H.264 (avc1) video + AAC (mp4a) audio so video displays perfectly on Windows
                             "format": (
                                 "bestvideo[vcodec^=avc1]+bestaudio[acodec^=mp4a]/"
@@ -8857,21 +8932,31 @@ class IDMGUIApp:
                             "concurrent_fragment_downloads": 4,
                             "buffersize": 1024 * 64,
                             "progress_hooks": [ydl_hook],
+                            "postprocessor_hooks": [ydl_pp_hook],
                             "quiet": True,
                             "no_warnings": True,
                         }
 
-                    def _run_ydl(continuedl_flag: bool, overwrites_flag: bool):
-                        opts = _build_ydl_opts(continuedl_flag=continuedl_flag, overwrites_flag=overwrites_flag)
+                    def _run_ydl(continuedl_flag: bool, overwrites_flag: bool, *, strict_fragments: bool = False):
+                        opts = _build_ydl_opts(
+                            continuedl_flag=continuedl_flag,
+                            overwrites_flag=overwrites_flag,
+                            strict_fragments=strict_fragments,
+                        )
                         with yt_dlp.YoutubeDL(opts) as ydl:
                             info_res = ydl.extract_info(stream_url, download=True)
-                            if stop_event.is_set() or _is_stale() or task.status in (TaskStatus.PAUSED, TaskStatus.CANCELLED):
+                            in_merge = self._task_phases.get(task_id) == "merging"
+                            if (not in_merge and (stop_event.is_set() or task.status == TaskStatus.PAUSED)) or _is_stale() or task.status == TaskStatus.CANCELLED:
                                 raise DownloadAborted("Download stopped by user")
                             return info_res, ydl.prepare_filename(info_res) if info_res else None
 
                     gc.collect()
                     try:
-                        info, prepared_name = _run_ydl(continuedl_flag=True, overwrites_flag=False)
+                        info, prepared_name = _run_ydl(
+                            continuedl_flag=True,
+                            overwrites_flag=False,
+                            strict_fragments=bool(is_resuming_prior),
+                        )
                     except DownloadAborted:
                         raise
                     except Exception as resume_exc:
@@ -8880,11 +8965,13 @@ class IDMGUIApp:
                             raise
                         logger.warning("Stream HD resume failed for %s (%s); restarting from 0%%", task_id, resume_exc)
                         _cleanup_stream_parts()
+                        completed_tracks.clear()
+                        self._task_phases[task_id] = "downloading"
                         task.resume_supported = False
                         task.bytes_downloaded = 0
                         prev_stream_bytes = 0
                         notice_cb("Stream HD source cannot resume, restarting")
-                        info, prepared_name = _run_ydl(continuedl_flag=False, overwrites_flag=True)
+                        info, prepared_name = _run_ydl(continuedl_flag=False, overwrites_flag=True, strict_fragments=False)
 
                     if info and prepared_name:
                         downloaded_file = prepared_name

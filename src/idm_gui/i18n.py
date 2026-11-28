@@ -169,6 +169,11 @@ STRINGS = {
         "resume_notice_network_error": "Gangguan jaringan — progres tersimpan, klik Lanjutkan untuk mengulang",
         "batch_started_waiting": "Memulai {started} dari {total}, {waiting} menunggu",
         "notice_still_stopping": "Masih menghentikan, coba lagi",
+        "notice_finishing_merge": "Menyelesaikan penggabungan, tidak dapat dijeda sekarang",
+        "notice_conn_closed_resumable": "Koneksi terputus di tengah unduhan, dapat dilanjutkan",
+        "notice_conn_closed": "Koneksi diputus oleh server",
+        "notice_server_timeout_resumable": "Waktu tunggu server habis (tidak merespons), dapat dilanjutkan",
+        "notice_server_timeout": "Waktu tunggu server habis (tidak merespons)",
         # Dialogs
         "dlg_info_title": "Unduhan baru",
         "dlg_info_url": "Tautan",
@@ -566,6 +571,11 @@ STRINGS = {
         "resume_notice_network_error": "Network error — partial progress saved, click Resume to retry",
         "batch_started_waiting": "Started {started} of {total}, {waiting} waiting",
         "notice_still_stopping": "Still stopping, try again",
+        "notice_finishing_merge": "Finishing merge, cannot pause now",
+        "notice_conn_closed_resumable": "Connection closed mid-transfer, resume available",
+        "notice_conn_closed": "Connection closed by server",
+        "notice_server_timeout_resumable": "Server timed out (no response), resume available",
+        "notice_server_timeout": "Server timed out (no response)",
         # Dialogs
         "dlg_info_title": "New download",
         "dlg_info_url": "Link",

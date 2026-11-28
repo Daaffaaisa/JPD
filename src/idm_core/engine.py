@@ -85,6 +85,53 @@ def _abort_stream_response(resp: Any) -> None:
         pass
 
 
+def _classify_network_error(
+    exc_or_msg: Any,
+    *,
+    resumable: bool,
+    has_saved_bytes: bool,
+) -> Optional[str]:
+    """Maps mid-stream socket drops and server timeouts to clear canonical user-facing diagnostics."""
+    msg = str(exc_or_msg or "")
+    low = msg.lower()
+    is_timeout = isinstance(exc_or_msg, (requests.exceptions.Timeout, TimeoutError)) or any(
+        tok in low for tok in ("timed out", "readtimeout", "connecttimeout")
+    )
+    if is_timeout:
+        if resumable and has_saved_bytes:
+            return "Server timed out (no response), resume available"
+        return "Server timed out (no response)"
+
+    is_conn_closed = isinstance(
+        exc_or_msg,
+        (
+            requests.exceptions.ChunkedEncodingError,
+            ConnectionResetError,
+            ConnectionAbortedError,
+            BrokenPipeError,
+        ),
+    ) or any(
+        tok in low
+        for tok in (
+            "incomplete part transfer",
+            "incomplete stream",
+            "connection broken",
+            "forcibly closed",
+            "connection reset",
+            "connection aborted",
+            "incompleteread",
+            "prematurely",
+            "remote end closed",
+        )
+    )
+    if is_conn_closed:
+        if resumable and has_saved_bytes:
+            return "Connection closed mid-transfer, resume available"
+        return "Connection closed by server"
+
+    return None
+
+
 def _hdr(headers: Any, name: str, default: str = "") -> str:
     """Case-insensitive safe HTTP header lookup tolerant of plain dicts and mocks."""
     if headers is None:
@@ -2025,14 +2072,22 @@ class DownloadEngine:
                             notice=notice_msg,
                             content_encoding=enc_val,
                         )
-                    resume_supported_out = True if resume_supported_flag else None
+                    resume_supported_out = True if resume_supported_flag else (False if range_supported is False else None)
+                    diag = _classify_network_error(
+                        ex,
+                        resumable=bool(resume_supported_out),
+                        has_saved_bytes=(downloaded > 0),
+                    )
+                    err_out = diag or str(ex)
+                    if diag:
+                        emit_notice(diag)
                     emit_meta({"bytes_downloaded": downloaded, "resume_supported": resume_supported_out, "parts_dir": parts_dir})
                     return DownloadResult(
                         success=False,
                         bytes_downloaded=downloaded,
                         num_parts=1,
                         output_path=abs_out,
-                        error=str(ex),
+                        error=err_out,
                         final_url=active_url,
                         etag=etag_val,
                         last_modified=lm_val,
@@ -2043,14 +2098,22 @@ class DownloadEngine:
                         probe_reason=probe_reason,
                     )
                 except Exception as ex:
-                    resume_supported_out = True if resume_supported_flag else None
+                    resume_supported_out = True if resume_supported_flag else (False if range_supported is False else None)
+                    diag = _classify_network_error(
+                        ex,
+                        resumable=bool(resume_supported_out),
+                        has_saved_bytes=(downloaded > 0),
+                    )
+                    err_out = diag or str(ex)
+                    if diag:
+                        emit_notice(diag)
                     emit_meta({"bytes_downloaded": downloaded, "resume_supported": resume_supported_out, "parts_dir": parts_dir})
                     return DownloadResult(
                         success=False,
                         bytes_downloaded=downloaded,
                         num_parts=1,
                         output_path=abs_out,
-                        error=str(ex),
+                        error=err_out,
                         final_url=active_url,
                         etag=etag_val,
                         last_modified=lm_val,
@@ -2573,6 +2636,15 @@ class DownloadEngine:
 
             if kind in ("disk_full", "network", "http"):
                 # Keep parts intact for Resume after resolving disk/network issue!
+                if kind == "network":
+                    diag_mp = _classify_network_error(
+                        err,
+                        resumable=True,
+                        has_saved_bytes=(saved_b > 0),
+                    )
+                    if diag_mp:
+                        err = diag_mp
+                        emit_notice(diag_mp)
                 return DownloadResult(
                     success=False,
                     bytes_downloaded=saved_b,
