@@ -248,6 +248,7 @@ class GlassTableView(tk.Frame):
         self.viewport.bind("<Escape>", self._on_key_escape, add="+")
         self.viewport.bind("<Delete>", self._on_key_delete, add="+")
         self.viewport.bind("<Return>", self._on_key_return, add="+")
+        self.viewport.bind("<space>", self._on_key_space, add="+")
 
         # Header sorting clicks
         self.header_canvas.bind("<Button-1>", self._on_header_click, add="+")
@@ -608,6 +609,10 @@ class GlassTableView(tk.Frame):
 
     def _on_key_return(self, event):
         self._trigger_custom_binding("<Double-1>", event)
+        return "break"
+
+    def _on_key_space(self, event):
+        self._trigger_custom_binding("<space>", event)
         return "break"
 
     def _scroll_into_view(self, row_id: str):
@@ -2375,7 +2380,7 @@ class GlassTableView(tk.Frame):
         pass
 
     def bind(self, sequence=None, func=None, add=None, *args, **kwargs):
-        if sequence and str(sequence).startswith(("<Double-1>", "<Button-3>", "<<TreeviewSelect>>", "<Delete>")):
+        if sequence and str(sequence).startswith(("<Double-1>", "<Button-3>", "<<TreeviewSelect>>", "<Delete>", "<space>")):
             if sequence not in self._custom_bindings:
                 self._custom_bindings[str(sequence)] = []
             if func:

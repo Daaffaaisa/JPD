@@ -160,7 +160,7 @@ def test_keyboard_shortcuts_delete_esc_ctrl_a_enter(d_lite_app):
     root.update()
     assert app.tree.selection() == ()
 
-    # Enter on Completed row opens file; Enter on Downloading row opens destination folder
+    # Enter on Completed row opens file; Enter on Downloading row toggles Details panel (never opens folder)
     opened = []
     with patch("os.startfile", side_effect=lambda p: opened.append(p)):
         app.tree.selection_set(t_done)
@@ -168,13 +168,21 @@ def test_keyboard_shortcuts_delete_esc_ctrl_a_enter(d_lite_app):
         root.update()
         app.tree.viewport.event_generate("<Return>")
         root.update()
-        assert opened[-1] == str(done_file)
+        assert opened == [str(done_file)]
 
         app.tree.selection_set(t_dl)
+        app._sync_contextual_toolbar(allow_animate=False)
         root.update()
+        assert app.details_panel.cur_width > 0
         app.tree.viewport.event_generate("<Return>")
         root.update()
-        assert opened[-1] == str(part_dir)
+        assert app.details_panel.cur_width == 0
+        assert opened == [str(done_file)]
+
+        app.tree.viewport.event_generate("<Return>")
+        root.update()
+        assert app.details_panel.cur_width > 0
+        assert opened == [str(done_file)]
 
     # Delete key while typing inside search_entry must NOT delete selected row
     app.tree.selection_set(t_done)

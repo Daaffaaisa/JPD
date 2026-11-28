@@ -18,6 +18,71 @@ from requests.adapters import HTTPAdapter, Retry
 logger = logging.getLogger(__name__)
 
 _COMPRESSED_ENCODINGS = frozenset({"gzip", "x-gzip", "deflate", "br", "zstd", "compress"})
+_ACTIVE_TARGET_WRITERS_LOCK = threading.Lock()
+_ACTIVE_TARGET_WRITERS: set[str] = set()
+
+
+def _drain_nonblocking_response_bytes(resp: Any, max_bytes: int) -> bytes:
+    """Drains already-received bytes from BufferedReader / OS SO_RCVBUF without blocking or triggering urllib3 close."""
+    if resp is None or max_bytes <= 0:
+        return b""
+    out = bytearray()
+    try:
+        hdrs = getattr(resp, "headers", None)
+        if "chunked" in _hdr(hdrs, "Transfer-Encoding").lower():
+            return b""
+        if _hdr(hdrs, "Content-Encoding").strip().lower() in _COMPRESSED_ENCODINGS:
+            return b""
+        raw = getattr(resp, "raw", None)
+        fp = getattr(raw, "_fp", None)
+        buf_fp = getattr(fp, "fp", None)
+        raw_io = getattr(buf_fp, "raw", None)
+        sock = getattr(raw_io, "_sock", None)
+        if sock is None or buf_fp is None:
+            return b""
+        sock.setblocking(False)
+        cap = min(int(max_bytes), 524288)
+        for _ in range(16):
+            rem = cap - len(out)
+            if rem <= 0:
+                break
+            try:
+                extra = buf_fp.read1(min(65536, rem))
+            except BlockingIOError:
+                break
+            if not extra:
+                break
+            out.extend(extra)
+        return bytes(out)
+    except Exception:
+        return bytes(out) if out else b""
+
+
+def _abort_stream_response(resp: Any) -> None:
+    """Immediately closes the underlying socket with abortive TCP RST (SO_LINGER 1,0) on stop/pause."""
+    if resp is None:
+        return
+    try:
+        import socket
+        import struct
+
+        raw = getattr(resp, "raw", None)
+        fp = getattr(raw, "_fp", None)
+        buf_fp = getattr(fp, "fp", None)
+        raw_io = getattr(buf_fp, "raw", None)
+        sock = getattr(raw_io, "_sock", None)
+        if sock is not None and sock.fileno() != -1:
+            linger_fmt = "HH" if os.name == "nt" else "ii"
+            try:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack(linger_fmt, 1, 0))
+            except Exception:
+                pass
+    except Exception:
+        pass
+    try:
+        resp.close()
+    except Exception:
+        pass
 
 
 def _hdr(headers: Any, name: str, default: str = "") -> str:
@@ -681,7 +746,19 @@ class DownloadEngine:
                             timeout=timeout,
                             session=s,
                         )
-                        if vinfo.get("status_code"):
+                        if not vinfo.get("ok") and vinfo.get("accept_ranges") is None:
+                            v_sc = int(vinfo.get("status_code", 0) or 0)
+                            meta["ok"] = False
+                            meta["status_code"] = v_sc
+                            meta["used_get"] = True
+                            meta["range_probe_status"] = v_sc
+                            meta["accept_ranges"] = None
+                            meta["probe_reason"] = None
+                            meta["probed_at"] = None
+                            meta["error"] = vinfo.get("error") or (
+                                f"HTTP {v_sc} probing Range" if v_sc else "Network error probing Range"
+                            )
+                        elif vinfo.get("status_code"):
                             meta["used_get"] = True
                             meta["range_probe_status"] = vinfo.get("status_code")
                             meta["accept_ranges"] = vinfo.get("accept_ranges")
@@ -713,7 +790,11 @@ class DownloadEngine:
                     )
                     return meta
 
-                if allow_get_fallback and head_sc not in (401, 403, 404, 410, 429):
+                if (
+                    allow_get_fallback
+                    and head_sc not in (401, 403, 404, 408, 410, 429)
+                    and not (head_sc >= 500 and head_sc != 501)
+                ):
                     resp.close()
                     if allow_range_probe:
                         vinfo = self.verify_range_lightweight(url, headers=headers, timeout=timeout, session=s)
@@ -1078,6 +1159,15 @@ class DownloadEngine:
                             if progress_callback:
                                 progress_callback(len(chunk))
                             if cur_written >= part_len or (stop_event and stop_event.is_set()) or (abort_attempt_event and abort_attempt_event.is_set()):
+                                if (stop_event and stop_event.is_set()) and not (abort_attempt_event and abort_attempt_event.is_set()) and not (speed_limit_bps and speed_limit_bps > 0) and cur_written < part_len:
+                                    drained = _drain_nonblocking_response_bytes(resp, part_len - cur_written)
+                                    if drained:
+                                        f.write(drained)
+                                        cur_written += len(drained)
+                                        if progress_callback:
+                                            progress_callback(len(drained))
+                                if (stop_event and stop_event.is_set()) or (abort_attempt_event and abort_attempt_event.is_set()):
+                                    _abort_stream_response(resp)
                                 break
                     finally:
                         try:
@@ -1171,6 +1261,31 @@ class DownloadEngine:
                 error="Download stopped by user",
                 parts_dir=parts_dir,
             )
+
+        writer_keys = (
+            os.path.normcase(abs_out),
+            os.path.normcase(os.path.abspath(parts_dir)),
+        )
+        with _ACTIVE_TARGET_WRITERS_LOCK:
+            if any(wk in _ACTIVE_TARGET_WRITERS for wk in writer_keys):
+                prev_dl = int((resume_state or {}).get("bytes_downloaded", 0) or 0)
+                busy_msg = "Still stopping, try again"
+                logger.warning("Blocked concurrent writer for %s (%s): previous worker still active", abs_out, parts_dir)
+                if notice_callback:
+                    try:
+                        notice_callback(busy_msg)
+                    except Exception:
+                        pass
+                return DownloadResult(
+                    success=False,
+                    bytes_downloaded=prev_dl,
+                    num_parts=num_parts,
+                    output_path=abs_out,
+                    error="Concurrent writer blocked: previous worker still active",
+                    parts_dir=parts_dir,
+                    notice=busy_msg,
+                )
+            _ACTIVE_TARGET_WRITERS.update(writer_keys)
 
         os.makedirs(_fs_path(dest_dir), exist_ok=True)
         active_session = self._create_session()
@@ -1285,13 +1400,14 @@ class DownloadEngine:
             if has_saved_ranges:
                 total_size = int(saved_resume.get("total_bytes") or known_size or 0)
                 probe_target = final_url_val or url
+                reuse_cached_range_ok = bool(saved_ar is True and is_probe_fresh)
                 head_chk = self.probe_info(
                     probe_target,
                     headers=headers,
                     timeout=timeout,
                     session=active_session,
                     allow_get_fallback=True,
-                    allow_range_probe=True,
+                    allow_range_probe=not reuse_cached_range_ok,
                 )
                 if stop_event and stop_event.is_set():
                     return DownloadResult(
@@ -1307,6 +1423,7 @@ class DownloadEngine:
                         parts_dir=parts_dir,
                         part_ranges=saved_ranges,
                         content_encoding=enc_val,
+                        probed_at=probed_at_val,
                     )
 
                 # Expired signed URL fallback: re-resolve original URL before discarding parts
@@ -1338,14 +1455,20 @@ class DownloadEngine:
                             part_ranges=saved_ranges,
                             notice=notice_msg,
                             content_encoding=enc_val,
+                            probed_at=probed_at_val,
                         )
 
                 if head_chk.get("ok"):
                     new_etag = head_chk.get("etag")
                     new_lm = head_chk.get("last_modified")
                     new_cl = int(head_chk.get("content_length") or 0)
-                    new_ar = bool(head_chk.get("accept_ranges"))
                     new_enc = head_chk.get("content_encoding") or ""
+                    if head_chk.get("accept_ranges") is None and reuse_cached_range_ok and not _is_compressed_encoding(new_enc):
+                        new_ar = True
+                    else:
+                        new_ar = bool(head_chk.get("accept_ranges"))
+                        if head_chk.get("probed_at"):
+                            probed_at_val = head_chk.get("probed_at")
                     probe_reason = head_chk.get("probe_reason")
 
                     if not new_ar:
@@ -1474,12 +1597,22 @@ class DownloadEngine:
                         f"HTTP {probe_sc} probing URL" if probe_sc else "Network error probing URL"
                     )
                 else:
-                    pinfo = self.probe_info(url, headers=headers, timeout=timeout, session=active_session)
+                    reuse_stream_range_ok = bool(has_saved_stream and saved_ar is True and is_probe_fresh)
+                    pinfo = self.probe_info(
+                        url,
+                        headers=headers,
+                        timeout=timeout,
+                        session=active_session,
+                        allow_range_probe=not reuse_stream_range_ok,
+                    )
                     total_size = int(pinfo.get("content_length", 0) or 0)
-                    range_supported = bool(pinfo.get("accept_ranges") is True)
+                    enc_val = pinfo.get("content_encoding") or ""
+                    if pinfo.get("accept_ranges") is None and reuse_stream_range_ok and not _is_compressed_encoding(enc_val):
+                        range_supported = True
+                    else:
+                        range_supported = bool(pinfo.get("accept_ranges") is True)
                     etag_val = pinfo.get("etag")
                     lm_val = pinfo.get("last_modified")
-                    enc_val = pinfo.get("content_encoding") or ""
                     te_val = pinfo.get("transfer_encoding") or ""
                     final_url_val = pinfo.get("final_url") or url
                     probe_reason = pinfo.get("probe_reason")
@@ -1758,6 +1891,7 @@ class DownloadEngine:
                             "num_parts": 1,
                             "parts_dir": parts_dir,
                             "part_ranges": None,
+                            "probed_at": probed_at_val,
                         })
 
                         open_mode = "r+b" if appending_mode else "wb"
@@ -1789,6 +1923,7 @@ class DownloadEngine:
                                                 "status": "Menerima data...",
                                             }])
                                     if stop_event and stop_event.is_set():
+                                        _abort_stream_response(resp)
                                         break
                             finally:
                                 try:
@@ -1803,6 +1938,7 @@ class DownloadEngine:
                                 "resume_supported": res_flag,
                                 "parts_dir": parts_dir,
                                 "probe_reason": probe_reason,
+                                "probed_at": probed_at_val,
                             })
                             return DownloadResult(
                                 success=False,
@@ -1818,6 +1954,7 @@ class DownloadEngine:
                                 notice=notice_msg,
                                 content_encoding=enc_val,
                                 probe_reason=probe_reason,
+                                probed_at=probed_at_val,
                             )
 
                         if (not compressed) and stream_total > 0 and downloaded != stream_total:
@@ -2022,6 +2159,7 @@ class DownloadEngine:
                     "parts_dir": parts_dir,
                     "part_ranges": [dict(item) for item in part_progress_data],
                     "bytes_downloaded": reconciled_total,
+                    "probed_at": probed_at_val,
                 })
 
                 part_lock = threading.Lock()
@@ -2173,6 +2311,7 @@ class DownloadEngine:
                         "parts_dir": parts_dir,
                         "part_ranges": snap_final,
                         "bytes_downloaded": saved_sum,
+                        "probed_at": probed_at_val,
                     })
                     if part_progress_callback:
                         part_progress_callback(snap_final)
@@ -2264,6 +2403,7 @@ class DownloadEngine:
                     last_modified=lm_val,
                     resume_supported=True,
                     notice=notice_msg,
+                    probed_at=probed_at_val,
                 )
 
             if kind == "paused" or (stop_event and stop_event.is_set()):
@@ -2281,6 +2421,7 @@ class DownloadEngine:
                     part_ranges=snap_r,
                     notice=notice_msg,
                     content_encoding=enc_val,
+                    probed_at=probed_at_val,
                 )
 
             if kind == "signed_expired":
@@ -2522,6 +2663,9 @@ class DownloadEngine:
                 notice=notice_msg,
             )
         finally:
+            with _ACTIVE_TARGET_WRITERS_LOCK:
+                for wk in writer_keys:
+                    _ACTIVE_TARGET_WRITERS.discard(wk)
             try:
                 active_session.close()
             except Exception:

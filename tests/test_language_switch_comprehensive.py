@@ -84,11 +84,14 @@ def test_main_window_full_language_switching(tk_root):
     assert app.btn_opts.tooltip_obj.text == "Just Press Download Configuration Options"
     assert app.lbl_selection_count.cget("text") == "No selection"
     assert app.btn_toggle_pause_resume.cget("text") == "Pause"
-    assert app.btn_toggle_pause_resume.tooltip_obj.text == "Pause Selected Download"
+    assert app.btn_toggle_pause_resume.tooltip_obj.text == "Pause Selected Download (Space)"
     assert app.btn_delete.cget("text") == "Remove"
     assert app.btn_delete.tooltip_obj.text == "Delete Selected Download (Del)"
     assert app.btn_clean.cget("text") == "Clear finished (0)"
     assert app.btn_clean.tooltip_obj.text == "Remove all finished downloads from the list"
+    assert app.btn_start_all_queued.cget("text") == "Start all (0)"
+    assert app.btn_start_all_queued.tooltip_obj.text == "Start all queued downloads"
+    assert app.btn_hamburger.tooltip_obj.text == "Left click: toggle sidebar, Right click: menu"
 
     # 2. Sidebar headers and items
     assert app.lbl_sec_pustaka.cget("text") == "LIBRARY"

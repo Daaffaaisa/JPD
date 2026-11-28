@@ -33,3 +33,9 @@ Daftar fitur/kontrol UI yang teridentifikasi selama audit Tahap F-1 dan sengaja 
 - `category_paths` & `max_connections` (1–32 jalur)
 - `autoclose_progress` *(tersimpan di settings; koneksi ke event selesai dialog progres di Tahap F-1c)*
 - `show_complete_dialog` *(akan ditambah di Tahap F-1b bersama `"Don't show this again"`)*
+
+## 4. Antrean Batch & Navigasi Jendela Utama (Kelompok 3)
+- **Max simultaneous downloads** — Status: **Konstanta internal (`_manual_batch_max_concurrent = 3`), calon setelan masa depan di `Settings`**
+  - Aksi batch (`Start all (N)` dan `Resume All`) membatasi maksimum 3 unduhan aktif secara bersamaan dan menempatkan sisanya sebagai `Queued` yang otomatis maju saat slot kosong (`Started 3 of N, M waiting`), sedangkan `Start` satu per satu tidak dibatasi. Direncanakan menjadi opsi konfigurasi pengguna (*Max simultaneous downloads*) di tab *Connection* / *General* pada iterasi berikutnya.
+- **Menu bar tersembunyi: pertimbangkan tombol menu terlihat** — Status: **Evaluasi UX lanjutan**
+  - Saat `classic_menubar = False`, menu utama (`Pause all`, `Resume all`, `Stop all`, ekspor/impor) diakses lewat klik kanan tombol hamburger (`☰`, dengan tooltip eksplisit kiri/kanan), sementara `Start all (N)` sudah ditampilkan langsung di toolbar kontekstual. Pertimbangkan tombol menu eksplisit (`⋯` / `Menu`) bila pengguna membutuhkan akses klik kiri langsung ke aksi menu lainnya.

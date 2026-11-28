@@ -141,15 +141,23 @@ def compute_header_layout(header_w: int, title_w: int, add_w: int, opts_w: int =
     return title_font_sz, search_w
 
 
-def compute_contextual_bar_metrics(avail_w: int) -> dict[str, int]:
-    """Single source of truth for contextual bar padding & gaps at compact center widths."""
-    tight = avail_w < 490
+def compute_contextual_bar_metrics(avail_w: int) -> dict[str, Any]:
+    """Single source of truth for contextual bar padding, gaps, & compact Start-all mode.
+
+    At narrow center widths (< 680 px, e.g. minimum 840x500 window or 1040x650 with docked Details),
+    btn_start_all_queued switches to compact icon-only mode while preserving its full tooltip so
+    no toolbar item clips or overflows the right edge.
+    """
+    ultra_tight = avail_w < 490
+    tight = avail_w < 580
     return {
-        "btn_padx": 6 if tight else 11,
-        "gap_sel": 6 if tight else 10,
+        "btn_padx": 5 if ultra_tight else (7 if tight else 11),
+        "gap_sel": 4 if ultra_tight else (6 if tight else 10),
         "gap_p": 4 if tight else 6,
-        "gap_d": 5 if tight else 8,
-        "gap_sep": 5 if tight else 8,
+        "gap_d": 4 if ultra_tight else (5 if tight else 8),
+        "gap_sep": 4 if ultra_tight else (5 if tight else 8),
+        "gap_c": 4 if ultra_tight else (5 if tight else 6),
+        "compact_start_all": avail_w < 680,
     }
 
 
@@ -3710,6 +3718,7 @@ class _WindowResizeOverlay:
         p_btn = app.btn_toggle_pause_resume
         d_btn = app.btn_delete
         c_btn = app.btn_clean
+        sa_btn = getattr(app, "btn_start_all_queued", None)
 
         def _btn_dims(btn: Optional[tk.Widget], fw: int, fh: int) -> tuple[int, int]:
             if btn is None:
@@ -3726,6 +3735,10 @@ class _WindowResizeOverlay:
         p_w, p_h = _btn_dims(p_btn, 72, 30)
         d_w, d_h = _btn_dims(d_btn, 78, 30)
         c_w, c_h = _btn_dims(c_btn, 106, 30)
+        sa_w, sa_h = _btn_dims(sa_btn, 102, 30)
+        sa_cur_txt = sa_btn.cget("text") if sa_btn else tr("tb_start_all_count", count=0)
+        sa_full_txt = getattr(app, "_start_all_full_label", None) or sa_cur_txt or tr("tb_start_all_count", count=0)
+        sa_full_tw = self._measure_raw(sa_full_txt, FONT_BODY)
         open_btn = app.storage_card.btn_open if hasattr(app, "storage_card") and hasattr(app.storage_card, "btn_open") else None
         open_w, open_h = _btn_dims(open_btn, 196, 28)
         ham_btn = getattr(app, "btn_hamburger", None)
@@ -3810,6 +3823,12 @@ class _WindowResizeOverlay:
             "clean_state": c_btn.cget("state") if c_btn else "normal",
             "c_w": c_w,
             "c_h": c_h,
+            "sa_cur_txt": sa_cur_txt,
+            "sa_full_txt": sa_full_txt,
+            "sa_full_tw": sa_full_tw,
+            "sa_state": sa_btn.cget("state") if sa_btn else "disabled",
+            "sa_w": sa_w,
+            "sa_h": sa_h,
             "ctx_padx": int(getattr(p_btn, "padx", 11)) if p_btn else 11,
             "open_w": open_w,
             "open_h": open_h,
@@ -3890,6 +3909,7 @@ class _WindowResizeOverlay:
             ("p", p_btn, RADIUS_BTN, "toolbar", self._snap["pause_txt"], self._snap["pause_icon"], self._snap["pause_state"], p_w, p_h),
             ("d", d_btn, RADIUS_BTN, "danger", self._snap["del_txt"], "delete", self._snap["del_state"], d_w, d_h),
             ("c", c_btn, RADIUS_BTN, "toolbar", self._snap["clean_txt"], "clear", self._snap["clean_state"], c_w, c_h),
+            ("sa", sa_btn, RADIUS_BTN, "toolbar", self._snap["sa_cur_txt"], "resume", self._snap["sa_state"], sa_w, sa_h),
         ]
         if not self._right_only:
             btn_specs_all.extend([
@@ -4318,6 +4338,7 @@ class _WindowResizeOverlay:
         self._items["ctx_d_img"] = c.create_image(0, 177, image=self._photos["btn_d"], anchor=tk.NW, tags="ov_fg")
         self._items["ctx_sep"] = c.create_line(0, 183, 0, 201, fill=THEME["glass_border"], width=1, tags="ov_fg")
         self._items["ctx_c_img"] = c.create_image(0, 177, image=self._photos["btn_c"], anchor=tk.NW, tags="ov_fg")
+        self._items["ctx_sa_img"] = c.create_image(0, 177, image=self._photos["btn_sa"], anchor=tk.NW, tags="ov_fg")
 
         # Layer 4c: Transfer Strip foreground metrics & shared gradient sparkline
         self._items["sp_t"] = c.create_text(0, 0, text=snap["speed_title"], fill=THEME["text_muted"], font=(FONT_DISPLAY, 8, "bold"), anchor=tk.W, tags="ov_fg")
@@ -4449,6 +4470,15 @@ class _WindowResizeOverlay:
             snap["clean_txt"] = c_btn.cget("text")
             snap["clean_state"] = c_btn.cget("state")
             snap["c_w"] = max(16, int(c_btn.winfo_reqwidth() or snap["c_w"]))
+        sa_btn = getattr(app, "btn_start_all_queued", None)
+        if sa_btn:
+            sa_cur = sa_btn.cget("text")
+            sa_full = getattr(app, "_start_all_full_label", None) or sa_cur or tr("tb_start_all_count", count=0)
+            snap["sa_cur_txt"] = sa_cur
+            snap["sa_full_txt"] = sa_full
+            snap["sa_full_tw"] = self._measure_raw(sa_full, FONT_BODY)
+            snap["sa_state"] = sa_btn.cget("state")
+            snap["sa_w"] = max(16, int(sa_btn.winfo_reqwidth() or snap["sa_w"]))
 
         # 3. Header title, Search, + Add URL
         if app.lbl_page_title:
@@ -4824,6 +4854,18 @@ class _WindowResizeOverlay:
         c_ph = self._get_live_btn_photo("c", c_w, c_h, RADIUS_BTN, "toolbar", snap["clean_txt"], "clear", snap["clean_state"])
         c.coords(it["ctx_c_img"], cur_cx, ctx_mid_y - c_h // 2)
         c.itemconfigure(it["ctx_c_img"], image=c_ph)
+        cur_cx += c_w + cm["gap_c"]
+
+        sa_txt = "" if cm["compact_start_all"] else snap["sa_full_txt"]
+        if sa_txt == snap["sa_cur_txt"]:
+            sa_w = max(16, snap["sa_w"] + 2 * d_padx)
+        else:
+            sa_tw = 0 if not sa_txt else snap["sa_full_tw"]
+            sa_w = max(16, sa_tw + 22 + 2 * cm["btn_padx"])
+        sa_h = snap["sa_h"]
+        sa_ph = self._get_live_btn_photo("sa", sa_w, sa_h, RADIUS_BTN, "toolbar", sa_txt, "resume", snap["sa_state"])
+        c.coords(it["ctx_sa_img"], cur_cx, ctx_mid_y - sa_h // 2)
+        c.itemconfigure(it["ctx_sa_img"], image=sa_ph)
 
         # Transfer Strip (shared TransferStripPanel._compute_layout + _build_sparkline_photo!)
         lay = self.app.stat_bar._compute_layout(rw, strip_h)
@@ -5594,13 +5636,18 @@ class IDMGUIApp:
         self.btn_toggle_pause_resume: Optional[Any] = None
         self.btn_delete: Optional[Any] = None
         self.btn_clean: Optional[Any] = None
+        self.btn_start_all_queued: Optional[Any] = None
+        self._start_all_full_label: str = ""
         self.details_panel: Optional[LiquidGlassDetailsPanel] = None
         self.lbl_page_title: Optional[Any] = None
         self.lbl_selection_count: Optional[Any] = None
         self.settings = settings
         self.tray_icon = None
         self._details_hold_table_during_slide: bool = True
+        self._details_dismissed: bool = False
         self._details_dismissed_overlay: bool = False
+        self._details_reopened_by_select_ts: float = 0.0
+        self._details_reopened_by_select_sel: tuple[Any, ...] = ()
         self._details_last_sel_sig: tuple[Any, ...] = ()
         self._details_slide_gen: int = 0
         self._details_slide_after_id: Optional[str] = None
@@ -6339,6 +6386,26 @@ class IDMGUIApp:
         self.tree.select_all()
         return "break"
 
+    def _on_shortcut_space(self, event=None):
+        if self._is_text_input_focused(event):
+            return None
+        try:
+            focus_w = self.root.focus_get()
+            if focus_w is not None and type(focus_w).__name__ in (
+                "RoundedButton",
+                "GlassButtonCanvas",
+                "SidebarNavItem",
+                "ModernSwitch",
+                "SegmentedControl",
+            ):
+                return None
+        except Exception:
+            pass
+        if self.tree.selection():
+            self._on_details_primary_action()
+            return "break"
+        return None
+
     def _on_shortcut_return(self, event=None):
         if self._is_text_input_focused(event):
             return None
@@ -6362,6 +6429,7 @@ class IDMGUIApp:
         self.root.bind("<Control-a>", self._on_shortcut_select_all)
         self.root.bind("<Control-A>", self._on_shortcut_select_all)
         self.root.bind("<Return>", self._on_shortcut_return)
+        self.root.bind("<space>", self._on_shortcut_space)
 
     def _build_context_menu(self):
         if hasattr(self, "context_menu") and self.context_menu:
@@ -6685,7 +6753,23 @@ class IDMGUIApp:
             tooltip=tr("tip_clear"),
         )
         self.btn_clean.config(state="disabled")
-        self.btn_clean.pack(side=tk.LEFT)
+        self.btn_clean.pack(side=tk.LEFT, padx=(0, 6))
+
+        self._start_all_full_label = tr("tb_start_all_count", count=0)
+        self.btn_start_all_queued = create_modern_button(
+            self.contextual_bar,
+            text=self._start_all_full_label,
+            command=self.start_all_queued,
+            kind="toolbar",
+            icon="resume",
+            padx=11,
+            pady=4,
+            height=30,
+            radius=RADIUS_BTN,
+            tooltip=tr("tip_start_all"),
+        )
+        self.btn_start_all_queued.config(state="disabled")
+        self.btn_start_all_queued.pack(side=tk.LEFT)
 
         self.toolbar_buttons = [
             (self.btn_add, tr("tip_add")),
@@ -6693,6 +6777,7 @@ class IDMGUIApp:
             (self.btn_toggle_pause_resume, tr("tip_pause")),
             (self.btn_delete, tr("tip_delete")),
             (self.btn_clean, tr("tip_clear")),
+            (self.btn_start_all_queued, tr("tip_start_all")),
         ]
 
         # 4. Downloads Table Frame
@@ -6722,6 +6807,7 @@ class IDMGUIApp:
         self.tree.column("speed", width=104, anchor=tk.E, minwidth=96)
 
         self.tree.bind("<Double-1>", self.on_double_click_item)
+        self.tree.bind("<space>", self._on_shortcut_space, add="+")
         self.tree.bind("<Delete>", lambda _e: self.delete_selected(confirm=True), add="+")
 
         # Context Menu for Right-Click on rows
@@ -6894,6 +6980,19 @@ class IDMGUIApp:
         low = msg.lower()
         cur_lang = (lang or settings.get_language() or "id").lower()
         is_en = cur_lang.startswith("en")
+
+        if low == "still stopping, try again":
+            return tr("notice_still_stopping", lang=cur_lang)
+
+        m_batch = re.match(r"^started\s+(\d+)\s+of\s+(\d+),\s*(\d+)\s+waiting$", low)
+        if m_batch:
+            return tr(
+                "batch_started_waiting",
+                lang=cur_lang,
+                started=m_batch.group(1),
+                total=m_batch.group(2),
+                waiting=m_batch.group(3),
+            )
 
         if low.startswith("resumed from "):
             tail = msg[len("Resumed from "):].strip()
@@ -7245,8 +7344,19 @@ class IDMGUIApp:
             pass
 
     def _on_tree_select(self, _event=None):
-        if self.tree.selection():
+        sel = tuple(self.tree.selection())
+        if sel:
+            was_dismissed = bool(
+                getattr(self, "_details_dismissed", False)
+                or getattr(self, "_details_dismissed_overlay", False)
+            )
+            self._details_dismissed = False
             self._details_dismissed_overlay = False
+            if was_dismissed:
+                self._details_reopened_by_select_ts = time.monotonic()
+                self._details_reopened_by_select_sel = sel
+            else:
+                self._details_reopened_by_select_ts = 0.0
         self._sync_contextual_toolbar(allow_animate=True)
 
     def _compute_details_env(self) -> tuple[bool, int]:
@@ -7317,6 +7427,15 @@ class IDMGUIApp:
                 self.ctx_separator.pack_configure(padx=(0, cm["gap_sep"]))
             if self.btn_clean:
                 self.btn_clean.config(padx=cm["btn_padx"])
+                self.btn_clean.pack_configure(padx=(0, cm["gap_c"]))
+            if hasattr(self, "btn_start_all_queued") and self.btn_start_all_queued:
+                full_sa = getattr(self, "_start_all_full_label", None) or tr("tb_start_all_count", count=0)
+                want_sa_txt = "" if cm["compact_start_all"] else full_sa
+                if (
+                    getattr(self.btn_start_all_queued, "_padx", None) != cm["btn_padx"]
+                    or self.btn_start_all_queued.cget("text") != want_sa_txt
+                ):
+                    self.btn_start_all_queued.config(padx=cm["btn_padx"], text=want_sa_txt)
         except Exception:
             pass
 
@@ -7399,13 +7518,20 @@ class IDMGUIApp:
                     state="disabled",
                 )
 
+        all_tasks = self.queue.list_tasks() if hasattr(self, "queue") else []
         if self.btn_clean:
-            all_tasks = self.queue.list_tasks() if hasattr(self, "queue") else []
             finished_count = sum(1 for t in all_tasks if t.status == TaskStatus.COMPLETED)
             self.btn_clean.config(
                 text=tr("tb_clear_finished_count", count=finished_count),
                 tooltip=tr("tip_clear"),
                 state="normal" if finished_count > 0 else "disabled",
+            )
+        if hasattr(self, "btn_start_all_queued") and self.btn_start_all_queued:
+            queued_count = sum(1 for t in all_tasks if t.status == TaskStatus.QUEUED)
+            self._start_all_full_label = tr("tb_start_all_count", count=queued_count)
+            self.btn_start_all_queued.config(
+                tooltip=tr("tip_start_all"),
+                state="normal" if queued_count > 0 else "disabled",
             )
         self._sync_details_panel(valid_tasks, allow_animate=allow_animate)
         self._sync_contextual_toolbar_spacing()
@@ -7524,10 +7650,15 @@ class IDMGUIApp:
         is_overlay, _center_w = self._compute_details_env()
 
         if cur_snap["mode"] == "hidden":
+            self._details_dismissed = False
             self._details_dismissed_overlay = False
             want_open = False
         else:
-            want_open = not (is_overlay and self._details_dismissed_overlay)
+            dismissed = bool(
+                getattr(self, "_details_dismissed", False)
+                or (is_overlay and getattr(self, "_details_dismissed_overlay", False))
+            )
+            want_open = not dismissed
 
         instant = (not allow_animate) or is_reduced_motion() or bool(os.environ.get("PYTEST_CURRENT_TEST"))
         ov_res = getattr(self, "_resize_overlay", None)
@@ -7856,7 +7987,32 @@ class IDMGUIApp:
         self.copy_selected_url()
 
     def _close_details_overlay(self):
+        self._details_dismissed = True
         self._details_dismissed_overlay = True
+        self._sync_contextual_toolbar(allow_animate=True)
+
+    def toggle_details_for_selection(self, event=None):
+        """Toggles the Details panel open/closed for the active selection (e.g. Enter / Double-Click on Downloading)."""
+        if not self.tree.selection():
+            return
+        is_mouse_dbl = bool(
+            event is not None
+            and getattr(event, "keysym", "") not in ("Return", "KP_Enter")
+            and getattr(event, "num", None) == 1
+        )
+        if (
+            is_mouse_dbl
+            and (time.monotonic() - float(getattr(self, "_details_reopened_by_select_ts", 0.0) or 0.0)) < 0.40
+            and tuple(self.tree.selection()) == getattr(self, "_details_reopened_by_select_sel", ())
+        ):
+            self._details_reopened_by_select_ts = 0.0
+            return
+        self._details_reopened_by_select_ts = 0.0
+        panel = getattr(self, "details_panel", None)
+        currently_open = bool(panel is not None and (panel.target_width > 0 or panel.cur_width > 0))
+        new_dismissed = currently_open
+        self._details_dismissed = new_dismissed
+        self._details_dismissed_overlay = new_dismissed
         self._sync_contextual_toolbar(allow_animate=True)
 
     def _on_options_saved(self, new_lang: str):
@@ -8074,14 +8230,10 @@ class IDMGUIApp:
             th = self.active_threads.get(task_id)
             self.task_speeds[task_id] = 0.0
 
-        if th is not None and th.is_alive() and th is not threading.current_thread():
-            try:
-                th.join(timeout=0.4)
-            except Exception:
-                pass
-            if getattr(task, "is_stream", False) and not th.is_alive():
-                import gc
-                gc.collect()
+        self._wait_worker_stop(th, timeout_s=0.4, task_id=task_id)
+        if th is not None and getattr(task, "is_stream", False) and not self._is_worker_io_active(th, task_id):
+            import gc
+            gc.collect()
 
         if task_id in self.progress_dialogs:
             try:
@@ -8098,26 +8250,96 @@ class IDMGUIApp:
         self._persist_queue(force=True)
         self._notify_task_state_changed()
 
-    def resume_task_by_id(self, task_id: str):
+    def _is_worker_io_active(self, th: Optional[threading.Thread], task_id: Optional[str] = None) -> bool:
+        if th is None or th is threading.current_thread() or not th.is_alive():
+            return False
+        if task_id is not None:
+            with self._task_ctrl_lock:
+                return self.active_threads.get(task_id) is th
+        return True
+
+    def _wait_worker_stop(
+        self,
+        th: Optional[threading.Thread],
+        timeout_s: float = 0.45,
+        task_id: Optional[str] = None,
+    ) -> None:
+        if not self._is_worker_io_active(th, task_id):
+            return
+        if threading.current_thread() is not threading.main_thread():
+            deadline_bg = time.monotonic() + max(0.02, float(timeout_s))
+            while self._is_worker_io_active(th, task_id) and time.monotonic() < deadline_bg:
+                rem_bg = max(0.005, min(0.02, deadline_bg - time.monotonic()))
+                try:
+                    th.join(timeout=rem_bg)
+                except Exception:
+                    break
+            return
+        deadline = time.monotonic() + max(0.02, float(timeout_s))
+        while self._is_worker_io_active(th, task_id) and time.monotonic() < deadline:
+            rem = max(0.005, min(0.015, deadline - time.monotonic()))
+            try:
+                th.join(timeout=rem)
+            except Exception:
+                break
+            if not self._is_worker_io_active(th, task_id):
+                break
+            try:
+                self._drain_main_callbacks()
+                if self.root.winfo_exists():
+                    self.root.update_idletasks()
+            except Exception:
+                break
+
+    def _emit_still_stopping_notice(self, task: DownloadTask, dlg: Optional[DownloadProgressDialog] = None):
+        busy_raw = "Still stopping, try again"
+        task.resume_notice = busy_raw
+        self._persist_queue(force=False)
+        self._post_to_main(lambda m=busy_raw: self._show_resume_notice(m))
+        if dlg is not None:
+            self._post_to_main(
+                lambda d=dlg, m=busy_raw: d.set_notice(self._translate_resume_notice(m), raw_message=m)
+            )
+        self._notify_task_state_changed()
+
+    def resume_task_by_id(self, task_id: str) -> bool:
         with self._task_ctrl_lock:
             task = self.queue.get_task(task_id)
             if not task:
                 self._notify_task_state_changed()
-                return
+                return False
             # Idempotent guard against duplicate rapid Resume clicks while worker is running
             if task.status == TaskStatus.DOWNLOADING:
                 cur_th = self.active_threads.get(task_id)
                 cur_ev = self.stop_events.get(task_id)
                 if cur_th is not None and cur_th.is_alive() and (cur_ev is None or not cur_ev.is_set()):
-                    return
+                    return False
             if task.status not in (TaskStatus.PAUSED, TaskStatus.FAILED, TaskStatus.QUEUED, TaskStatus.CANCELLED):
                 self._notify_task_state_changed()
-                return
+                return False
+            prev_th = self.active_threads.get(task_id)
+            prev_ev = self.stop_events.get(task_id)
+            if prev_th is not None and prev_th is not threading.current_thread() and prev_th.is_alive():
+                if prev_ev is not None:
+                    prev_ev.set()
 
+        self._wait_worker_stop(prev_th, timeout_s=1.15, task_id=task_id)
+
+        with self._task_ctrl_lock:
+            task = self.queue.get_task(task_id)
+            if not task or task.status not in (TaskStatus.PAUSED, TaskStatus.FAILED, TaskStatus.QUEUED, TaskStatus.CANCELLED):
+                self._notify_task_state_changed()
+                return False
+            dlg = self.progress_dialogs.get(task_id)
+            prev_th = self.active_threads.get(task_id)
+            if prev_th is not None and prev_th is not threading.current_thread() and prev_th.is_alive():
+                self._emit_still_stopping_notice(task, dlg)
+                return False
+            if task_id in getattr(self, "_manual_batch_queue", ()):
+                self._manual_batch_queue = [x for x in self._manual_batch_queue if x != task_id]
             task.error = None
             # Preserve task.resume_notice (UI display Last event) & task.engine_resume_reason (engine state)
             # instead of wiping resume_notice before worker() reads prior state.
-            dlg = self.progress_dialogs.get(task_id)
             if dlg:
                 try:
                     dlg.btn_pause.config(text=tr("prog_pause"), icon="pause")
@@ -8134,7 +8356,8 @@ class IDMGUIApp:
                 conns = int(task.num_parts)
             else:
                 conns = settings.get_max_connections()
-            self._run_task_thread(task_id, parts=conns, progress_dlg=dlg)
+        res_ok = self._run_task_thread(task_id, parts=conns, progress_dlg=dlg)
+        return res_ok is not False
 
     def delete_task_by_id(self, task_id: str):
         with self._task_ctrl_lock:
@@ -8151,11 +8374,7 @@ class IDMGUIApp:
                 ev.set()
             th = self.active_threads.get(task_id)
 
-        if th is not None and th.is_alive() and th is not threading.current_thread():
-            try:
-                th.join(timeout=2.0)
-            except Exception:
-                pass
+        self._wait_worker_stop(th, timeout_s=2.0, task_id=task_id)
 
         self.queue.delete_task(task_id)
         self._cleanup_task_tracking(task_id)
@@ -8371,11 +8590,27 @@ class IDMGUIApp:
         th = threading.Thread(target=probe_and_start, daemon=True)
         th.start()
 
-    def _run_task_thread(self, task_id: str, parts: Optional[int] = None, progress_dlg: Optional[DownloadProgressDialog] = None):
+    def _run_task_thread(self, task_id: str, parts: Optional[int] = None, progress_dlg: Optional[DownloadProgressDialog] = None) -> bool:
         with self._task_ctrl_lock:
             task = self.queue.get_task(task_id)
             if not task:
-                return
+                return False
+            prev_th_chk = self.active_threads.get(task_id)
+            prev_ev_chk = self.stop_events.get(task_id)
+            if prev_th_chk is not None and prev_th_chk is not threading.current_thread() and prev_th_chk.is_alive():
+                if prev_ev_chk is not None:
+                    prev_ev_chk.set()
+
+        self._wait_worker_stop(prev_th_chk, timeout_s=1.15, task_id=task_id)
+
+        with self._task_ctrl_lock:
+            task = self.queue.get_task(task_id)
+            if not task:
+                return False
+            prev_th = self.active_threads.get(task_id)
+            if prev_th is not None and prev_th is not threading.current_thread() and prev_th.is_alive():
+                self._emit_still_stopping_notice(task, progress_dlg or self.progress_dialogs.get(task_id))
+                return False
 
             active_parts = parts or settings.get_max_connections()
             my_gen = self._task_gen.get(task_id, 0) + 1
@@ -8383,7 +8618,6 @@ class IDMGUIApp:
             prev_ev = self.stop_events.get(task_id)
             if prev_ev is not None:
                 prev_ev.set()
-            prev_th = self.active_threads.get(task_id)
 
             is_resuming_prior = bool(
                 (task.bytes_downloaded or 0) > 0
@@ -8461,22 +8695,39 @@ class IDMGUIApp:
                 self._post_to_main(lambda d=progress_dlg, v=rs: d.set_resume_supported(v))
             self._persist_queue(force=False)
 
-        def notice_cb(raw_msg: str):
-            if _is_stale():
-                return
+        def _record_notice_state(raw_msg: str) -> None:
             task.resume_notice = raw_msg
             low_m = (raw_msg or "").lower()
             if low_m.startswith("resumed from "):
                 task.engine_resume_reason = None
             elif any(k in low_m for k in ("does not support resume", "ignores range", "content-encoding", "single connection mode")):
                 task.engine_resume_reason = raw_msg
+
+        def _dispatch_notice_ui(raw_msg: str) -> None:
+            def _apply_notice_ui(m=raw_msg, d=progress_dlg):
+                if _is_stale():
+                    return
+                self._show_resume_notice(m)
+                if d is not None:
+                    try:
+                        d.set_notice(self._translate_resume_notice(m), raw_message=m)
+                    except Exception:
+                        pass
+                self._notify_task_state_changed()
+
+            self._post_to_main(_apply_notice_ui)
+
+        def notice_cb(raw_msg: str):
+            if _is_stale():
+                return
+            _record_notice_state(raw_msg)
             self._persist_queue(force=False)
-            self._post_to_main(lambda m=raw_msg: self._show_resume_notice(m))
-            if progress_dlg:
-                self._post_to_main(
-                    lambda d=progress_dlg, m=raw_msg: d.set_notice(self._translate_resume_notice(m), raw_message=m)
-                )
-            self._post_to_main(self._notify_task_state_changed)
+            _dispatch_notice_ui(raw_msg)
+
+        def _release_active_worker() -> None:
+            with self._task_ctrl_lock:
+                if self.active_threads.get(task_id) is threading.current_thread():
+                    self.active_threads.pop(task_id, None)
 
         def phase_cb(phase: str):
             if _is_stale():
@@ -8495,10 +8746,7 @@ class IDMGUIApp:
 
         def worker():
             if prev_th is not None and prev_th is not threading.current_thread() and prev_th.is_alive():
-                try:
-                    prev_th.join(timeout=5.0)
-                except Exception:
-                    pass
+                return
             if _is_stale() or stop_event.is_set() or task.status != TaskStatus.DOWNLOADING:
                 return
             if prev_th is not None or is_resuming_prior:
@@ -8655,13 +8903,17 @@ class IDMGUIApp:
                     task.status = TaskStatus.COMPLETED
                     self.task_speeds[task_id] = 0.0
                     self._persist_queue(force=True)
+                    _release_active_worker()
                     self._on_download_complete(task, progress_dlg)
                 except DownloadAborted:
                     if self._task_gen.get(task_id) == my_gen:
                         self.task_speeds[task_id] = 0.0
                         self._persist_queue(force=True)
+                        _release_active_worker()
                         if task.status == TaskStatus.PAUSED and progress_dlg:
                             def _mark_paused(d=progress_dlg):
+                                if _is_stale():
+                                    return
                                 if hasattr(d, "set_status_state"):
                                     d.set_status_state("paused")
                                 else:
@@ -8674,20 +8926,27 @@ class IDMGUIApp:
                     if stop_event.is_set() or task.status in (TaskStatus.PAUSED, TaskStatus.CANCELLED):
                         self.task_speeds[task_id] = 0.0
                         self._persist_queue(force=True)
+                        _release_active_worker()
                         return
                     task.status = TaskStatus.FAILED
                     task.error = str(e)
                     self.task_speeds[task_id] = 0.0
                     self._persist_queue(force=True)
-                    self._notify_task_state_changed()
-                    self._post_to_main(self._advance_manual_batch_queue)
-                    if progress_dlg:
-                        def _mark_failed(d=progress_dlg, err=str(e)):
-                            if hasattr(d, "set_status_state"):
-                                d.set_status_state("failed", err)
-                            else:
-                                d.lbl_status.config(text=f"{tr('status_failed')}: {err}")
-                        self._post_to_main(_mark_failed)
+                    _release_active_worker()
+
+                    def _finish_failed_stream(d=progress_dlg, err=str(e)):
+                        self._advance_manual_batch_queue()
+                        if not _is_stale() and d is not None:
+                            try:
+                                if hasattr(d, "set_status_state"):
+                                    d.set_status_state("failed", err)
+                                else:
+                                    d.lbl_status.config(text=f"{tr('status_failed')}: {err}")
+                            except Exception:
+                                pass
+                        self._notify_task_state_changed()
+
+                    self._post_to_main(_finish_failed_stream)
             else:
                 req_headers = dict(self.task_headers.get(task_id) or {})
                 if any(k in task.url for k in ["tiktokcdn.com", "byteoversea.com", "ibytedtos.com"]) or "tiktok.com" in referer:
@@ -8755,8 +9014,10 @@ class IDMGUIApp:
                 if res.resume_supported is not None:
                     meta_patch["resume_supported"] = res.resume_supported
                 self.queue.update_task_metadata(task_id, **meta_patch)
+                pending_ui_notices: list[str] = []
                 if res.notice and res.notice != task.resume_notice:
-                    notice_cb(res.notice)
+                    _record_notice_state(res.notice)
+                    pending_ui_notices.append(res.notice)
 
                 if stop_event.is_set() or task.status in (TaskStatus.PAUSED, TaskStatus.CANCELLED) or (not res.success and "stopped" in (res.error or "").lower()):
                     if task.status == TaskStatus.DOWNLOADING:
@@ -8765,14 +9026,28 @@ class IDMGUIApp:
                         task.bytes_downloaded = res.bytes_downloaded
                     self.task_speeds[task_id] = 0.0
                     self._persist_queue(force=True)
-                    if task.status == TaskStatus.PAUSED and progress_dlg:
-                        def _mark_paused_http(d=progress_dlg):
-                            if hasattr(d, "set_status_state"):
-                                d.set_status_state("paused")
-                            else:
-                                d.lbl_status.config(text=f"{tr('status_paused')}")
-                        self._post_to_main(_mark_paused_http)
-                    self._notify_task_state_changed()
+                    _release_active_worker()
+
+                    def _finish_paused_http(d=progress_dlg, notices=tuple(pending_ui_notices)):
+                        if not _is_stale():
+                            for nm in notices:
+                                self._show_resume_notice(nm)
+                                if d is not None:
+                                    try:
+                                        d.set_notice(self._translate_resume_notice(nm), raw_message=nm)
+                                    except Exception:
+                                        pass
+                            if task.status == TaskStatus.PAUSED and d is not None:
+                                try:
+                                    if hasattr(d, "set_status_state"):
+                                        d.set_status_state("paused")
+                                    else:
+                                        d.lbl_status.config(text=f"{tr('status_paused')}")
+                                except Exception:
+                                    pass
+                        self._notify_task_state_changed()
+
+                    self._post_to_main(_finish_paused_http)
                     return
 
                 if res.success:
@@ -8783,30 +9058,62 @@ class IDMGUIApp:
                     task.part_ranges = None
                     self.task_speeds[task_id] = 0.0
                     self._persist_queue(force=True)
+                    _release_active_worker()
+                    for nm in pending_ui_notices:
+                        _dispatch_notice_ui(nm)
                     self._on_download_complete(task, progress_dlg)
                 else:
-                    task.status = TaskStatus.FAILED
                     task.error = res.error
                     if res.bytes_downloaded >= 0:
                         task.bytes_downloaded = res.bytes_downloaded
                     self.task_speeds[task_id] = 0.0
                     if res.error and ("disk full" in res.error.lower() or "insufficient disk space" in res.error.lower()):
-                        notice_cb(res.error)
+                        _record_notice_state(res.error)
+                        pending_ui_notices.append(res.error)
+                    task.status = TaskStatus.FAILED
                     self._persist_queue(force=True)
-                    self._notify_task_state_changed()
-                    self._post_to_main(self._advance_manual_batch_queue)
-                    if progress_dlg:
-                        def _mark_failed_http(d=progress_dlg, err=str(res.error)):
-                            if hasattr(d, "set_status_state"):
-                                d.set_status_state("failed", err)
-                            else:
-                                d.lbl_status.config(text=f"{tr('status_failed')}: {err}")
-                        self._post_to_main(_mark_failed_http)
+                    _release_active_worker()
 
-        th = threading.Thread(target=worker, daemon=True)
+                    def _finish_failed_http(d=progress_dlg, err=str(res.error), notices=tuple(pending_ui_notices)):
+                        self._advance_manual_batch_queue()
+                        if not _is_stale():
+                            for nm in notices:
+                                self._show_resume_notice(nm)
+                                if d is not None:
+                                    try:
+                                        d.set_notice(self._translate_resume_notice(nm), raw_message=nm)
+                                    except Exception:
+                                        pass
+                            if d is not None:
+                                try:
+                                    if hasattr(d, "set_status_state"):
+                                        d.set_status_state("failed", err)
+                                    else:
+                                        d.lbl_status.config(text=f"{tr('status_failed')}: {err}")
+                                except Exception:
+                                    pass
+                        self._notify_task_state_changed()
+
+                    self._post_to_main(_finish_failed_http)
+
+        if not hasattr(self, "_live_worker_threads"):
+            self._live_worker_threads: set[threading.Thread] = set()
+
+        def _worker_entry():
+            try:
+                worker()
+            finally:
+                _release_active_worker()
+                with self._task_ctrl_lock:
+                    if hasattr(self, "_live_worker_threads"):
+                        self._live_worker_threads.discard(threading.current_thread())
+
+        th = threading.Thread(target=_worker_entry, daemon=True)
         with self._task_ctrl_lock:
             self.active_threads[task_id] = th
+            self._live_worker_threads.add(th)
         th.start()
+        return True
 
     def _is_blocking_modal_open(self) -> bool:
         if getattr(self, "_blocking_modal_depth", 0) > 0:
@@ -8929,7 +9236,9 @@ class IDMGUIApp:
                 pass
             return
         with self._main_cb_lock:
-            has_backlog = bool(self._main_cb_queue)
+            has_backlog = bool(self._main_cb_queue) or (
+                time.monotonic() < getattr(self, "_no_mainloop_until", 0.0)
+            )
             if has_backlog:
                 if len(self._main_cb_queue) == self._main_cb_queue.maxlen:
                     import logging
@@ -8953,8 +9262,10 @@ class IDMGUIApp:
                         pass
 
             self.root.after(0, _run)
-        except Exception:
+        except Exception as exc:
             with self._main_cb_lock:
+                if isinstance(exc, RuntimeError) and "main loop" in str(exc).lower():
+                    self._no_mainloop_until = time.monotonic() + 2.5
                 if len(self._main_cb_queue) == self._main_cb_queue.maxlen:
                     import logging
                     logging.getLogger(__name__).warning("Main-thread callback fallback queue full; dropping oldest callback")
@@ -9359,22 +9670,34 @@ class IDMGUIApp:
 
     def on_double_click_item(self, event=None):
         tids = self._get_selected_task_ids()
+        if not tids:
+            return
         if len(tids) > 1:
-            tasks = [self.queue.get_task(t) for t in tids]
-            valid = [t for t in tasks if t is not None]
+            valid = [self.queue.get_task(t) for t in tids]
+            valid = [t for t in valid if t is not None]
+            if any(t.status == TaskStatus.DOWNLOADING for t in valid):
+                self.toggle_details_for_selection(event)
+                return
             if any(t.status == TaskStatus.QUEUED for t in valid):
                 self.start_selected()
                 return
-        tid = self._get_selected_task_id()
-        if tid:
-            task = self.queue.get_task(tid)
-            if task and task.status == TaskStatus.QUEUED:
-                self.resume_task_by_id(tid)
+            if any(t.status in (TaskStatus.PAUSED, TaskStatus.FAILED, TaskStatus.CANCELLED) for t in valid):
+                self.resume_selected()
                 return
-            if task and task.status == TaskStatus.COMPLETED and os.path.exists(task.output_path):
-                os.startfile(task.output_path)
-            else:
-                self.open_selected_folder()
+        tid = tids[0]
+        task = self.queue.get_task(tid)
+        if not task:
+            return
+        if task.status == TaskStatus.COMPLETED:
+            self.open_selected_file()
+        elif task.status == TaskStatus.QUEUED:
+            self.resume_task_by_id(tid)
+            self._sync_contextual_toolbar()
+        elif task.status in (TaskStatus.PAUSED, TaskStatus.FAILED, TaskStatus.CANCELLED):
+            self.resume_task_by_id(tid)
+            self._sync_contextual_toolbar()
+        elif task.status == TaskStatus.DOWNLOADING:
+            self.toggle_details_for_selection(event)
 
     def show_about(self):
         messagebox.showinfo(
@@ -9401,22 +9724,43 @@ class IDMGUIApp:
         for cand_tid in to_start:
             self.resume_task_by_id(cand_tid)
 
-    def start_all_queued(self, max_concurrent: Optional[int] = None):
-        """Starts queued tasks manually, capped at max_concurrent (default 3) simultaneous downloads."""
+    def _start_batch_tasks(
+        self,
+        candidate_statuses: tuple[TaskStatus, ...],
+        max_concurrent: Optional[int] = None,
+    ):
         with self._task_ctrl_lock:
             cap = max(1, int(max_concurrent or getattr(self, "_manual_batch_max_concurrent", 3) or 3))
             self._manual_batch_max_concurrent = cap
-            queued_tasks = self.queue.list_tasks(status=TaskStatus.QUEUED)
-            active_now = sum(1 for t in self.queue.list_tasks() if t.status == TaskStatus.DOWNLOADING)
+            all_tasks = self.queue.list_tasks()
+            candidates = [t for t in all_tasks if t.status in candidate_statuses]
+            if not candidates:
+                self._sync_contextual_toolbar()
+                return
+            active_now = sum(1 for t in all_tasks if t.status == TaskStatus.DOWNLOADING)
             slots = max(0, cap - active_now)
-            immediate = [t.task_id for t in queued_tasks[:slots]]
-            overflow = [t.task_id for t in queued_tasks[slots:]]
-            for tid in overflow:
-                if tid not in self._manual_batch_queue:
-                    self._manual_batch_queue.append(tid)
+            immediate = [t.task_id for t in candidates[:slots]]
+            overflow = candidates[slots:]
+            for t_ov in overflow:
+                t_ov.status = TaskStatus.QUEUED
+                t_ov.error = None
+                if t_ov.task_id not in self._manual_batch_queue:
+                    self._manual_batch_queue.append(t_ov.task_id)
+            total_count = len(candidates)
+            waiting_count = len(overflow)
+        started_count = 0
         for tid in immediate:
-            self.resume_task_by_id(tid)
+            if self.resume_task_by_id(tid) is not False:
+                started_count += 1
+        if waiting_count > 0:
+            actual_waiting = max(0, total_count - started_count)
+            self._show_resume_notice(f"Started {started_count} of {total_count}, {actual_waiting} waiting")
+        self._persist_queue(force=True)
         self._sync_contextual_toolbar()
+
+    def start_all_queued(self, max_concurrent: Optional[int] = None):
+        """Starts queued tasks manually, capped at max_concurrent (default 3) simultaneous downloads."""
+        self._start_batch_tasks((TaskStatus.QUEUED,), max_concurrent=max_concurrent)
 
     def pause_all(self):
         with self._task_ctrl_lock:
@@ -9424,10 +9768,12 @@ class IDMGUIApp:
         for task in self.queue.list_tasks(status=TaskStatus.DOWNLOADING):
             self.pause_task_by_id(task.task_id)
 
-    def resume_all(self):
-        for task in self.queue.list_tasks():
-            if task.status in (TaskStatus.PAUSED, TaskStatus.QUEUED):
-                self.resume_task_by_id(task.task_id)
+    def resume_all(self, max_concurrent: Optional[int] = None):
+        """Resumes/starts Paused, Queued, Failed, and Cancelled tasks respecting batch concurrency cap (3)."""
+        self._start_batch_tasks(
+            (TaskStatus.PAUSED, TaskStatus.QUEUED, TaskStatus.FAILED, TaskStatus.CANCELLED),
+            max_concurrent=max_concurrent,
+        )
 
     def stop_all(self):
         self.pause_all()
@@ -9945,13 +10291,18 @@ class IDMGUIApp:
                 except Exception:
                     pass
         if not was_shutting_down:
+            threads_to_join = set()
             if hasattr(self, "active_threads"):
-                for th in list(self.active_threads.values()):
-                    try:
-                        if th is not None and th.is_alive() and th is not threading.current_thread():
-                            th.join(timeout=1.5)
-                    except Exception:
-                        pass
+                threads_to_join.update(t for t in self.active_threads.values() if t is not None)
+            if hasattr(self, "_live_worker_threads"):
+                with self._task_ctrl_lock:
+                    threads_to_join.update(self._live_worker_threads)
+            for th in list(threads_to_join):
+                try:
+                    if th is not None and th.is_alive() and th is not threading.current_thread():
+                        th.join(timeout=1.5)
+                except Exception:
+                    pass
             self._persist_queue(force=True)
         self._cancel_resize_settle()
         self._cancel_resize_watchdog()
@@ -10035,10 +10386,14 @@ class IDMGUIApp:
         if w <= 1 or h <= 1:
             return
         try:
-            if self.root.state() == "iconic":
+            cur_win_state = self.root.state()
+            if cur_win_state == "iconic":
                 return
         except Exception:
-            pass
+            cur_win_state = "normal"
+        prev_win_state = getattr(self, "_last_win_state", cur_win_state)
+        self._last_win_state = cur_win_state
+        state_transitioned = cur_win_state != prev_win_state
         dims = (w, h)
         if not getattr(self, "_resize_overlay_armed", False):
             self._last_root_dims = dims
@@ -10051,6 +10406,9 @@ class IDMGUIApp:
             return
         self._last_root_dims = dims
         self._last_configure_ts = time.monotonic()
+        if state_transitioned:
+            self._state_transition_ts = self._last_configure_ts
+        in_zoom_restore = (self._last_configure_ts - float(getattr(self, "_state_transition_ts", 0.0) or 0.0)) < 0.32
         if self._in_native_sizemove and self._is_lbutton_down():
             self._drag_had_lbutton = True
 
@@ -10071,7 +10429,8 @@ class IDMGUIApp:
             except Exception:
                 pass
         elif not self._in_native_sizemove:
-            self._resize_settle_id = self.root.after(125, self._finish_window_resize)
+            settle_delay = 40 if in_zoom_restore else 125
+            self._resize_settle_id = self.root.after(settle_delay, self._finish_window_resize)
         else:
             self._schedule_resize_exit_poll()
         self._schedule_resize_watchdog()
@@ -10499,6 +10858,7 @@ class IDMGUIApp:
                 ),
                 (self.btn_delete, tr("tip_delete", lang=norm_lang)),
                 (self.btn_clean, tr("tip_clear", lang=norm_lang)),
+                (self.btn_start_all_queued, tr("tip_start_all", lang=norm_lang)),
             ]
 
         _step("header_and_toolbar", _upd_header_and_toolbar)

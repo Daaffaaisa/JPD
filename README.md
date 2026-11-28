@@ -32,10 +32,22 @@ Atau via terminal:
 uv run idm-gui
 ```
 Fitur GUI:
-- **Toolbar**: ➕ Add URL, ▶ Resume, ⏸ Pause, 🗑 Delete, 📁 Open Folder.
+- **Toolbar**: ➕ Add URL, ⏸/▶ Pause/Resume/Start, 🗑 Remove, Bersihkan selesai (`Clear finished (N)`), dan Mulai semua (`Start all (N)`).
 - **Tabel Unduhan**: Nama file, Ukuran, Status, Persentase Progress, Transfer Rate (Speed/s), dan URL.
 - **Kategori**: All Downloads, Compressed, Documents, Programs, Video, Finished, Unfinished.
-- **Add URL Dialog**: Input URL dengan clipboard auto-detection, browse lokasi simpan, dan pemilihan koneksi paralel (1-16 bagian).
+- **Add URL Dialog**: Input URL dengan clipboard auto-detection, browse lokasi simpan, dan pemilihan koneksi paralel (8/16/24/32 bagian).
+
+### Pintasan Keyboard & Interaksi Tabel
+| Tombol / Aksi | Perilaku pada Tabel Unduhan |
+|---|---|
+| `Space` | `Pause` / `Resume` / `Start` sesuai aturan toolbar kontekstual (termasuk seleksi banyak/campuran) |
+| `Enter` / Klik dua kali (`Completed`) | Membuka berkas hasil unduhan |
+| `Enter` / Klik dua kali (`Queued`) | Memulai unduhan (`Start`) |
+| `Enter` / Klik dua kali (`Paused` / `Failed`) | Melanjutkan / mencoba ulang unduhan (`Resume` / `Retry`) |
+| `Enter` / Klik dua kali (`Downloading`) | Membuka atau menutup panel `Details` (tidak membuka folder) |
+| `Delete` | Menghapus unduhan terpilih dari daftar |
+| `Ctrl+A` / `Esc` | Memilih semua baris / menghapus seleksi & menutup panel `Details` |
+| `Ctrl+N` / `Ctrl+,` | Membuka dialog *New download* / *Settings* |
 
 ### 2. Pasang Ekstensi Browser (Chrome / Edge / Firefox)
 1. Daftarkan host ke Windows Registry dengan mengklik dua kali:
