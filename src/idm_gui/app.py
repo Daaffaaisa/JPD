@@ -17,6 +17,17 @@ from tkinter import ttk, messagebox, filedialog
 import tkinter.font as tkfont
 
 from idm_core.engine import DownloadEngine, DownloadResult
+from idm_core.security import (
+    DANGEROUS_EXEC_EXTS,
+    DOCUMENT_OR_MEDIA_DECOY_EXTS,
+    RISKY_SCRIPT_OR_SHORTCUT_EXTS,
+    InvalidDownloadUrlError,
+    UnsafePathError,
+    detect_download_category,
+    resolve_safe_output_path,
+    sanitize_client_filename,
+    validate_download_url,
+)
 from idm_scheduler.queue import DownloadQueue, DownloadTask, TaskStatus
 from idm_server.server import LocalDownloadServer
 from idm_gui.dialogs import (
@@ -5760,7 +5771,7 @@ class IDMGUIApp:
             try:
                 idx = sys.argv.index("--url")
                 if idx + 1 < len(sys.argv):
-                    u_val = sys.argv[idx + 1]
+                    u_val = validate_download_url(sys.argv[idx + 1])
                     t_val = ""
                     r_val = ""
                     if "--title" in sys.argv:
@@ -5770,19 +5781,28 @@ class IDMGUIApp:
                     if "--referer" in sys.argv:
                         r_idx = sys.argv.index("--referer")
                         if r_idx + 1 < len(sys.argv):
-                            r_val = sys.argv[r_idx + 1]
+                            try:
+                                r_val = validate_download_url(sys.argv[r_idx + 1])
+                            except InvalidDownloadUrlError:
+                                r_val = ""
                     # Keep main dashboard window silently in tray, only display the download info dialog!
                     self.root.withdraw()
+
                     def _trigger_incoming():
                         category = self._detect_category(u_val, t_val)
                         save_dir = self.settings.get_category_path(category)
                         clean_fname = self._get_clean_title_with_ext(u_val, t_val, category)
-                        t_id = self.queue.add_task(url=u_val, output_path=os.path.join(save_dir, clean_fname))
-                        self._on_server_task_added(t_id, {
-                            "url": u_val,
-                            "title": t_val,
-                            "referer": r_val,
-                        })
+                        safe_out = resolve_safe_output_path(save_dir, clean_fname)
+                        t_id = self.queue.add_task(url=u_val, output_path=safe_out)
+                        self._on_server_task_added(
+                            t_id,
+                            {
+                                "url": u_val,
+                                "title": clean_fname if t_val else "",
+                                "referer": r_val,
+                            },
+                        )
+
                     self.root.after(30, _trigger_incoming)
             except Exception:
                 pass
@@ -5819,98 +5839,34 @@ class IDMGUIApp:
             pass
 
     def _detect_category(self, url: str, title: str) -> str:
-        lower = (url + " " + title).lower()
-        if any(x in lower for x in ["video", ".mp4", ".mkv", ".webm", ".avi", ".flv", "youtube.com", "youtu.be", "googlevideo", "vimeo", "tiktok.com", "tiktokcdn"]):
-            return "Video"
-        elif any(x in lower for x in [".mp3", ".m4a", ".wav", ".flac", ".aac", "audio"]):
-            return "Musik"
-        elif any(x in lower for x in [".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".svg", ".ico", ".avif", "image", "photo", "foto", "picture"]):
-            return "Gambar"
-        elif any(x in lower for x in [".zip", ".rar", ".7z", ".tar", ".gz"]):
-            return "Berkas Terkompresi"
-        elif any(x in lower for x in [".exe", ".msi", ".iso"]):
-            return "Program"
-        elif any(x in lower for x in [".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt"]):
-            return "Dokumen"
-        return "Umum"
+        return detect_download_category(url, title)
 
     def _get_clean_title_with_ext(self, url: str, title: str, category: str) -> str:
-        clean = (title or "").strip()
-        common_exts = {
-            "jpg", "jpeg", "png", "webp", "gif", "bmp", "svg", "avif", "ico",
-            "mp4", "mkv", "webm", "avi", "mov", "flv",
-            "mp3", "m4a", "wav", "flac", "aac", "ogg",
-            "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt",
-            "zip", "rar", "7z", "tar", "gz",
-            "exe", "msi", "iso", "bin",
-        }
-        script_endpoint_exts = {"php", "asp", "aspx", "jsp", "jspx", "cgi", "do", "action", "cfm"}
-        if "." in clean:
-            ext_part = clean.rsplit(".", 1)[-1].lower()
-            if ext_part in common_exts:
-                return clean
-            if ext_part in script_endpoint_exts:
-                clean = clean.rsplit(".", 1)[0]
-
-        fallback_map = {
-            "Gambar": ".jpg",
-            "Video": ".mp4",
-            "Musik": ".mp3",
-            "Dokumen": ".pdf",
-            "Berkas Terkompresi": ".zip",
-            "Program": ".exe",
-        }
-
-        # For stream and social video URLs, default to .mp4 matching merge_output_format
-        is_stream = any(d in url for d in ["youtube.com", "youtu.be", "tiktok.com", "vimeo.com", "googlevideo", "tiktokcdn"])
-        if is_stream:
-            ext = fallback_map.get(category, ".mp4")
-            base = clean or "video"
-            return f"{base}{ext}"
-
-        # Fast local URL path parsing (0ms overhead, no synchronous HTTP blocking!)
-        try:
-            parsed = urllib.parse.urlparse(url)
-            path_base = urllib.parse.unquote(os.path.basename(parsed.path))
-            if path_base and "." in path_base:
-                ext_cand = path_base.rsplit(".", 1)[-1].lower()
-                if ext_cand in common_exts:
-                    base = clean or path_base.rsplit(".", 1)[0]
-                    return f"{base}.{ext_cand}"
-                if ext_cand in script_endpoint_exts and not clean:
-                    clean = path_base.rsplit(".", 1)[0]
-        except Exception:
-            pass
-
-        if category in fallback_map:
-            ext = fallback_map[category]
-            base = clean or "download"
-            return f"{base}{ext}"
-
-        # Unknown extension (e.g. download.php / extensionless URL): return base without fake .bin
-        return clean or "download"
+        return sanitize_client_filename(title, url=url, category=category)
 
     def _check_file_security(self, filename: str) -> tuple[bool, str]:
-        """Detects double-extension scams (e.g. invoice.pdf.exe) and high-risk scripts."""
-        lower = filename.lower()
+        """Detects double-extension scams (e.g. invoice.pdf.exe) and high-risk auto-exec/script extensions."""
+        lower = (filename or "").lower()
         parts = lower.split(".")
         if len(parts) >= 3:
             last_ext = parts[-1]
             penultimate_ext = parts[-2]
-            executable_exts = {"exe", "scr", "vbs", "bat", "cmd", "pif", "hta", "jar", "ps1"}
-            document_image_exts = {"pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "jpg", "jpeg", "png", "mp4", "mp3", "zip"}
-            if last_ext in executable_exts and penultimate_ext in document_image_exts:
+            if last_ext in DANGEROUS_EXEC_EXTS and penultimate_ext in DOCUMENT_OR_MEDIA_DECOY_EXTS:
                 return True, tr("sec_warn_double_ext", penultimate_ext=penultimate_ext, last_ext=last_ext)
 
-        dangerous_scripts = {"vbs", "scr", "pif", "hta"}
-        if len(parts) >= 2 and parts[-1] in dangerous_scripts:
+        if len(parts) >= 2 and parts[-1] in RISKY_SCRIPT_OR_SHORTCUT_EXTS:
             return True, tr("sec_warn_risky_ext", ext=parts[-1])
 
         return False, ""
 
     def _on_server_task_added(self, task_id: str, payload: dict):
+        try:
+            url = validate_download_url(payload.get("url", ""))
+        except InvalidDownloadUrlError:
+            self.queue.delete_task(task_id)
+            return
+
         parts = int(payload.get("parts", settings.get_max_connections()))
-        url = payload.get("url", "")
         title = payload.get("title", "")
         auto_start = payload.get("auto_start", False)
         referer = payload.get("referer", "")
@@ -5952,7 +5908,11 @@ class IDMGUIApp:
             category = self._detect_category(url, incoming_title)
             clean_title = self._get_clean_title_with_ext(url, incoming_title, category)
             remembered_dir = settings.get_category_path(category)
-            task.output_path = os.path.join(remembered_dir, clean_title)
+            try:
+                task.output_path = resolve_safe_output_path(remembered_dir, clean_title)
+            except UnsafePathError:
+                self.queue.delete_task(task_id)
+                return
 
             # Check file safety
             is_suspicious, sec_warning = self._check_file_security(clean_title)
@@ -6057,7 +6017,7 @@ class IDMGUIApp:
 
                 threading.Thread(target=probe_incoming_worker, daemon=True).start()
 
-        self.root.after(50, handle_incoming)
+        self._post_to_main(lambda: self.root.after(50, handle_incoming))
 
     def _build_tray_menu(self):
         try:
@@ -8721,12 +8681,12 @@ class IDMGUIApp:
             threading.Thread(target=probe_worker, daemon=True).start()
 
     def start_download(self, url: str, folder: str, parts: Optional[int] = None):
-        parsed = urllib.parse.urlparse(url)
-        fname = os.path.basename(parsed.path) or "downloaded_file.bin"
-        out_path = os.path.join(folder, fname)
+        clean_url = validate_download_url(url)
+        fname = sanitize_client_filename("", url=clean_url, default_stem="downloaded_file.bin")
+        out_path = resolve_safe_output_path(folder, fname)
 
         active_parts = parts or settings.get_max_connections()
-        task_id = self.queue.add_task(url=url, output_path=out_path)
+        task_id = self.queue.add_task(url=clean_url, output_path=out_path)
         task = self.queue.get_task(task_id)
         if task:
             task.status = TaskStatus.QUEUED
@@ -11569,14 +11529,21 @@ class IDMGUIApp:
             )
         if target_path and os.path.exists(target_path):
             with open(target_path, "r", encoding="utf-8") as f:
-                lines = [l.strip() for l in f if l.strip().startswith("http")]
+                raw_lines = [l.strip() for l in f if l.strip()]
             added_tids: list[str] = []
-            for u in lines:
-                parsed = urllib.parse.urlparse(u)
-                fname = os.path.basename(parsed.path) or "downloaded_file.bin"
-                category = self._detect_category(u, fname)
+            for raw_u in raw_lines:
+                try:
+                    u = validate_download_url(raw_u)
+                except InvalidDownloadUrlError:
+                    continue
+                fname_seed = sanitize_client_filename("", url=u, default_stem="downloaded_file.bin")
+                category = self._detect_category(u, fname_seed)
+                fname = sanitize_client_filename("", url=u, category=category, default_stem="downloaded_file.bin")
                 folder = settings.get_category_path(category)
-                out_path = os.path.join(folder, fname)
+                try:
+                    out_path = resolve_safe_output_path(folder, fname)
+                except UnsafePathError:
+                    continue
                 tid = self.queue.add_task(url=u, output_path=out_path)
                 t_obj = self.queue.get_task(tid)
                 if t_obj:

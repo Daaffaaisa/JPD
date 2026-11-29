@@ -38,6 +38,13 @@ if sys.platform == "win32":
             except Exception:
                 pass
 
+from idm_core.security import (
+    InvalidDownloadUrlError,
+    UnsafePathError,
+    parse_protocol_invocation,
+    sanitize_client_filename,
+    validate_download_url,
+)
 from idm_gui.app import main
 
 
@@ -51,6 +58,35 @@ def handle_native_messaging():
         payload = json.loads(sys.stdin.buffer.read(msg_len).decode("utf-8"))
     except Exception:
         return
+
+    if not isinstance(payload, dict):
+        sys.exit(0)
+    try:
+        clean_url = validate_download_url(payload.get("url"))
+    except InvalidDownloadUrlError as exc:
+        try:
+            err_resp = json.dumps({"status": "error", "error": str(exc)}).encode("utf-8")
+            sys.stdout.buffer.write(struct.pack("<I", len(err_resp)))
+            sys.stdout.buffer.write(err_resp)
+            sys.stdout.buffer.flush()
+        except Exception:
+            pass
+        sys.exit(0)
+
+    raw_title = payload.get("title")
+    clean_title = sanitize_client_filename(raw_title, url=clean_url) if raw_title else ""
+    raw_ref = payload.get("referer") or ""
+    clean_ref = ""
+    if raw_ref:
+        try:
+            clean_ref = validate_download_url(raw_ref)
+        except InvalidDownloadUrlError:
+            clean_ref = ""
+
+    clean_payload = dict(payload)
+    clean_payload.pop("folder", None)
+    clean_payload["url"] = clean_url
+    clean_payload["title"] = clean_title
 
     # Immediately write success response to browser
     try:
@@ -66,7 +102,7 @@ def handle_native_messaging():
     try:
         req = urllib.request.Request(
             "http://127.0.0.1:19900/api/download",
-            data=json.dumps(payload).encode("utf-8"),
+            data=json.dumps(clean_payload).encode("utf-8"),
             headers={"Content-Type": "application/json"},
         )
         with urllib.request.urlopen(req, timeout=1.0) as r:
@@ -83,12 +119,11 @@ def handle_native_messaging():
         else:
             cmd = [exe_path]
 
-        if payload.get("url"):
-            cmd.extend(["--url", payload["url"]])
-        if payload.get("title"):
-            cmd.extend(["--title", payload["title"]])
-        if payload.get("referer"):
-            cmd.extend(["--referer", payload["referer"]])
+        cmd.extend(["--url", clean_url])
+        if clean_title:
+            cmd.extend(["--title", clean_title])
+        if clean_ref:
+            cmd.extend(["--referer", clean_ref])
 
         DETACHED = 0x00000008 if sys.platform == "win32" else 0
         try:
@@ -103,15 +138,10 @@ if __name__ == "__main__":
     # Check if launched via custom protocol scheme: justpressdownload://download?url=...
     if len(sys.argv) > 1 and sys.argv[1].startswith("justpressdownload://"):
         try:
-            import urllib.parse
-            parsed = urllib.parse.urlparse(sys.argv[1])
-            params = urllib.parse.parse_qs(parsed.query)
-            target_url = params.get("url", [""])[0]
-            target_title = params.get("title", [""])[0]
-            target_referer = params.get("referer", [""])[0]
+            target_url, target_title, target_referer = parse_protocol_invocation(sys.argv[1])
             sys.argv = [sys.argv[0], "--url", target_url, "--title", target_title, "--referer", target_referer]
-        except Exception:
-            pass
+        except (InvalidDownloadUrlError, UnsafePathError):
+            sys.exit(1)
 
     # Check if launched by browser Native Messaging (e.g. chrome-extension://...)
     if len(sys.argv) > 1 and ("chrome-extension://" in sys.argv[1] or sys.argv[1].endswith(".json")):
@@ -127,15 +157,21 @@ if __name__ == "__main__":
             if "--url" in sys.argv:
                 try:
                     u_idx = sys.argv.index("--url")
-                    u_val = sys.argv[u_idx + 1] if u_idx + 1 < len(sys.argv) else ""
+                    u_val = validate_download_url(sys.argv[u_idx + 1] if u_idx + 1 < len(sys.argv) else "")
                     t_val = ""
                     r_val = ""
                     if "--title" in sys.argv:
                         t_idx = sys.argv.index("--title")
-                        t_val = sys.argv[t_idx + 1] if t_idx + 1 < len(sys.argv) else ""
+                        raw_tv = sys.argv[t_idx + 1] if t_idx + 1 < len(sys.argv) else ""
+                        t_val = sanitize_client_filename(raw_tv, url=u_val) if raw_tv else ""
                     if "--referer" in sys.argv:
                         r_idx = sys.argv.index("--referer")
-                        r_val = sys.argv[r_idx + 1] if r_idx + 1 < len(sys.argv) else ""
+                        raw_rv = sys.argv[r_idx + 1] if r_idx + 1 < len(sys.argv) else ""
+                        if raw_rv:
+                            try:
+                                r_val = validate_download_url(raw_rv)
+                            except InvalidDownloadUrlError:
+                                r_val = ""
                     req = urllib.request.Request(
                         "http://127.0.0.1:19900/api/download",
                         data=json.dumps({"url": u_val, "title": t_val, "referer": r_val}).encode("utf-8"),

@@ -7,6 +7,14 @@ from typing import Optional
 import requests
 
 from idm_core.engine import DownloadEngine
+from idm_core.security import (
+    InvalidDownloadUrlError,
+    UnsafePathError,
+    resolve_safe_output_path,
+    sanitize_client_filename,
+    validate_cli_output_path,
+    validate_download_url,
+)
 from idm_media.parser import StreamParser
 from idm_media.muxer import StreamMuxer
 from idm_broker.broker import NativeMessageBroker
@@ -38,20 +46,27 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def default_filename_from_url(url: str) -> str:
-    parsed = urllib.parse.urlparse(url)
-    name = os.path.basename(parsed.path)
-    return name if name else "downloaded_file.bin"
+    return sanitize_client_filename("", url=url, default_stem="downloaded_file.bin")
 
 
 def handle_download(url: str, output: Optional[str], parts: int) -> int:
+    try:
+        clean_url = validate_download_url(url)
+        if output:
+            out_path = validate_cli_output_path(output)
+        else:
+            out_path = resolve_safe_output_path(os.getcwd(), default_filename_from_url(clean_url))
+    except (InvalidDownloadUrlError, UnsafePathError) as exc:
+        print(f"[-] Security validation failed: {exc}")
+        return 1
+
     engine = DownloadEngine()
-    out_path = output or default_filename_from_url(url)
-    
-    print(f"[*] Probing {url} ...")
-    size, range_ok = engine.probe(url)
+
+    print(f"[*] Probing {clean_url} ...")
+    size, range_ok = engine.probe(clean_url)
     print(f"[*] Size: {size} bytes | HTTP Range Support: {range_ok} | Connections: {parts if range_ok else 1}")
 
-    result = engine.download(url, out_path, num_parts=parts)
+    result = engine.download(clean_url, out_path, num_parts=parts)
     if result.success:
         print(f"[+] Download complete: {result.output_path} ({result.bytes_downloaded} bytes)")
         return 0
@@ -61,17 +76,29 @@ def handle_download(url: str, output: Optional[str], parts: int) -> int:
 
 
 def handle_stream(url: str, output: Optional[str]) -> int:
-    out_path = output or "stream_output.ts"
-    print(f"[*] Fetching stream manifest from {url} ...")
-    
-    resp = requests.get(url, timeout=15)
+    try:
+        clean_url = validate_download_url(url)
+        if output:
+            out_path = validate_cli_output_path(output)
+        else:
+            out_path = resolve_safe_output_path(
+                os.getcwd(),
+                sanitize_client_filename("", url=clean_url, default_stem="stream_output.ts"),
+            )
+    except (InvalidDownloadUrlError, UnsafePathError) as exc:
+        print(f"[-] Security validation failed: {exc}")
+        return 1
+
+    print(f"[*] Fetching stream manifest from {clean_url} ...")
+
+    resp = requests.get(clean_url, timeout=15)
     resp.raise_for_status()
     manifest_text = resp.text
 
-    if ".mpd" in url.lower():
-        segments = StreamParser.parse_mpd(manifest_text, base_url=url)
+    if ".mpd" in clean_url.lower():
+        segments = StreamParser.parse_mpd(manifest_text, base_url=clean_url)
     else:
-        segments = StreamParser.parse_m3u8(manifest_text, base_url=url)
+        segments = StreamParser.parse_m3u8(manifest_text, base_url=clean_url)
 
     if not segments:
         print("[-] No media segments found in manifest.")

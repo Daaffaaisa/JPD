@@ -3,6 +3,15 @@ import struct
 import sys
 from typing import Any, BinaryIO, Optional
 
+from idm_core.security import (
+    InvalidDownloadUrlError,
+    UnsafePathError,
+    detect_download_category,
+    resolve_safe_output_path,
+    sanitize_client_filename,
+    validate_download_url,
+)
+
 
 class NativeMessageBroker:
     """Handles Chrome/Firefox Native Messaging protocol (length-prefixed JSON stdio)."""
@@ -43,12 +52,30 @@ class NativeMessageBroker:
             return {"status": "ok", "message": "pong"}
 
         if action == "download":
-            url = cmd.get("url")
-            output = cmd.get("output", "")
-            if not url:
-                return {"status": "error", "error": "Missing url"}
+            try:
+                url = validate_download_url(cmd.get("url"))
+            except InvalidDownloadUrlError as exc:
+                return {"status": "error", "error": str(exc)}
+
+            # Never accept client directory paths; extract safe filename inside configured category directory
+            raw_name = cmd.get("title") or cmd.get("output") or ""
+            category = detect_download_category(url, str(raw_name))
+            clean_name = sanitize_client_filename(
+                raw_name,
+                url=url,
+                category=category,
+                default_stem="downloaded_file.bin",
+            )
+            try:
+                from idm_gui.settings import settings
+
+                cat_dir = settings.get_category_path(category)
+                safe_out = resolve_safe_output_path(cat_dir, clean_name)
+            except UnsafePathError as exc:
+                return {"status": "error", "error": str(exc)}
+
             if queue is not None:
-                task_id = queue.add_task(url=url, output_path=output)
+                task_id = queue.add_task(url=url, output_path=safe_out)
                 return {"status": "ok", "taskId": task_id}
             return {"status": "ok", "message": f"Queued {url}"}
 

@@ -5,6 +5,14 @@ from http.server import HTTPServer, BaseHTTPRequestHandler
 from typing import Any, Callable, Optional
 import urllib.parse
 
+from idm_core.security import (
+    InvalidDownloadUrlError,
+    UnsafePathError,
+    detect_download_category,
+    resolve_safe_output_path,
+    sanitize_client_filename,
+    validate_download_url,
+)
 from idm_scheduler.queue import DownloadQueue
 
 
@@ -87,25 +95,45 @@ class LocalServerHandler(BaseHTTPRequestHandler):
 
         if path == "/api/download":
             content_len = int(self.headers.get("Content-Length", 0))
-            body = self.rfile.read(content_len).decode("utf-8")
+            body = self.rfile.read(content_len).decode("utf-8", errors="replace")
             try:
                 payload = json.loads(body)
             except Exception:
                 payload = {}
+            if not isinstance(payload, dict):
+                payload = {}
 
-            url = payload.get("url")
-            if not url:
+            try:
+                url = validate_download_url(payload.get("url"))
+            except InvalidDownloadUrlError as exc:
                 self.send_response(400)
                 self.send_header("Content-Type", "application/json")
                 self._send_cors_headers()
                 self.end_headers()
-                self.wfile.write(json.dumps({"status": "error", "message": "Missing url"}).encode("utf-8"))
+                self.wfile.write(json.dumps({"status": "error", "message": str(exc)}).encode("utf-8"))
                 return
 
-            # Determine destination path
-            title = payload.get("title") or "download.bin"
-            folder = payload.get("folder") or os.path.join(os.path.expanduser("~"), "Downloads")
-            out_path = os.path.join(folder, title)
+            # Never trust client-supplied 'folder'; resolve strictly inside configured category folder
+            raw_title = payload.get("title")
+            category = detect_download_category(url, str(raw_title or ""))
+            clean_title = sanitize_client_filename(raw_title, url=url, category=category)
+            try:
+                from idm_gui.settings import settings
+
+                cat_dir = settings.get_category_path(category)
+                out_path = resolve_safe_output_path(cat_dir, clean_title)
+            except UnsafePathError as exc:
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self._send_cors_headers()
+                self.end_headers()
+                self.wfile.write(json.dumps({"status": "error", "message": str(exc)}).encode("utf-8"))
+                return
+
+            clean_payload = dict(payload)
+            clean_payload.pop("folder", None)
+            clean_payload["url"] = url
+            clean_payload["title"] = clean_title if raw_title else ""
 
             task_id = "unknown"
             if self.queue:
@@ -113,7 +141,7 @@ class LocalServerHandler(BaseHTTPRequestHandler):
 
             if self.on_task_added:
                 try:
-                    self.on_task_added(task_id, payload)
+                    self.on_task_added(task_id, clean_payload)
                 except Exception:
                     pass
 
