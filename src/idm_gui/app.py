@@ -7094,6 +7094,8 @@ class IDMGUIApp:
             if "stream hd source cannot resume" in h_low:
                 return f"Stream HD source cannot resume, restarting: {detail_clean}" if is_en else f"Sumber Stream HD tidak bisa dilanjutkan, mengulang dari 0%: {_tx_reason(detail_clean)}"
 
+        if "fragmented stream cannot resume reliably" in low:
+            return tr("resume_notice_fragment_track_restart", lang=lang)
         if "stream hd source cannot resume" in low:
             return "Stream HD source cannot resume, restarting" if is_en else "Sumber Stream HD tidak bisa dilanjutkan, mengulang dari awal"
         if "file changed on server" in low:
@@ -8414,7 +8416,12 @@ class IDMGUIApp:
                 if prev_ev is not None:
                     prev_ev.set()
 
-        self._wait_worker_stop(prev_th, timeout_s=1.15, task_id=task_id)
+        wait_stop_s = (
+            min(8.5, float(getattr(self, "_stream_frag_drain_timeout_s", 8.0)) + 0.5)
+            if self._task_phases.get(task_id) == "draining"
+            else 1.15
+        )
+        self._wait_worker_stop(prev_th, timeout_s=wait_stop_s, task_id=task_id)
 
         queued_for_slot = False
         slot_tok = _pre_reserved_token
@@ -8553,7 +8560,12 @@ class IDMGUIApp:
 
                 if os.path.isdir(out_dir):
                     for f in os.listdir(out_dir):
-                        if f.startswith(target_base) and (f.endswith(".part") or f.endswith(".ytdl")):
+                        if f.startswith(f"{target_base}.") and (
+                            ".part" in f
+                            or f.endswith(".ytdl")
+                            or "-Frag" in f
+                            or (was_incomplete and f.startswith(f"{target_base}.f"))
+                        ):
                             p = os.path.join(out_dir, f)
                             if os.path.exists(p):
                                 os.remove(p)
@@ -8744,7 +8756,12 @@ class IDMGUIApp:
                 if prev_ev_chk is not None:
                     prev_ev_chk.set()
 
-        self._wait_worker_stop(prev_th_chk, timeout_s=1.15, task_id=task_id)
+        wait_prev_s = (
+            min(8.5, float(getattr(self, "_stream_frag_drain_timeout_s", 8.0)) + 0.5)
+            if self._task_phases.get(task_id) == "draining"
+            else 1.15
+        )
+        self._wait_worker_stop(prev_th_chk, timeout_s=wait_prev_s, task_id=task_id)
 
         with self._task_ctrl_lock:
             task = self.queue.get_task(task_id)
@@ -8945,10 +8962,19 @@ class IDMGUIApp:
                     task.resume_supported = True
                 prev_stream_bytes = int(task.bytes_downloaded or 0)
                 resumed_notice_emitted = False
+                drain_timeout_s = float(getattr(self, "_stream_frag_drain_timeout_s", 8.0))
+                frag_session = None
                 try:
                     import gc
                     import yt_dlp
                     from idm_core.engine import _format_resume_pct
+                    from idm_core.stream_fragment import (
+                        HONEST_FRAGMENT_RESTART_NOTICE,
+                        UNRELIABLE_FRAGMENT_REASON,
+                        StreamFragSession,
+                        inspect_and_prepare_stream_resume,
+                        stream_fragment_session,
+                    )
 
                     out_abs = os.path.abspath(task.output_path)
                     out_dir = os.path.dirname(out_abs)
@@ -8956,13 +8982,14 @@ class IDMGUIApp:
                     safe_stem = out_stem.replace("%", "%%")
                     os.makedirs(out_dir, exist_ok=True)
 
-                    def _cleanup_stream_parts():
+                    def _cleanup_stream_parts(*, keep_completed_tracks: bool = False):
                         if os.path.isdir(out_dir):
                             for stale_f in os.listdir(out_dir):
-                                if stale_f.startswith(out_stem) and (
+                                if stale_f.startswith(f"{out_stem}.") and (
                                     ".part" in stale_f
                                     or stale_f.endswith(".ytdl")
-                                    or stale_f.startswith(f"{out_stem}.f")
+                                    or "-Frag" in stale_f
+                                    or (not keep_completed_tracks and stale_f.startswith(f"{out_stem}.f"))
                                 ):
                                     try:
                                         os.remove(os.path.join(out_dir, stale_f))
@@ -8970,26 +8997,71 @@ class IDMGUIApp:
                                         pass
 
                     completed_tracks: dict[str, int] = {}
-                    if is_resuming_prior and os.path.isdir(out_dir):
-                        for ex_f in os.listdir(out_dir):
-                            if (
-                                ex_f.startswith(f"{out_stem}.f")
-                                and ".part" not in ex_f
-                                and not ex_f.endswith(".ytdl")
-                            ):
-                                ex_full = os.path.abspath(os.path.join(out_dir, ex_f))
-                                if os.path.isfile(ex_full):
-                                    try:
-                                        completed_tracks[ex_full] = os.path.getsize(ex_full)
-                                    except Exception:
-                                        pass
-                    if completed_tracks:
-                        prev_stream_bytes = max(prev_stream_bytes, sum(completed_tracks.values()))
+                    honest_track_restart = False
+                    if is_resuming_prior:
+                        prior_unreliable = getattr(task, "engine_resume_reason", None) == UNRELIABLE_FRAGMENT_REASON
+                        completed_tracks, honest_track_restart, unreliable_reason = inspect_and_prepare_stream_resume(
+                            out_dir,
+                            out_stem,
+                            force_unreliable=prior_unreliable,
+                        )
+                        task.engine_resume_reason = None
+                        if honest_track_restart:
+                            prev_stream_bytes = sum(completed_tracks.values())
+                            task.bytes_downloaded = prev_stream_bytes
+                            resumed_notice_emitted = True
+                            logger.warning(
+                                "Stream HD %s fragmented track unreliable (%s); keeping %d completed track(s) (%d B) and restarting incomplete track",
+                                task_id,
+                                unreliable_reason,
+                                len(completed_tracks),
+                                prev_stream_bytes,
+                            )
+                            notice_cb(HONEST_FRAGMENT_RESTART_NOTICE)
+                            if progress_dlg:
+                                dl_r = progress_dlg
+                                pb_r = prev_stream_bytes
+                                tb_r = int(task.total_bytes or 0)
+                                self._post_to_main(lambda b=pb_r, t=tb_r, dl=dl_r: dl.update_progress(b, t, 0.0))
+                        else:
+                            part_disk_bytes = 0
+                            if os.path.isdir(out_dir):
+                                for pf in os.listdir(out_dir):
+                                    if pf.startswith(f"{out_stem}.") and pf.endswith(".part") and "-Frag" not in pf:
+                                        pfull = os.path.join(out_dir, pf)
+                                        if os.path.isfile(pfull):
+                                            try:
+                                                part_disk_bytes += os.path.getsize(pfull)
+                                            except OSError:
+                                                pass
+                            on_disk_total_partial = sum(completed_tracks.values()) + part_disk_bytes
+                            if on_disk_total_partial > 0:
+                                prev_stream_bytes = on_disk_total_partial
+                                task.bytes_downloaded = max(int(task.bytes_downloaded or 0), on_disk_total_partial)
+                            elif completed_tracks:
+                                prev_stream_bytes = max(prev_stream_bytes, sum(completed_tracks.values()))
+
+                    def _on_drained_fragment_bytes(exact_track_bytes: int):
+                        total_drained = sum(completed_tracks.values()) + int(exact_track_bytes)
+                        task.bytes_downloaded = max(int(task.bytes_downloaded or 0), total_drained)
+                        if task.total_bytes and task.bytes_downloaded > task.total_bytes:
+                            task.total_bytes = task.bytes_downloaded
+
+                    frag_session = StreamFragSession(
+                        stop_event=stop_event,
+                        is_cancelled_fn=lambda: _is_stale() or task.status == TaskStatus.CANCELLED,
+                        drain_timeout_s=drain_timeout_s,
+                        abort_exc_cls=DownloadAborted,
+                        on_draining_start=lambda: phase_cb("draining"),
+                        on_drained_bytes=_on_drained_fragment_bytes,
+                    )
 
                     def ydl_hook(d):
                         nonlocal resumed_notice_emitted
-                        if stop_event.is_set() or _is_stale() or task.status in (TaskStatus.PAUSED, TaskStatus.CANCELLED):
+                        if frag_session.should_abort_in_hook(is_paused_status=(task.status == TaskStatus.PAUSED)):
                             raise DownloadAborted("Download stopped by user")
+                        if stop_event.is_set() or task.status == TaskStatus.PAUSED:
+                            return
 
                         cur_fn = os.path.abspath(d.get("filename") or "") if d.get("filename") else ""
                         done_other_bytes = sum(sz for fn, sz in completed_tracks.items() if fn != cur_fn)
@@ -9012,7 +9084,13 @@ class IDMGUIApp:
                                     logger.info("Resuming Stream HD %s from %s bytes", task_id, prev_stream_bytes)
                                     notice_cb("Resumed from partial stream")
 
-                            if is_resuming_prior and d.get("fragment_index") and not completed_tracks and cur_dl < prev_stream_bytes:
+                            if (
+                                is_resuming_prior
+                                and not honest_track_restart
+                                and d.get("fragment_index")
+                                and not completed_tracks
+                                and cur_dl < prev_stream_bytes
+                            ):
                                 candidate_dl = min(max(combined_tot, prev_stream_bytes + cur_dl), prev_stream_bytes + cur_dl)
                             else:
                                 candidate_dl = combined_dl
@@ -9078,8 +9156,9 @@ class IDMGUIApp:
                                 "best"
                             ),
                             "merge_output_format": "mp4",
-                            # Keep sequential (1) so yt-dlp FragmentFD never races ctx['fragment_index'] in .ytdl ahead of appended .part bytes on Pause/Resume
-                            "concurrent_fragment_downloads": 1,
+                            # 4x concurrent fragments backed by StreamFragSession draining pause & verified .ytdl/.part state
+                            "concurrent_fragment_downloads": 4,
+                            "socket_timeout": min(15.0, max(2.0, drain_timeout_s + 1.5)),
                             "buffersize": 1024 * 64,
                             "progress_hooks": [ydl_hook],
                             "postprocessor_hooks": [ydl_pp_hook],
@@ -9093,12 +9172,13 @@ class IDMGUIApp:
                             overwrites_flag=overwrites_flag,
                             strict_fragments=strict_fragments,
                         )
-                        with yt_dlp.YoutubeDL(opts) as ydl:
-                            info_res = ydl.extract_info(stream_url, download=True)
-                            in_merge = self._task_phases.get(task_id) == "merging"
-                            if (not in_merge and (stop_event.is_set() or task.status == TaskStatus.PAUSED)) or _is_stale() or task.status == TaskStatus.CANCELLED:
-                                raise DownloadAborted("Download stopped by user")
-                            return info_res, ydl.prepare_filename(info_res) if info_res else None
+                        with stream_fragment_session(frag_session):
+                            with yt_dlp.YoutubeDL(opts) as ydl:
+                                info_res = ydl.extract_info(stream_url, download=True)
+                                in_merge = self._task_phases.get(task_id) == "merging"
+                                if (not in_merge and (stop_event.is_set() or task.status == TaskStatus.PAUSED)) or _is_stale() or task.status == TaskStatus.CANCELLED:
+                                    raise DownloadAborted("Download stopped by user")
+                                return info_res, ydl.prepare_filename(info_res) if info_res else None
 
                     gc.collect()
                     try:
@@ -9114,7 +9194,7 @@ class IDMGUIApp:
                         if not is_resuming_prior or stop_event.is_set() or _is_stale() or task.status in (TaskStatus.PAUSED, TaskStatus.CANCELLED):
                             raise
                         logger.warning("Stream HD resume failed for %s (%s); restarting from 0%%", task_id, resume_exc)
-                        _cleanup_stream_parts()
+                        _cleanup_stream_parts(keep_completed_tracks=False)
                         completed_tracks.clear()
                         self._task_phases[task_id] = "downloading"
                         task.resume_supported = False
@@ -9144,18 +9224,33 @@ class IDMGUIApp:
                     self._on_download_complete(task, progress_dlg)
                 except DownloadAborted:
                     if self._task_gen.get(task_id) == my_gen:
+                        if (
+                            frag_session is not None
+                            and frag_session.draining_pause
+                            and frag_session.drain_consistent is False
+                            and task.status == TaskStatus.PAUSED
+                        ):
+                            task.engine_resume_reason = "fragmented_stream_unreliable"
+                        if self._task_phases.get(task_id) == "draining":
+                            self._task_phases[task_id] = "downloading"
                         _free_my_slot()
                         self.task_speeds[task_id] = 0.0
                         self._persist_queue(force=True)
-                        if task.status == TaskStatus.PAUSED and progress_dlg:
-                            def _mark_paused(d=progress_dlg):
-                                if _is_stale():
-                                    return
-                                if hasattr(d, "set_status_state"):
-                                    d.set_status_state("paused")
-                                else:
-                                    d.lbl_status.config(text=f"{tr('status_paused')}")
-                            self._enqueue_main_callback(_mark_paused)
+
+                        def _finish_paused_stream(d=progress_dlg):
+                            if not _is_stale():
+                                if task.status == TaskStatus.PAUSED and d is not None:
+                                    try:
+                                        if hasattr(d, "set_status_state"):
+                                            d.set_status_state("paused")
+                                        else:
+                                            d.lbl_status.config(text=f"{tr('status_paused')}")
+                                    except Exception:
+                                        pass
+                            self._advance_slot_scheduler()
+                            self._notify_task_state_changed()
+
+                        self._enqueue_main_callback(_finish_paused_stream)
                         _release_active_worker()
                         self._wake_main_callbacks()
                     return
