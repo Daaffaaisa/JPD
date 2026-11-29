@@ -476,27 +476,72 @@ def test_p0_step3_menu_tray_mixed_statuses_and_single_manual_slot_accounting(tmp
         )
         assert app.get_reserved_slot_count() == 3
 
-        # Paused item resumed while all 3 slots are full MUST queue for a free slot (never exceed cap)!
-        app.resume_task_by_id(batch_tids[0])
+        # Mass Resume (>1 selected: batch_tids[0] & batch_tids[1]) while all 3 slots are full MUST queue for free slots!
+        app.tree.selection_set((batch_tids[0], batch_tids[1]))
+        app._sync_contextual_toolbar(allow_animate=False)
+        app.resume_selected()
         app._tick_ui()
         root.update()
         assert app.queue.get_task(batch_tids[0]).status == TaskStatus.QUEUED
+        assert app.queue.get_task(batch_tids[1]).status == TaskStatus.QUEUED
         assert app.is_waiting_for_slot(batch_tids[0]) is True
+        assert app.is_waiting_for_slot(batch_tids[1]) is True
         assert app.get_reserved_slot_count() == 3
+
+        # Explicit single-item Resume (1 Paused item) and Retry (1 Failed item) ALWAYS run immediately AND count in slots!
+        tid_one_paused = app.queue.add_task(
+            f"http://127.0.0.1:{port}/one_paused.bin",
+            os.path.join(dl_dir, "one_paused.bin"),
+        )
+        tp1 = app.queue.get_task(tid_one_paused)
+        tp1.status = TaskStatus.PAUSED
+        tp1.total_bytes = len(payload)
+        tp1.resume_supported = False
+        tp1.probed_at = time.time()
+
+        tid_one_failed = app.queue.add_task(
+            f"http://127.0.0.1:{port}/one_failed.bin",
+            os.path.join(dl_dir, "one_failed.bin"),
+        )
+        tf1 = app.queue.get_task(tid_one_failed)
+        tf1.status = TaskStatus.FAILED
+        tf1.error = "Connection reset"
+        tf1.total_bytes = len(payload)
+        tf1.resume_supported = False
+        tf1.probed_at = time.time()
+        app._tick_ui()
+        root.update()
+
+        app.tree.selection_set((tid_one_paused,))
+        app._sync_contextual_toolbar(allow_animate=False)
+        assert app.btn_toggle_pause_resume.cget("text") == "Resume"
+        app.btn_toggle_pause_resume.command()
+        app._tick_ui()
+        root.update()
+        assert tp1.status == TaskStatus.DOWNLOADING
+        assert app.get_reserved_slot_count() == 4
+        assert app.queue.get_task(batch_tids[0]).status == TaskStatus.QUEUED  # batch still waits!
+
+        app.tree.selection_set((tid_one_failed,))
+        app._sync_contextual_toolbar(allow_animate=False)
+        assert app.btn_toggle_pause_resume.cget("text") == "Retry"
+        app.btn_toggle_pause_resume.command()
+        app._tick_ui()
+        root.update()
+        assert tf1.status == TaskStatus.DOWNLOADING
+        assert app.get_reserved_slot_count() == 5
+        assert app.queue.get_task(batch_tids[0]).status == TaskStatus.QUEUED  # batch still waits!
 
         # Speed up transfer so remaining active + queued items finish promptly -> slot count returns strictly to 0
         with lock:
             stats["first_byte_delay_s"] = 0.05
             stats["chunk_delay_s"] = 0.01
+        all_check_ids = batch_tids + [tid_one_paused, tid_one_failed]
         assert _pump_until(
             app,
-            lambda: all(
-                app.queue.get_task(tid).status in (TaskStatus.COMPLETED, TaskStatus.PAUSED)
-                for tid in batch_tids
-            ),
+            lambda: all(app.queue.get_task(tid).status == TaskStatus.COMPLETED for tid in all_check_ids),
             timeout_s=35.0,
         )
-        assert app.queue.get_task(batch_tids[0]).status == TaskStatus.COMPLETED
         assert app.get_reserved_slot_count() == 0
     finally:
         try:
@@ -642,6 +687,8 @@ def test_p0_step5_settings_max_simultaneous_downloads_ui_persist_normalize_and_l
         opt_dlg.select_tab("connection")
         opt_dlg.top.update()
         assert opt_dlg.simul_var.get() == "3"
+        assert "BATCH AND AUTOMATIC STARTS" in opt_dlg.hdr_max_simul.winfo_children()[0].cget("text")
+        assert "one item" in opt_dlg._simul_selector_tip.text.lower()
         opt_dlg.simul_selector.select("2")
         opt_dlg.top.update()
         opt_dlg.btn_save.command()
@@ -701,3 +748,70 @@ def test_p0_step5_settings_max_simultaneous_downloads_ui_persist_normalize_and_l
             pass
         srv.shutdown()
         srv.server_close()
+
+
+
+def test_a4_options_dialog_4_tabs_uniform_height_and_no_clipping_100_125_150_dpi(tmp_path, monkeypatch):
+    """Verifies uniform height across all 4 Settings tabs and zero label clipping in EN/ID at 100%, 125%, and 150% DPI."""
+    import idm_gui.dialogs as dialogs_mod
+    import idm_gui.dialog_widgets as dw_mod
+    from idm_gui.dialogs import OptionsDialog
+
+    def _walk_labels(w: tk.Widget):
+        out = [w] if isinstance(w, tk.Label) else []
+        for ch in w.winfo_children():
+            out.extend(_walk_labels(ch))
+        return out
+
+    root, app, _ = _create_real_app(str(tmp_path), max_conns=1, lang="en")
+    tk_root = root
+    try:
+        cfg = str(tmp_path / "opts_dpi.json")
+        sm = SettingsManager(config_path=cfg)
+        for lang, expected_hdr, expected_tip_kw in (
+            ("en", "MAX SIMULTANEOUS DOWNLOADS (BATCH AND AUTOMATIC STARTS)", "one item"),
+            ("id", "MAKS. UNDUHAN BERSAMAAN (MULAI MASSAL DAN OTOMATIS)", "satu item"),
+        ):
+            settings.set_language(lang)
+            sm.set_language(lang)
+            for scale in (1.0, 1.25, 1.5):
+                monkeypatch.setattr(dialogs_mod, "get_dpi_scale", lambda *_a, s=scale, **_kw: s)
+                monkeypatch.setattr(dw_mod, "get_dpi_scale", lambda *_a, s=scale, **_kw: s)
+                dlg = OptionsDialog(tk_root, settings_manager=sm)
+                dlg.top.update()
+                try:
+                    assert dlg.hdr_max_simul.winfo_children()[0].cget("text") == expected_hdr
+                    assert expected_tip_kw in dlg._simul_selector_tip.text.lower()
+
+                    tc_heights = set()
+                    win_sizes = set()
+                    for tkey in ("general", "file_types", "save_to", "connection"):
+                        dlg.select_tab(tkey)
+                        dlg.top.update_idletasks()
+                        dlg.top.update()
+                        tc_h = dlg.tab_content.winfo_height()
+                        tc_x2 = dlg.tab_content.winfo_rootx() + dlg.tab_content.winfo_width()
+                        tc_y2 = dlg.tab_content.winfo_rooty() + tc_h
+                        fr = dlg._tab_frames[tkey]
+                        assert fr.winfo_reqheight() <= tc_h, f"{lang}@{scale} {tkey} reqheight {fr.winfo_reqheight()} > {tc_h}"
+                        tc_heights.add(tc_h)
+                        win_sizes.add((dlg.top.winfo_width(), dlg.top.winfo_height()))
+
+                        for lbl in _walk_labels(fr):
+                            if not lbl.winfo_ismapped() or not lbl.cget("text"):
+                                continue
+                            assert lbl.winfo_reqwidth() <= lbl.winfo_width() + 2, f"H-clip {lang}@{scale} {tkey}: {lbl.cget('text')!r}"
+                            assert lbl.winfo_reqheight() <= lbl.winfo_height() + 2, f"V-clip {lang}@{scale} {tkey}: {lbl.cget('text')!r}"
+                            assert lbl.winfo_rootx() + lbl.winfo_width() <= tc_x2 + 2
+                            assert lbl.winfo_rooty() + lbl.winfo_height() <= tc_y2 + 2
+
+                    assert len(tc_heights) == 1, f"Non-uniform tab_content heights at {lang}@{scale}: {tc_heights}"
+                    assert len(win_sizes) == 1, f"Window resized across tabs at {lang}@{scale}: {win_sizes}"
+                finally:
+                    dlg.top.destroy()
+                    tk_root.update()
+    finally:
+        try:
+            app.quit_app()
+        except Exception:
+            pass

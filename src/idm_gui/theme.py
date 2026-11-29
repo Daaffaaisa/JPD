@@ -248,6 +248,9 @@ def get_app_png_path() -> Optional[str]:
     return None
 
 
+_WIN32_HICON_CACHE: dict[tuple[str, int, int], int] = {}
+
+
 def _apply_win32_native_icon(window: Any):
     """Binds the high-DPI multi-res .ico directly to the top-level Win32 window frame and class."""
     if sys.platform != "win32":
@@ -284,15 +287,25 @@ def _apply_win32_native_icon(window: Any):
             if isinstance(h, int) and h > 0:
                 targets.add(h)
 
+        sm_w = user32.GetSystemMetrics(49) if hasattr(user32, "GetSystemMetrics") else 16
+        sm_h = user32.GetSystemMetrics(50) if hasattr(user32, "GetSystemMetrics") else 16
+        lg_w = user32.GetSystemMetrics(11) if hasattr(user32, "GetSystemMetrics") else 32
+        lg_h = user32.GetSystemMetrics(12) if hasattr(user32, "GetSystemMetrics") else 32
+
+        sm_key = (ico, int(sm_w), int(sm_h))
+        lg_key = (ico, int(lg_w), int(lg_h))
+        h_small = _WIN32_HICON_CACHE.get(sm_key, 0)
+        if not h_small:
+            h_small = int(user32.LoadImageW(None, ico, IMAGE_ICON, sm_w, sm_h, LR_LOADFROMFILE) or 0)
+            if h_small:
+                _WIN32_HICON_CACHE[sm_key] = h_small
+        h_big = _WIN32_HICON_CACHE.get(lg_key, 0)
+        if not h_big:
+            h_big = int(user32.LoadImageW(None, ico, IMAGE_ICON, lg_w, lg_h, LR_LOADFROMFILE) or 0)
+            if h_big:
+                _WIN32_HICON_CACHE[lg_key] = h_big
+
         for target in targets:
-            sm_w = user32.GetSystemMetrics(49) if hasattr(user32, "GetSystemMetrics") else 16
-            sm_h = user32.GetSystemMetrics(50) if hasattr(user32, "GetSystemMetrics") else 16
-            lg_w = user32.GetSystemMetrics(11) if hasattr(user32, "GetSystemMetrics") else 32
-            lg_h = user32.GetSystemMetrics(12) if hasattr(user32, "GetSystemMetrics") else 32
-
-            h_small = user32.LoadImageW(None, ico, IMAGE_ICON, sm_w, sm_h, LR_LOADFROMFILE)
-            h_big = user32.LoadImageW(None, ico, IMAGE_ICON, lg_w, lg_h, LR_LOADFROMFILE)
-
             if h_small:
                 user32.SendMessageW(target, WM_SETICON, 0, h_small)
                 user32.SetClassLongPtrW(target, GCLP_HICONSM, h_small)

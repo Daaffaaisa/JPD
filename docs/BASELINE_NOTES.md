@@ -57,7 +57,10 @@ During pre-commit full-suite verification after Kelompok 4 (`c9eac98`), several 
      - Run 3: `279 passed, 4 deselected, 1 xfailed` — `365.68s` (`exit=0`)
 
 ## Pre-S3c Final Verification (Central Slot Scheduler + `TAMBAHAN 1–3`)
- Additional production fixes verified during full-suite stabilization:
+- **Proven Server-Side Root Causes of Prioritas 0 (`6625969` -> `9c2a7dd`) & User Manual Retest:**
+  - Server-side measurements (`SlowRealNetHandler`) proved two concrete causes on pre-fix code (`6625969`): (1) multi-selection `Start`/`Resume` (`start_selected` / `resume_selected`) bypassed concurrency checks completely (`peak_body_files = 7` on 7 selected items), and (2) starting batch downloads while initial `HEAD` probes were in flight (`start_download` / `import_from_text_file` + `Start all`) observed `DOWNLOADING == 0` during slow probes and launched past the cap (`peak_concurrent_files = 6`).
+  - Manual retest in the real desktop app passed all scenarios (`Start all (7)`, `Ctrl+A` then `Start`, `Resume all` from tray, automatic queue advance on completion, `"Max simultaneous downloads" = 1`, and `Connection` tab UI).
+- Additional production fixes verified during full-suite stabilization:
 - Removed duplicate second `_force_win32_repaint()` in `_WindowResizeOverlay.finish` (`src/idm_gui/app.py`), cutting post-drag Win32 synchronous `RedrawWindow` time in half (`settle_ms < 250 ms`).
 - Changed `yt-dlp` `concurrent_fragment_downloads` from `4` to `1` (`src/idm_gui/app.py`) after full-suite Run 2 caught `FragmentFD`'s multi-thread `frag_progress_hook` overwriting `ctx['fragment_index']` in `.ytdl` ahead of appended `.part` fragments during HLS Pause + Resume (which silently dropped 2 unappended HLS segments on resume).
 - Made worker slot release (`_free_my_slot`) atomic with terminal `TaskStatus` transitions (`COMPLETED` / `FAILED` / `PAUSED`) under `_task_ctrl_lock`.

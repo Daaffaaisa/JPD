@@ -3041,11 +3041,16 @@ class OptionsDialog:
             min_w_px=64,
         )
 
-    def _make_section_header(self, parent: tk.Widget, title_key: str, bg: str, scale: float, not_active: bool = False) -> tk.Frame:
-        min_h = scale_px(20 if not_active else 15, scale=scale)
-        hdr = tk.Frame(parent, bg=bg, height=min_h)
-        hdr.pack(fill=tk.X, pady=(0, scale_px(8, scale=scale)))
-        hdr.pack_propagate(False)
+    def _make_section_header(
+        self,
+        parent: tk.Widget,
+        title_key: str,
+        bg: str,
+        scale: float,
+        not_active: bool = False,
+        tooltip_text: str = "",
+    ) -> tk.Frame:
+        hdr = tk.Frame(parent, bg=bg)
         lbl = tk.Label(
             hdr,
             text=tr(title_key).upper(),
@@ -3053,11 +3058,25 @@ class OptionsDialog:
             fg=THEME["text_muted"],
             font=dialog_font(11, semibold=True, scale=scale),
             anchor=tk.W,
+            padx=0,
+            pady=0,
+            bd=0,
         )
         lbl.pack(side=tk.LEFT, anchor=tk.W)
+        if tooltip_text:
+            hdr._section_tip = Tooltip(lbl, tooltip_text)  # type: ignore[attr-defined]
+        badge = None
         if not_active:
             badge = self._make_not_active_badge(hdr, parent_bg=bg, scale=scale)
             badge.pack(side=tk.LEFT, padx=(scale_px(8, scale=scale), 0))
+        min_h = max(
+            scale_px(20 if not_active else 19, scale=scale),
+            lbl.winfo_reqheight(),
+            badge.winfo_reqheight() if badge is not None else 0,
+        )
+        hdr.configure(height=min_h)
+        hdr.pack(fill=tk.X, pady=(0, scale_px(7, scale=scale)))
+        hdr.pack_propagate(False)
         return hdr
 
     def _make_switch_row(
@@ -3096,6 +3115,9 @@ class OptionsDialog:
             "font": dialog_font(13, scale=scale),
             "anchor": tk.W,
             "justify": tk.LEFT,
+            "padx": 0,
+            "pady": 0,
+            "bd": 0,
         }
         if wrap_px > 0:
             lbl_kw["wraplength"] = wrap_px
@@ -3110,6 +3132,9 @@ class OptionsDialog:
                 fg=THEME["text_muted"],
                 font=dialog_font(12, scale=scale),
                 anchor=tk.W,
+                padx=0,
+                pady=0,
+                bd=0,
             ).pack(anchor=tk.W)
 
         sw = GlassSwitch(inner, variable=variable, parent_bg=card_bg, dimmed=dimmed)
@@ -3158,6 +3183,7 @@ class OptionsDialog:
             pass
         self._after = ModalAfterTracker(self.top)
         self.top.protocol("WM_DELETE_WINDOW", self._on_cancel)
+        self.top.bind("<Destroy>", self._on_options_destroy, add="+")
 
         try:
             self.top.grab_set()
@@ -3468,8 +3494,8 @@ class OptionsDialog:
             s,
             not_active=True,
             dimmed=True,
-            wrap_px=scale_px(160, scale=s),
-            row_height_px=38,
+            wrap_px=scale_px(178, scale=s),
+            row_height_px=40,
         )
 
     def _build_tab_file_types(self, bg: str, s: float):
@@ -3740,7 +3766,10 @@ class OptionsDialog:
         )
         self.lbl_conn_note.pack(anchor=tk.W, pady=(scale_px(6, scale=s), scale_px(14, scale=s)))
 
-        self._make_section_header(tab, "opt_sec_max_simul", bg=bg, scale=s)
+        simul_tip_txt = tr("opt_simul_tip")
+        self.hdr_max_simul = self._make_section_header(
+            tab, "opt_sec_max_simul", bg=bg, scale=s, tooltip_text=simul_tip_txt
+        )
 
         raw_simul = (
             self.sm.get_max_simultaneous_downloads()
@@ -3761,6 +3790,7 @@ class OptionsDialog:
             item_radius=9,
         )
         self.simul_selector.pack(anchor=tk.W)
+        self._simul_selector_tip = Tooltip(self.simul_selector, simul_tip_txt)
 
         self.lbl_simul_note = tk.Label(
             tab,
@@ -3771,6 +3801,7 @@ class OptionsDialog:
             anchor=tk.W,
         )
         self.lbl_simul_note.pack(anchor=tk.W, pady=(scale_px(6, scale=s), 0))
+        self._simul_note_tip = Tooltip(self.lbl_simul_note, simul_tip_txt)
 
     def _update_conn_summary(self):
         summaries = tr("opt_conn_summaries")
@@ -3898,6 +3929,51 @@ class OptionsDialog:
 
     def _handle_enter(self):
         self._on_save()
+
+    def _on_options_destroy(self, event=None):
+        if event is not None and getattr(event, "widget", None) is not self.top:
+            return
+        vars_to_clean: list[Any] = []
+        for attr in (
+            "cb_startup_var",
+            "cb_close_tray_var",
+            "cb_start_minimized_var",
+            "cb_sound_var",
+            "cb_confirm_del_var",
+            "cb_autoclose_progress_var",
+            "cb_show_complete_var",
+            "lang_var",
+            "cb_reduced_motion_var",
+            "cb_opaque_mode_var",
+            "cb_chrome_var",
+            "cb_edge_var",
+            "cb_firefox_var",
+            "cb_opera_var",
+            "cb_brave_var",
+            "cb_clipboard_var",
+            "exts_var",
+            "exceptions_var",
+            "cat_var",
+            "path_var",
+            "temp_var",
+            "conn_type_var",
+            "conn_var",
+            "simul_var",
+        ):
+            v = getattr(self, attr, None)
+            if v is not None:
+                vars_to_clean.append(v)
+        for v in getattr(self, "cat_path_vars", {}).values():
+            vars_to_clean.append(v)
+        for v in vars_to_clean:
+            try:
+                for mode, cb_name in list(v.trace_info()):
+                    try:
+                        v.trace_remove(mode, cb_name)
+                    except Exception:
+                        pass
+            except Exception:
+                pass
 
     def _close_modal(self):
         """Releases modal grab, restores parent keyboard focus, and destroys the dialog."""

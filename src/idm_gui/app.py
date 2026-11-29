@@ -8385,7 +8385,7 @@ class IDMGUIApp:
         task_id: str,
         *,
         _pre_reserved_token: Optional[int] = None,
-        _force_single: bool = False,
+        _force_single: bool = True,
     ) -> bool:
         with self._task_ctrl_lock:
             task = self.queue.get_task(task_id)
@@ -9869,38 +9869,37 @@ class IDMGUIApp:
         return list(self.tree.selection())
 
     def resume_selected(self):
+        raw_sel = self._get_selected_task_ids()
         tids = [
             tid
-            for tid in self._get_selected_task_ids()
+            for tid in raw_sel
             if (t := self.queue.get_task(tid)) is not None
             and t.status in (TaskStatus.PAUSED, TaskStatus.FAILED, TaskStatus.CANCELLED, TaskStatus.QUEUED)
         ]
         if tids:
-            self._dispatch_tasks_via_scheduler(tids, force_single=False)
+            is_single_explicit = len(raw_sel) == 1 and len(tids) == 1
+            self._dispatch_tasks_via_scheduler(tids, force_single=is_single_explicit)
         else:
             self._sync_contextual_toolbar()
 
     def start_selected(self):
         """Starts selected Queued items and resumes any Paused/Failed/Cancelled items in the selection.
 
-        Single-item manual Start on a Queued task always runs immediately while still reserving an
-        occupied slot in the central scheduler; multi-selection Start enforces max_simultaneous_downloads.
+        Explicit action on a single item (Start, Resume, or Retry) always runs immediately while still
+        reserving an occupied slot in the central scheduler; multi-selection (>1) obeys Max simultaneous downloads.
         """
+        raw_sel = self._get_selected_task_ids()
         tids = [
             tid
-            for tid in self._get_selected_task_ids()
+            for tid in raw_sel
             if (t := self.queue.get_task(tid)) is not None
             and t.status in (TaskStatus.QUEUED, TaskStatus.PAUSED, TaskStatus.FAILED, TaskStatus.CANCELLED)
         ]
         if not tids:
             self._sync_contextual_toolbar()
             return
-        is_single_manual_queued = (
-            len(tids) == 1
-            and (t0 := self.queue.get_task(tids[0])) is not None
-            and t0.status == TaskStatus.QUEUED
-        )
-        self._dispatch_tasks_via_scheduler(tids, force_single=is_single_manual_queued)
+        is_single_explicit = len(raw_sel) == 1 and len(tids) == 1
+        self._dispatch_tasks_via_scheduler(tids, force_single=is_single_explicit)
 
     def pause_selected(self):
         tids = self._get_selected_task_ids()
@@ -9968,10 +9967,8 @@ class IDMGUIApp:
             return
         if task.status == TaskStatus.COMPLETED:
             self.open_selected_file()
-        elif task.status == TaskStatus.QUEUED:
+        elif task.status in (TaskStatus.QUEUED, TaskStatus.PAUSED, TaskStatus.FAILED, TaskStatus.CANCELLED):
             self._dispatch_tasks_via_scheduler([tid], force_single=True)
-        elif task.status in (TaskStatus.PAUSED, TaskStatus.FAILED, TaskStatus.CANCELLED):
-            self._dispatch_tasks_via_scheduler([tid], force_single=False)
         elif task.status == TaskStatus.DOWNLOADING:
             self.toggle_details_for_selection(event)
 
@@ -10099,7 +10096,7 @@ class IDMGUIApp:
 
         actual_launched = 0
         for cand_tid, tok in to_launch:
-            if self.resume_task_by_id(cand_tid, _pre_reserved_token=tok) is not False:
+            if self.resume_task_by_id(cand_tid, _pre_reserved_token=tok, _force_single=False) is not False:
                 actual_launched += 1
             else:
                 with self._task_ctrl_lock:
@@ -10153,6 +10150,8 @@ class IDMGUIApp:
                 t_one.status = TaskStatus.DOWNLOADING
                 t_one.error = None
                 to_launch.append((t_one.task_id, tok))
+                if was_waiting and self._batch_total_count > 0:
+                    self._batch_started_count += 1
                 had_waiting = was_waiting or bool(self._waiting_slot_queue)
             else:
                 cap = self.get_max_simultaneous_downloads()
@@ -10889,7 +10888,7 @@ class IDMGUIApp:
             except Exception:
                 pass
         elif not self._in_native_sizemove:
-            settle_delay = 20 if just_exited_native else (40 if in_zoom_restore else 125)
+            settle_delay = 40 if in_zoom_restore else 125
             self._resize_settle_id = self.root.after(settle_delay, self._finish_window_resize)
         else:
             self._schedule_resize_exit_poll()
