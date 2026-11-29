@@ -103,8 +103,20 @@ def test_mixed_selection_pause_resume_remove_and_clear_rules(d_lite_app):
     resumed_ids = []
     with patch.object(app, "_run_task_thread", side_effect=lambda tid, **_kw: resumed_ids.append(tid)):
         app.btn_toggle_pause_resume.command()
+        assert len(resumed_ids) == 3  # respects default max_simultaneous_downloads == 3
+        waiting_ids = {t_dl, t_q, t_p, t_f} - set(resumed_ids)
+        assert len(waiting_ids) == 1
+        waiting_id = next(iter(waiting_ids))
+        assert app.is_waiting_for_slot(waiting_id) is True
+        # Releasing one slot advances the 4th selected item while keeping Completed untouched
+        with app._task_ctrl_lock:
+            app._release_slot_locked(resumed_ids[0])
+        app._advance_slot_scheduler()
     assert set(resumed_ids) == {t_dl, t_q, t_p, t_f}
     assert app.queue.get_task(t_c1).status == TaskStatus.COMPLETED
+    with app._task_ctrl_lock:
+        app._reserved_slots.clear()
+        app._waiting_slot_queue.clear()
 
     # 5. Indonesian labels for Queued ("Mulai") vs Failed ("Coba lagi") vs Downloading ("Jeda")
     app.set_language("id")
@@ -114,7 +126,9 @@ def test_mixed_selection_pause_resume_remove_and_clear_rules(d_lite_app):
     assert app.btn_toggle_pause_resume.cget("text") == "Mulai"
     assert app.btn_delete.cget("text") == "Hapus"
 
+    app.queue.get_task(t_f).status = TaskStatus.FAILED
     app.tree.selection_set([t_f, t_c1])
+    app._sync_contextual_toolbar()
     assert app.btn_toggle_pause_resume.cget("text") == "Coba lagi"
 
     app.queue.get_task(t_dl).status = TaskStatus.DOWNLOADING

@@ -227,6 +227,8 @@ STRINGS = {
         "opt_sec_temp_folder": "Folder sementara",
         "opt_sec_conn_type": "Jenis koneksi",
         "opt_sec_max_conn": "Maks. koneksi paralel",
+        "opt_sec_max_simul": "Maks. unduhan bersamaan",
+        "tip_waiting_for_slot": "Menunggu slot kosong",
         "opt_lang_row": "Language / Bahasa",
         "opt_row_autorun": "Jalankan saat Windows dimulai",
         "opt_row_close_tray": "Tutup jendela ke system tray",
@@ -299,6 +301,7 @@ STRINGS = {
         "opt_conn_max_lbl": "Maks. Jumlah Koneksi (Parallel Connections):",
         "opt_conn_channels": "jalur (32 = Kecepatan Maksimum IDM)",
         "opt_conn_note": "32 adalah kecepatan maksimum. Unduhan memakai koneksi paralel bertahap (kelipatan 8).",
+        "opt_simul_note": "Jumlah unduhan aktif bersamaan untuk mulai massal dan antrean (bawaan 3).",
         # Progress Dialog extra
         "prog_tab_status": "Status unduhan",
         "prog_tab_limiter": "Pembatas Kecepatan",
@@ -629,6 +632,8 @@ STRINGS = {
         "opt_sec_temp_folder": "Temporary folder",
         "opt_sec_conn_type": "Connection type",
         "opt_sec_max_conn": "Max parallel connections",
+        "opt_sec_max_simul": "Max simultaneous downloads",
+        "tip_waiting_for_slot": "Waiting for a free slot",
         "opt_lang_row": "Language / Bahasa",
         "opt_row_autorun": "Launch on Windows startup",
         "opt_row_close_tray": "Close window to system tray",
@@ -701,6 +706,7 @@ STRINGS = {
         "opt_conn_max_lbl": "Max. Parallel Connections:",
         "opt_conn_channels": "lines (32 = IDM Maximum Speed)",
         "opt_conn_note": "32 is the maximum speed. Downloads use staged parallel connections (multiples of 8).",
+        "opt_simul_note": "Active downloads allowed at once for batch start and queued items (default 3).",
         # Progress Dialog extra
         "prog_tab_status": "Download status",
         "prog_tab_limiter": "Speed Limiter",

@@ -94,6 +94,7 @@ class SettingsManager:
     SETTINGS_VERSION = 1
     MAX_BACKUPS_PER_TYPE = 5
     VALID_MAX_CONNECTIONS = (8, 16, 24, 32)
+    VALID_MAX_SIMULTANEOUS = (1, 2, 3, 4, 5)
     VALID_CONNECTION_TYPES = ("high", "medium", "low")
 
     DEFAULT_BROWSER_INTEGRATION = {
@@ -239,6 +240,7 @@ class SettingsManager:
             "language": "id",
             "category_paths": {},
             "max_connections": 8,
+            "max_simultaneous_downloads": 3,
             "connection_type": "high",
             "browser_integration": dict(cls.DEFAULT_BROWSER_INTEGRATION),
             "file_types": cls.DEFAULT_FILE_TYPES,
@@ -252,6 +254,21 @@ class SettingsManager:
     def normalize_category_key(cls, category: str) -> str:
         raw = str(category or "").strip()
         return cls._ALIAS_TO_CANONICAL.get(raw.lower(), raw)
+
+    @classmethod
+    def normalize_max_simultaneous_downloads(cls, raw_val: Any, default: int = 3) -> tuple[int, bool]:
+        """Normalizes max_simultaneous_downloads into (1..5, had_corrupt)."""
+        if isinstance(raw_val, bool):
+            return default, True
+        try:
+            n = int(raw_val)
+        except Exception:
+            return default, True
+        if n < 1:
+            return 1, True
+        if n > 5:
+            return 5, True
+        return n, False
 
     @classmethod
     def normalize_max_connections(cls, raw_val: Any, default: int = 8) -> tuple[int, bool]:
@@ -431,6 +448,18 @@ class SettingsManager:
             elif mc != orig_mc:
                 needs_migration = True
             data["max_connections"] = mc
+
+        # Max simultaneous downloads (1..5, default 3)
+        if "max_simultaneous_downloads" not in data:
+            data["max_simultaneous_downloads"] = 3
+        else:
+            orig_ms = data["max_simultaneous_downloads"]
+            ms, ms_corrupt = self.normalize_max_simultaneous_downloads(orig_ms, default=3)
+            if ms_corrupt:
+                had_corrupt = True
+            elif ms != orig_ms or not isinstance(orig_ms, int):
+                needs_migration = True
+            data["max_simultaneous_downloads"] = ms
 
         # Connection type
         if "connection_type" not in data:
@@ -628,6 +657,19 @@ class SettingsManager:
         with self._lock:
             norm, _ = self.normalize_max_connections(count, default=8)
             self.data["max_connections"] = norm
+            self._save()
+
+    def get_max_simultaneous_downloads(self) -> int:
+        with self._lock:
+            val, _ = self.normalize_max_simultaneous_downloads(
+                self.data.get("max_simultaneous_downloads", 3), default=3
+            )
+            return val
+
+    def set_max_simultaneous_downloads(self, count: int) -> None:
+        with self._lock:
+            norm, _ = self.normalize_max_simultaneous_downloads(count, default=3)
+            self.data["max_simultaneous_downloads"] = norm
             self._save()
 
     def get_connection_type(self) -> str:

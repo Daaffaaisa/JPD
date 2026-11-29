@@ -175,6 +175,7 @@ def isolate_test_settings(monkeypatch, tmp_path):
         "language": "id",
         "category_paths": {},
         "max_connections": 8,
+        "max_simultaneous_downloads": 3,
         "connection_type": "high",
         "browser_integration": {
             "chrome": True,

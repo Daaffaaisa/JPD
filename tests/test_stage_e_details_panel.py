@@ -259,8 +259,9 @@ def test_details_animations_slide_delay_crossfade_stress_and_reduced_motion(monk
         deadline = time.perf_counter() + 1.2
         while time.perf_counter() < deadline:
             root.update()
+            slide_t0 = getattr(app, "_details_slide_t0", t_start)
             samples.append((
-                (time.perf_counter() - t_start) * 1000.0,
+                (time.perf_counter() - slide_t0) * 1000.0,
                 p.cur_width,
                 p.panel_alpha,
                 p.content_alpha,

@@ -512,11 +512,12 @@ def bind_dark_titlebar_lifecycle(window: Any):
         setattr(window, "_dark_titlebar_bound", True)
         setattr(window, "_dark_titlebar_after_id", None)
         setattr(window, "_dark_titlebar_init_id", None)
+        setattr(window, "_dark_titlebar_idle_id", None)
 
         def _cancel_dark_titlebar(event=None):
             if event is not None and getattr(event, "widget", None) is not window:
                 return
-            for attr in ("_dark_titlebar_after_id", "_dark_titlebar_init_id"):
+            for attr in ("_dark_titlebar_after_id", "_dark_titlebar_init_id", "_dark_titlebar_idle_id"):
                 aid = getattr(window, attr, None)
                 if aid is not None and hasattr(window, "after_cancel"):
                     try:
@@ -529,6 +530,7 @@ def bind_dark_titlebar_lifecycle(window: Any):
             try:
                 setattr(window, "_dark_titlebar_after_id", None)
                 setattr(window, "_dark_titlebar_init_id", None)
+                setattr(window, "_dark_titlebar_idle_id", None)
                 if hasattr(window, "winfo_exists") and window.winfo_exists():
                     apply_dark_titlebar(window)
             except Exception:
@@ -555,7 +557,7 @@ def bind_dark_titlebar_lifecycle(window: Any):
             window.bind("<Map>", _reapply, add="+")
             window.bind("<Destroy>", _cancel_dark_titlebar, add="+")
         if hasattr(window, "after_idle"):
-            window.after_idle(_deferred_apply)
+            setattr(window, "_dark_titlebar_idle_id", window.after_idle(_deferred_apply))
         if hasattr(window, "after"):
             setattr(window, "_dark_titlebar_init_id", window.after(40, _deferred_apply))
     except Exception:

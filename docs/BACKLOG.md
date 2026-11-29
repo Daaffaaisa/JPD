@@ -30,13 +30,11 @@ Daftar fitur/kontrol UI yang teridentifikasi selama audit Tahap F-1 dan sengaja 
 - `close_to_tray` & `start_minimized`
 - `play_sound_on_complete` & `confirm_on_delete`
 - `reduced_motion` & `opaque_mode`
-- `category_paths` (7 kategori kanonik + migrasi kunci ganda) & `max_connections` (dinormalisasi ke `8`/`16`/`24`/`32`)
+- `category_paths` (7 kategori kanonik + migrasi kunci ganda), `max_connections` (dinormalisasi ke `8`/`16`/`24`/`32`), & `max_simultaneous_downloads` (*Max simultaneous downloads* / *Maks. unduhan bersamaan* di tab *Connection*, pilihan `1–5` bawaan `3`, diterapkan langsung ke Penjadwal Slot Pusat)
 - `show_complete_dialog` (termasuk *"Don't show this again"*)
 - `autoclose_progress` *(tersimpan di settings; koneksi ke penutupan otomatis dialog progres ditunda ke (c3) dengan kontrak `xfail(strict=True)`)*
 
-## 4. Antrean Batch, Navigasi Jendela Utama, & Keamanan IPC (Kelompok 3–5 & S3c)
-- **Max simultaneous downloads** — Status: **Konstanta internal (`_manual_batch_max_concurrent = 3`), calon setelan masa depan di `Settings`**
-  - Aksi batch (`Start all (N)` dan `Resume All`) membatasi maksimum 3 unduhan aktif secara bersamaan dan menempatkan sisanya sebagai `Queued` yang otomatis maju saat slot kosong (`Started 3 of N, M waiting`), sedangkan `Start` satu per satu tidak dibatasi. Direncanakan menjadi opsi konfigurasi pengguna (*Max simultaneous downloads*) di tab *Connection* / *General* pada iterasi berikutnya.
+## 4. Navigasi Jendela Utama & Keamanan IPC (Kelompok 3–5 & S3c)
 - **Menu bar tersembunyi: pertimbangkan tombol menu terlihat** — Status: **Evaluasi UX lanjutan**
   - Saat `classic_menubar = False`, menu utama (`Pause all`, `Resume all`, `Stop all`, ekspor/impor) diakses lewat klik kanan tombol hamburger (`☰`, dengan tooltip eksplisit kiri/kanan), sementara `Start all (N)` sudah ditampilkan langsung di toolbar kontekstual. Pertimbangkan tombol menu eksplisit (`⋯` / `Menu`) bila pengguna membutuhkan akses klik kiri langsung ke aksi menu lainnya.
 - **Keamanan Server IPC Loopback & Token Otentikasi (`LocalDownloadServer`)** — Status: **Dijadwalkan di Tahap S3c**

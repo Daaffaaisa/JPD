@@ -1334,7 +1334,8 @@ class GlassTableView(tk.Frame):
         elif "queued" in tags or "antre" in st_lower or "mengantri" in st_lower or "queued" in st_lower:
             kind = "queued"
 
-        diag_txt = str(meta.get("resume_notice") or "").strip()
+        status_tip = str(meta.get("status_tip") or "").strip()
+        diag_txt = status_tip or str(meta.get("resume_notice") or "").strip()
         err_txt = str(meta.get("error") or "").strip()
         if err_txt and not diag_txt:
             diag_txt = err_txt

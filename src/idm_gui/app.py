@@ -5043,8 +5043,6 @@ class _WindowResizeOverlay:
             self._fit_cache.clear()
             self._raw_measure.clear()
             self._last_dims = (0, 0)
-            if restore_ui:
-                app._force_win32_repaint()
 
     @classmethod
     def render_scene_into(
@@ -5599,8 +5597,13 @@ class IDMGUIApp:
         self._task_ctrl_lock = threading.RLock()
         self._task_gen: dict[str, int] = {}
         self._task_phases: dict[str, str] = {}
-        self._manual_batch_queue: list[str] = []
-        self._manual_batch_max_concurrent: int = 3
+        self._reserved_slots: dict[str, int] = {}
+        self._next_slot_token: int = 0
+        self._waiting_slot_queue: list[str] = []
+        self._manual_batch_queue = self._waiting_slot_queue
+        self._manual_batch_max_concurrent_override: Optional[int] = None
+        self._batch_total_count: int = 0
+        self._batch_started_count: int = 0
         self._last_queue_save_ts: float = 0.0
         try:
             self.queue.load_from_file(self.settings.get_tasks_filepath())
@@ -5986,7 +5989,8 @@ class IDMGUIApp:
                     if init_n and task and task.resume_notice:
                         prog_dlg._raw_notice_text = task.resume_notice
                     self.progress_dialogs[task_id] = prog_dlg
-                    self._run_task_thread(task_id, parts=chosen_parts, progress_dlg=prog_dlg)
+                    tok_inc = self._reserve_single_slot(task_id)
+                    self._run_task_thread(task_id, parts=chosen_parts, progress_dlg=prog_dlg, _pre_reserved_token=tok_inc)
                 elif action == DialogAction.LATER:
                     task.status = TaskStatus.QUEUED
                     self._persist_queue(force=True)
@@ -7932,8 +7936,9 @@ class IDMGUIApp:
                 delay_ms = max(1, min(8, int(round(min(11.5 - work_ms, rem_ms)))))
             self._details_slide_after_id = self.root.after(delay_ms, _step)
 
+        self._details_slide_t0 = t0
         if used_overlay:
-            self._details_slide_after_id = self.root.after(16, _step)
+            self._details_slide_after_id = self.root.after(0, _step)
         else:
             _step()
 
@@ -8066,11 +8071,13 @@ class IDMGUIApp:
         self._sync_contextual_toolbar(allow_animate=True)
 
     def _on_options_saved(self, new_lang: str):
+        self._manual_batch_max_concurrent_override = None
         target_lang = new_lang if new_lang in ("id", "en") else self.settings.get_language()
         prev_lang = getattr(self, "_active_lang", None)
         if target_lang != prev_lang:
             self.apply_language(target_lang)
         self.refresh_theme_surfaces()
+        self._advance_slot_scheduler()
 
     def refresh_theme_surfaces(self):
         """Invalidates mesh/glass/motion/storage caches and refreshes panels after Settings Save."""
@@ -8265,6 +8272,7 @@ class IDMGUIApp:
             self._show_download_info_for_url(clipboard_url)
 
     def pause_task_by_id(self, task_id: str):
+        removed_from_waiting = False
         with self._task_ctrl_lock:
             task = self.queue.get_task(task_id)
             if not task:
@@ -8282,7 +8290,10 @@ class IDMGUIApp:
                     )
                 self._notify_task_state_changed()
                 return
-            if task.status in (TaskStatus.DOWNLOADING, TaskStatus.PAUSED):
+            if task_id in self._waiting_slot_queue:
+                self._waiting_slot_queue[:] = [x for x in self._waiting_slot_queue if x != task_id]
+                removed_from_waiting = True
+            if task.status in (TaskStatus.DOWNLOADING, TaskStatus.PAUSED, TaskStatus.QUEUED):
                 task.status = TaskStatus.PAUSED
             ev = self.stop_events.get(task_id)
             if ev is not None:
@@ -8291,9 +8302,13 @@ class IDMGUIApp:
             self.task_speeds[task_id] = 0.0
 
         self._wait_worker_stop(th, timeout_s=0.4, task_id=task_id)
-        if th is not None and getattr(task, "is_stream", False) and not self._is_worker_io_active(th, task_id):
-            import gc
-            gc.collect()
+        slot_freed_now = False
+        if not self._is_worker_io_active(th, task_id):
+            with self._task_ctrl_lock:
+                slot_freed_now = self._release_slot_locked(task_id)
+            if th is not None and getattr(task, "is_stream", False):
+                import gc
+                gc.collect()
 
         if task_id in self.progress_dialogs:
             try:
@@ -8308,6 +8323,9 @@ class IDMGUIApp:
             except Exception:
                 pass
         self._persist_queue(force=True)
+        if slot_freed_now or removed_from_waiting:
+            self._advance_slot_scheduler()
+            self._sync_batch_waiting_notice()
         self._notify_task_state_changed()
 
     def _is_worker_io_active(self, th: Optional[threading.Thread], task_id: Optional[str] = None) -> bool:
@@ -8362,19 +8380,32 @@ class IDMGUIApp:
             )
         self._notify_task_state_changed()
 
-    def resume_task_by_id(self, task_id: str) -> bool:
+    def resume_task_by_id(
+        self,
+        task_id: str,
+        *,
+        _pre_reserved_token: Optional[int] = None,
+        _force_single: bool = False,
+    ) -> bool:
         with self._task_ctrl_lock:
             task = self.queue.get_task(task_id)
             if not task:
+                if _pre_reserved_token is not None:
+                    self._release_slot_locked(task_id, _pre_reserved_token)
                 self._notify_task_state_changed()
                 return False
             # Idempotent guard against duplicate rapid Resume clicks while worker is running
-            if task.status == TaskStatus.DOWNLOADING:
+            if task.status == TaskStatus.DOWNLOADING and _pre_reserved_token is None:
                 cur_th = self.active_threads.get(task_id)
                 cur_ev = self.stop_events.get(task_id)
                 if cur_th is not None and cur_th.is_alive() and (cur_ev is None or not cur_ev.is_set()):
                     return False
-            if task.status not in (TaskStatus.PAUSED, TaskStatus.FAILED, TaskStatus.QUEUED, TaskStatus.CANCELLED):
+            if _pre_reserved_token is None and task.status not in (
+                TaskStatus.PAUSED,
+                TaskStatus.FAILED,
+                TaskStatus.QUEUED,
+                TaskStatus.CANCELLED,
+            ):
                 self._notify_task_state_changed()
                 return False
             prev_th = self.active_threads.get(task_id)
@@ -8385,44 +8416,86 @@ class IDMGUIApp:
 
         self._wait_worker_stop(prev_th, timeout_s=1.15, task_id=task_id)
 
+        queued_for_slot = False
+        slot_tok = _pre_reserved_token
         with self._task_ctrl_lock:
             task = self.queue.get_task(task_id)
-            if not task or task.status not in (TaskStatus.PAUSED, TaskStatus.FAILED, TaskStatus.QUEUED, TaskStatus.CANCELLED):
+            if not task or (
+                _pre_reserved_token is None
+                and task.status not in (TaskStatus.PAUSED, TaskStatus.FAILED, TaskStatus.QUEUED, TaskStatus.CANCELLED)
+            ):
+                if slot_tok is not None:
+                    self._release_slot_locked(task_id, slot_tok)
                 self._notify_task_state_changed()
                 return False
             dlg = self.progress_dialogs.get(task_id)
             prev_th = self.active_threads.get(task_id)
             if prev_th is not None and prev_th is not threading.current_thread() and prev_th.is_alive():
+                if slot_tok is not None:
+                    self._release_slot_locked(task_id, slot_tok)
                 self._emit_still_stopping_notice(task, dlg)
                 return False
-            if task_id in getattr(self, "_manual_batch_queue", ()):
-                self._manual_batch_queue = [x for x in self._manual_batch_queue if x != task_id]
-            task.error = None
-            # Preserve task.resume_notice (UI display Last event) & task.engine_resume_reason (engine state)
-            # instead of wiping resume_notice before worker() reads prior state.
+
+            if slot_tok is None:
+                cap = self.get_max_simultaneous_downloads()
+                if not _force_single and len(self._reserved_slots) >= cap and task_id not in self._reserved_slots:
+                    task.status = TaskStatus.QUEUED
+                    task.error = None
+                    if task_id not in self._waiting_slot_queue:
+                        self._waiting_slot_queue.append(task_id)
+                    if self._batch_total_count <= 0:
+                        self._batch_started_count = len(self._reserved_slots)
+                    self._batch_total_count = self._batch_started_count + len(self._waiting_slot_queue)
+                    queued_for_slot = True
+                else:
+                    slot_tok = self._alloc_slot_locked(task_id)
+
+            if not queued_for_slot:
+                if task_id in self._waiting_slot_queue:
+                    self._waiting_slot_queue[:] = [x for x in self._waiting_slot_queue if x != task_id]
+                task.error = None
+                # Preserve task.resume_notice (UI display Last event) & task.engine_resume_reason (engine state)
+                # instead of wiping resume_notice before worker() reads prior state.
+                if dlg:
+                    try:
+                        dlg.btn_pause.config(text=tr("prog_pause"), icon="pause")
+                        if hasattr(dlg, "set_status_state"):
+                            dlg.set_status_state("receiving")
+                        else:
+                            dlg.lbl_status.config(text=tr("prog_status_receiving"))
+                    except Exception:
+                        pass
+                saved_ranges = getattr(task, "part_ranges", None)
+                if isinstance(saved_ranges, list) and len(saved_ranges) > 0:
+                    conns = len(saved_ranges)
+                elif getattr(task, "num_parts", 0) > 0 and (
+                    getattr(task, "parts_dir", None) or getattr(task, "_needs_initial_probe_explicit", False)
+                ):
+                    conns = int(task.num_parts)
+                else:
+                    conns = settings.get_max_connections()
+
+        if queued_for_slot:
             if dlg:
                 try:
-                    dlg.btn_pause.config(text=tr("prog_pause"), icon="pause")
-                    if hasattr(dlg, "set_status_state"):
-                        dlg.set_status_state("receiving")
-                    else:
-                        dlg.lbl_status.config(text=tr("prog_status_receiving"))
+                    dlg.lbl_status.config(text=tr("status_queued"))
+                    dlg.set_notice(tr("tip_waiting_for_slot"), raw_message="Waiting for a free slot")
                 except Exception:
                     pass
-            saved_ranges = getattr(task, "part_ranges", None)
-            if isinstance(saved_ranges, list) and len(saved_ranges) > 0:
-                conns = len(saved_ranges)
-            elif getattr(task, "num_parts", 0) > 0 and getattr(task, "parts_dir", None):
-                conns = int(task.num_parts)
-            else:
-                conns = settings.get_max_connections()
-        res_ok = self._run_task_thread(task_id, parts=conns, progress_dlg=dlg)
+            self._persist_queue(force=True)
+            self._sync_batch_waiting_notice()
+            self._notify_task_state_changed()
+            return True
+
+        res_ok = self._run_task_thread(task_id, parts=conns, progress_dlg=dlg, _pre_reserved_token=slot_tok)
         return res_ok is not False
 
     def delete_task_by_id(self, task_id: str):
+        removed_waiting = False
         with self._task_ctrl_lock:
-            if task_id in getattr(self, "_manual_batch_queue", ()):
-                self._manual_batch_queue = [x for x in self._manual_batch_queue if x != task_id]
+            if task_id in self._waiting_slot_queue:
+                self._waiting_slot_queue[:] = [x for x in self._waiting_slot_queue if x != task_id]
+                removed_waiting = True
             task = self.queue.get_task(task_id)
             was_incomplete = task is not None and task.status != TaskStatus.COMPLETED
             self._task_gen[task_id] = self._task_gen.get(task_id, 0) + 1
@@ -8435,6 +8508,8 @@ class IDMGUIApp:
             th = self.active_threads.get(task_id)
 
         self._wait_worker_stop(th, timeout_s=2.0, task_id=task_id)
+        with self._task_ctrl_lock:
+            freed_slot = self._release_slot_locked(task_id)
 
         self.queue.delete_task(task_id)
         self._cleanup_task_tracking(task_id)
@@ -8485,6 +8560,9 @@ class IDMGUIApp:
             except Exception:
                 pass
         self._persist_queue(force=True)
+        if freed_slot or removed_waiting:
+            self._advance_slot_scheduler()
+            self._sync_batch_waiting_notice()
         try:
             if self.root.state() == "withdrawn":
                 self.root.after(300, self._trim_memory_if_idle)
@@ -8567,7 +8645,8 @@ class IDMGUIApp:
                 if init_n and task and task.resume_notice:
                     prog_dlg._raw_notice_text = task.resume_notice
                 self.progress_dialogs[task_id] = prog_dlg
-                self._run_task_thread(task_id, parts=chosen_parts, progress_dlg=prog_dlg)
+                tok_start = self._reserve_single_slot(task_id)
+                self._run_task_thread(task_id, parts=chosen_parts, progress_dlg=prog_dlg, _pre_reserved_token=tok_start)
             elif action == DialogAction.LATER:
                 if task:
                     task.status = TaskStatus.QUEUED
@@ -8636,24 +8715,28 @@ class IDMGUIApp:
 
         active_parts = parts or settings.get_max_connections()
         task_id = self.queue.add_task(url=url, output_path=out_path)
-        self._notify_task_state_changed()
+        task = self.queue.get_task(task_id)
+        if task:
+            task.status = TaskStatus.QUEUED
+            task.num_parts = int(active_parts)
+            task._needs_initial_probe_explicit = True  # type: ignore[attr-defined]
+        self._persist_queue(force=True)
+        self._dispatch_tasks_via_scheduler([task_id], force_single=False)
+        return task_id
 
-        # Probe full metadata in background to populate task before starting
-        def probe_and_start():
-            task = self.queue.get_task(task_id)
-            if not task:
-                return
-            pinfo = self.engine.probe_info(url)
-            self._apply_probe_info_to_task(task_id, pinfo)
-            self._run_task_thread(task_id, active_parts)
-
-        th = threading.Thread(target=probe_and_start, daemon=True)
-        th.start()
-
-    def _run_task_thread(self, task_id: str, parts: Optional[int] = None, progress_dlg: Optional[DownloadProgressDialog] = None) -> bool:
+    def _run_task_thread(
+        self,
+        task_id: str,
+        parts: Optional[int] = None,
+        progress_dlg: Optional[DownloadProgressDialog] = None,
+        *,
+        _pre_reserved_token: Optional[int] = None,
+    ) -> bool:
         with self._task_ctrl_lock:
             task = self.queue.get_task(task_id)
             if not task:
+                if _pre_reserved_token is not None:
+                    self._release_slot_locked(task_id, _pre_reserved_token)
                 return False
             prev_th_chk = self.active_threads.get(task_id)
             prev_ev_chk = self.stop_events.get(task_id)
@@ -8666,12 +8749,17 @@ class IDMGUIApp:
         with self._task_ctrl_lock:
             task = self.queue.get_task(task_id)
             if not task:
+                if _pre_reserved_token is not None:
+                    self._release_slot_locked(task_id, _pre_reserved_token)
                 return False
             prev_th = self.active_threads.get(task_id)
             if prev_th is not None and prev_th is not threading.current_thread() and prev_th.is_alive():
+                if _pre_reserved_token is not None:
+                    self._release_slot_locked(task_id, _pre_reserved_token)
                 self._emit_still_stopping_notice(task, progress_dlg or self.progress_dialogs.get(task_id))
                 return False
 
+            my_slot_token = _pre_reserved_token if _pre_reserved_token is not None else self._alloc_slot_locked(task_id)
             active_parts = parts or settings.get_max_connections()
             my_gen = self._task_gen.get(task_id, 0) + 1
             self._task_gen[task_id] = my_gen
@@ -8784,10 +8872,34 @@ class IDMGUIApp:
             self._persist_queue(force=False)
             _dispatch_notice_ui(raw_msg)
 
+        slot_advance_enqueued = False
+
+        def _free_my_slot(set_status: Optional[TaskStatus] = None, *, wake: bool = False) -> None:
+            nonlocal slot_advance_enqueued
+            freed_slot = False
+            with self._task_ctrl_lock:
+                if set_status is not None and not _is_stale():
+                    task.status = set_status
+                if my_slot_token is not None and self._reserved_slots.get(task_id) == my_slot_token:
+                    self._reserved_slots.pop(task_id, None)
+                    freed_slot = True
+            if freed_slot and not slot_advance_enqueued and not (
+                getattr(self, "_shutting_down", False) or getattr(self, "_is_destroyed", False)
+            ):
+                slot_advance_enqueued = True
+                self._enqueue_main_callback(self._advance_slot_scheduler)
+                if wake:
+                    self._wake_main_callbacks()
+
         def _release_active_worker() -> None:
             with self._task_ctrl_lock:
                 if self.active_threads.get(task_id) is threading.current_thread():
                     self.active_threads.pop(task_id, None)
+            _free_my_slot(wake=True)
+            if slot_advance_enqueued and not (
+                getattr(self, "_shutting_down", False) or getattr(self, "_is_destroyed", False)
+            ):
+                self._wake_main_callbacks()
 
         def phase_cb(phase: str):
             if _is_stale():
@@ -8966,7 +9078,8 @@ class IDMGUIApp:
                                 "best"
                             ),
                             "merge_output_format": "mp4",
-                            "concurrent_fragment_downloads": 4,
+                            # Keep sequential (1) so yt-dlp FragmentFD never races ctx['fragment_index'] in .ytdl ahead of appended .part bytes on Pause/Resume
+                            "concurrent_fragment_downloads": 1,
                             "buffersize": 1024 * 64,
                             "progress_hooks": [ydl_hook],
                             "postprocessor_hooks": [ydl_pp_hook],
@@ -9024,13 +9137,14 @@ class IDMGUIApp:
                             task.bytes_downloaded = task.total_bytes
                     if _is_stale():
                         return
-                    task.status = TaskStatus.COMPLETED
+                    _free_my_slot(TaskStatus.COMPLETED)
                     self.task_speeds[task_id] = 0.0
                     self._persist_queue(force=True)
                     _release_active_worker()
                     self._on_download_complete(task, progress_dlg)
                 except DownloadAborted:
                     if self._task_gen.get(task_id) == my_gen:
+                        _free_my_slot()
                         self.task_speeds[task_id] = 0.0
                         self._persist_queue(force=True)
                         if task.status == TaskStatus.PAUSED and progress_dlg:
@@ -9049,17 +9163,18 @@ class IDMGUIApp:
                     if _is_stale():
                         return
                     if stop_event.is_set() or task.status in (TaskStatus.PAUSED, TaskStatus.CANCELLED):
+                        _free_my_slot()
                         self.task_speeds[task_id] = 0.0
                         self._persist_queue(force=True)
                         _release_active_worker()
                         return
-                    task.status = TaskStatus.FAILED
                     task.error = str(e)
+                    _free_my_slot(TaskStatus.FAILED)
                     self.task_speeds[task_id] = 0.0
                     self._persist_queue(force=True)
 
                     def _finish_failed_stream(d=progress_dlg, err=str(e)):
-                        self._advance_manual_batch_queue()
+                        self._advance_slot_scheduler()
                         if not _is_stale() and d is not None:
                             try:
                                 if hasattr(d, "set_status_state"):
@@ -9074,6 +9189,17 @@ class IDMGUIApp:
                     _release_active_worker()
                     self._wake_main_callbacks()
             else:
+                if getattr(task, "_needs_initial_probe_explicit", False):
+                    task._needs_initial_probe_explicit = False  # type: ignore[attr-defined]
+                    try:
+                        pinfo_init = self.engine.probe_info(task.url)
+                        if not _is_stale() and not stop_event.is_set():
+                            self._apply_probe_info_to_task(task_id, pinfo_init)
+                    except Exception:
+                        pass
+                    if _is_stale() or stop_event.is_set() or task.status in (TaskStatus.PAUSED, TaskStatus.CANCELLED):
+                        return
+
                 req_headers = dict(self.task_headers.get(task_id) or {})
                 if any(k in task.url for k in ["tiktokcdn.com", "byteoversea.com", "ibytedtos.com"]) or "tiktok.com" in referer:
                     if "Referer" not in req_headers:
@@ -9101,25 +9227,34 @@ class IDMGUIApp:
                     "probed_at": getattr(task, "probed_at", None),
                 }
                 req_timeout, req_retries, req_backoff = _connection_preset_params()
-                res: DownloadResult = self.engine.download(
-                    task.url,
-                    task.output_path,
-                    num_parts=active_parts,
-                    progress_callback=progress_cb,
-                    stop_event=stop_event,
-                    headers=req_headers,
-                    known_size=task.total_bytes if (task.total_bytes > 0 and not is_resuming_prior) else None,
-                    part_progress_callback=part_cb,
-                    speed_limit_bps=getattr(task, "speed_limit_bps", 0),
-                    task_id=task_id,
-                    resume_state=resume_state,
-                    metadata_callback=metadata_cb,
-                    notice_callback=notice_cb,
-                    phase_callback=phase_cb,
-                    timeout=req_timeout,
-                    max_retries=req_retries,
-                    backoff_factor=req_backoff,
-                )
+                try:
+                    res: DownloadResult = self.engine.download(
+                        task.url,
+                        task.output_path,
+                        num_parts=active_parts,
+                        progress_callback=progress_cb,
+                        stop_event=stop_event,
+                        headers=req_headers,
+                        known_size=task.total_bytes if (task.total_bytes > 0 and not is_resuming_prior) else None,
+                        part_progress_callback=part_cb,
+                        speed_limit_bps=getattr(task, "speed_limit_bps", 0),
+                        task_id=task_id,
+                        resume_state=resume_state,
+                        metadata_callback=metadata_cb,
+                        notice_callback=notice_cb,
+                        phase_callback=phase_cb,
+                        timeout=req_timeout,
+                        max_retries=req_retries,
+                        backoff_factor=req_backoff,
+                    )
+                except Exception as unexpected_exc:
+                    res = DownloadResult(
+                        success=False,
+                        output_path=task.output_path,
+                        bytes_downloaded=int(task.bytes_downloaded or 0),
+                        num_parts=int(active_parts),
+                        error=str(unexpected_exc),
+                    )
 
                 if self._task_gen.get(task_id) != my_gen:
                     return
@@ -9146,10 +9281,9 @@ class IDMGUIApp:
                     pending_ui_notices.append(res.notice)
 
                 if stop_event.is_set() or task.status in (TaskStatus.PAUSED, TaskStatus.CANCELLED) or (not res.success and "stopped" in (res.error or "").lower()):
-                    if task.status == TaskStatus.DOWNLOADING:
-                        task.status = TaskStatus.PAUSED
                     if res.bytes_downloaded >= 0 and (res.parts_dir or res.bytes_downloaded > 0):
                         task.bytes_downloaded = res.bytes_downloaded
+                    _free_my_slot(TaskStatus.PAUSED if task.status == TaskStatus.DOWNLOADING else None)
                     self.task_speeds[task_id] = 0.0
                     self._persist_queue(force=True)
 
@@ -9178,11 +9312,11 @@ class IDMGUIApp:
                     return
 
                 if res.success:
-                    task.status = TaskStatus.COMPLETED
                     task.bytes_downloaded = res.bytes_downloaded
                     task.total_bytes = res.bytes_downloaded
                     task.parts_dir = None
                     task.part_ranges = None
+                    _free_my_slot(TaskStatus.COMPLETED)
                     self.task_speeds[task_id] = 0.0
                     self._persist_queue(force=True)
                     for nm in pending_ui_notices:
@@ -9197,11 +9331,11 @@ class IDMGUIApp:
                     if res.error and ("disk full" in res.error.lower() or "insufficient disk space" in res.error.lower()):
                         _record_notice_state(res.error)
                         pending_ui_notices.append(res.error)
-                    task.status = TaskStatus.FAILED
+                    _free_my_slot(TaskStatus.FAILED)
                     self._persist_queue(force=True)
 
                     def _finish_failed_http(d=progress_dlg, err=str(res.error), notices=tuple(pending_ui_notices)):
-                        self._advance_manual_batch_queue()
+                        self._advance_slot_scheduler()
                         if not _is_stale():
                             for nm in notices:
                                 self._show_resume_notice(nm)
@@ -9468,7 +9602,7 @@ class IDMGUIApp:
                 self._pump_complete_queue()
 
             self._cleanup_task_tracking(task.task_id)
-            self._advance_manual_batch_queue()
+            self._advance_slot_scheduler()
             try:
                 if self.root.state() == "withdrawn":
                     self.root.after(800, self._trim_memory_if_idle)
@@ -9664,6 +9798,11 @@ class IDMGUIApp:
                 speed_str,
             )
             cur_lang = getattr(self, "_active_lang", None)
+            waiting_tip = (
+                tr("tip_waiting_for_slot", lang=cur_lang)
+                if (task.status == TaskStatus.QUEUED and self.is_waiting_for_slot(tid))
+                else ""
+            )
             meta = {
                 "url": task.url,
                 "pct": pct,
@@ -9672,6 +9811,7 @@ class IDMGUIApp:
                 "speed_bps": float(curr_speed),
                 "eta_text": eta_text,
                 "status_tag": status_tag,
+                "status_tip": waiting_tip,
                 "resume_notice": self._translate_resume_notice(getattr(task, "resume_notice", None), lang=cur_lang),
                 "error": getattr(task, "error", None) or "",
             }
@@ -9729,21 +9869,38 @@ class IDMGUIApp:
         return list(self.tree.selection())
 
     def resume_selected(self):
-        tids = self._get_selected_task_ids()
-        for tid in tids:
-            task = self.queue.get_task(tid)
-            if task and task.status in (TaskStatus.PAUSED, TaskStatus.FAILED, TaskStatus.CANCELLED, TaskStatus.QUEUED):
-                self.resume_task_by_id(tid)
-        self._sync_contextual_toolbar()
+        tids = [
+            tid
+            for tid in self._get_selected_task_ids()
+            if (t := self.queue.get_task(tid)) is not None
+            and t.status in (TaskStatus.PAUSED, TaskStatus.FAILED, TaskStatus.CANCELLED, TaskStatus.QUEUED)
+        ]
+        if tids:
+            self._dispatch_tasks_via_scheduler(tids, force_single=False)
+        else:
+            self._sync_contextual_toolbar()
 
     def start_selected(self):
-        """Starts selected Queued items and resumes any Paused/Failed/Cancelled items in the selection."""
-        tids = self._get_selected_task_ids()
-        for tid in tids:
-            task = self.queue.get_task(tid)
-            if task and task.status in (TaskStatus.QUEUED, TaskStatus.PAUSED, TaskStatus.FAILED, TaskStatus.CANCELLED):
-                self.resume_task_by_id(tid)
-        self._sync_contextual_toolbar()
+        """Starts selected Queued items and resumes any Paused/Failed/Cancelled items in the selection.
+
+        Single-item manual Start on a Queued task always runs immediately while still reserving an
+        occupied slot in the central scheduler; multi-selection Start enforces max_simultaneous_downloads.
+        """
+        tids = [
+            tid
+            for tid in self._get_selected_task_ids()
+            if (t := self.queue.get_task(tid)) is not None
+            and t.status in (TaskStatus.QUEUED, TaskStatus.PAUSED, TaskStatus.FAILED, TaskStatus.CANCELLED)
+        ]
+        if not tids:
+            self._sync_contextual_toolbar()
+            return
+        is_single_manual_queued = (
+            len(tids) == 1
+            and (t0 := self.queue.get_task(tids[0])) is not None
+            and t0.status == TaskStatus.QUEUED
+        )
+        self._dispatch_tasks_via_scheduler(tids, force_single=is_single_manual_queued)
 
     def pause_selected(self):
         tids = self._get_selected_task_ids()
@@ -9812,11 +9969,9 @@ class IDMGUIApp:
         if task.status == TaskStatus.COMPLETED:
             self.open_selected_file()
         elif task.status == TaskStatus.QUEUED:
-            self.resume_task_by_id(tid)
-            self._sync_contextual_toolbar()
+            self._dispatch_tasks_via_scheduler([tid], force_single=True)
         elif task.status in (TaskStatus.PAUSED, TaskStatus.FAILED, TaskStatus.CANCELLED):
-            self.resume_task_by_id(tid)
-            self._sync_contextual_toolbar()
+            self._dispatch_tasks_via_scheduler([tid], force_single=False)
         elif task.status == TaskStatus.DOWNLOADING:
             self.toggle_details_for_selection(event)
 
@@ -9826,71 +9981,243 @@ class IDMGUIApp:
             tr("about_dialog_body"),
         )
 
-    def _advance_manual_batch_queue(self):
-        """Advances remaining items queued explicitly via start_all_queued up to max concurrency (3)."""
+    def get_max_simultaneous_downloads(self) -> int:
+        override = getattr(self, "_manual_batch_max_concurrent_override", None)
+        if override is not None:
+            return max(1, int(override))
+        if hasattr(self.settings, "get_max_simultaneous_downloads"):
+            return self.settings.get_max_simultaneous_downloads()
+        val, _ = settings.normalize_max_simultaneous_downloads(
+            self.settings.data.get("max_simultaneous_downloads", 3), default=3
+        )
+        return val
+
+    def get_reserved_slot_count(self) -> int:
+        with self._task_ctrl_lock:
+            return len(self._reserved_slots)
+
+    def is_waiting_for_slot(self, task_id: str) -> bool:
+        with self._task_ctrl_lock:
+            return task_id in self._waiting_slot_queue
+
+    def _alloc_slot_locked(self, task_id: str) -> int:
+        existing = self._reserved_slots.get(task_id)
+        if existing is not None:
+            if task_id in self._waiting_slot_queue:
+                self._waiting_slot_queue[:] = [x for x in self._waiting_slot_queue if x != task_id]
+            return existing
+        self._next_slot_token += 1
+        tok = self._next_slot_token
+        self._reserved_slots[task_id] = tok
+        if task_id in self._waiting_slot_queue:
+            self._waiting_slot_queue[:] = [x for x in self._waiting_slot_queue if x != task_id]
+        return tok
+
+    def _reserve_single_slot(self, task_id: str) -> int:
+        with self._task_ctrl_lock:
+            return self._alloc_slot_locked(task_id)
+
+    def _release_slot_locked(self, task_id: str, token: Optional[int] = None) -> bool:
+        if token is None:
+            return self._reserved_slots.pop(task_id, None) is not None
+        if self._reserved_slots.get(task_id) == token:
+            self._reserved_slots.pop(task_id, None)
+            return True
+        return False
+
+    def _sync_batch_waiting_notice(self) -> None:
+        with self._task_ctrl_lock:
+            self._waiting_slot_queue[:] = [
+                tid
+                for tid in self._waiting_slot_queue
+                if (t := self.queue.get_task(tid)) is not None
+                and t.status == TaskStatus.QUEUED
+                and tid not in self._reserved_slots
+            ]
+            waiting_n = len(self._waiting_slot_queue)
+            if waiting_n > 0:
+                if self._batch_started_count <= 0:
+                    self._batch_started_count = len(self._reserved_slots)
+                total_n = max(self._batch_total_count, self._batch_started_count + waiting_n)
+                self._batch_total_count = total_n
+                msg = f"Started {self._batch_started_count} of {total_n}, {waiting_n} waiting"
+            else:
+                self._batch_total_count = 0
+                self._batch_started_count = 0
+                msg = ""
+        if msg:
+            self._show_resume_notice(msg)
+        else:
+            raw_cur = getattr(self, "_resume_notice_raw", None) or ""
+            if raw_cur.startswith("Started ") and " waiting" in raw_cur:
+                self._dismiss_resume_notice(force=True)
+
+    def _advance_slot_scheduler(self):
+        """Advances waiting items into reserved slots up to max_simultaneous_downloads."""
         if getattr(self, "_shutting_down", False) or getattr(self, "_is_destroyed", False):
             return
+        to_launch: list[tuple[str, int]] = []
         with self._task_ctrl_lock:
-            batch = getattr(self, "_manual_batch_queue", None)
-            if not batch:
-                return
-            cap = max(1, int(getattr(self, "_manual_batch_max_concurrent", 3) or 3))
-            active_now = sum(1 for t in self.queue.list_tasks() if t.status == TaskStatus.DOWNLOADING)
-            to_start: list[str] = []
-            while active_now + len(to_start) < cap and batch:
-                cand_tid = batch.pop(0)
-                t_obj = self.queue.get_task(cand_tid)
-                if t_obj and t_obj.status == TaskStatus.QUEUED:
-                    to_start.append(cand_tid)
-        for cand_tid in to_start:
-            self.resume_task_by_id(cand_tid)
+            self._waiting_slot_queue[:] = [
+                tid
+                for tid in self._waiting_slot_queue
+                if (t := self.queue.get_task(tid)) is not None
+                and t.status == TaskStatus.QUEUED
+                and tid not in self._reserved_slots
+            ]
+            if not self._waiting_slot_queue:
+                if self._batch_total_count > 0:
+                    self._batch_total_count = 0
+                    self._batch_started_count = 0
+                raw_cur = getattr(self, "_resume_notice_raw", None) or ""
+                clear_waiting = raw_cur.startswith("Started ") and " waiting" in raw_cur
+            else:
+                clear_waiting = False
+                cap = self.get_max_simultaneous_downloads()
+                while len(self._reserved_slots) < cap and self._waiting_slot_queue:
+                    cand_tid = self._waiting_slot_queue.pop(0)
+                    t_obj = self.queue.get_task(cand_tid)
+                    if t_obj is None or t_obj.status != TaskStatus.QUEUED or cand_tid in self._reserved_slots:
+                        continue
+                    tok = self._alloc_slot_locked(cand_tid)
+                    t_obj.status = TaskStatus.DOWNLOADING
+                    t_obj.error = None
+                    to_launch.append((cand_tid, tok))
+                if to_launch:
+                    self._batch_started_count += len(to_launch)
+                    waiting_rem = len(self._waiting_slot_queue)
+                    if waiting_rem > 0:
+                        self._batch_total_count = max(
+                            self._batch_total_count, self._batch_started_count + waiting_rem
+                        )
+
+        if clear_waiting and not to_launch:
+            self._dismiss_resume_notice(force=True)
+            return
+        if not to_launch:
+            return
+
+        actual_launched = 0
+        for cand_tid, tok in to_launch:
+            if self.resume_task_by_id(cand_tid, _pre_reserved_token=tok) is not False:
+                actual_launched += 1
+            else:
+                with self._task_ctrl_lock:
+                    self._batch_started_count = max(0, self._batch_started_count - 1)
+        self._sync_batch_waiting_notice()
+        self._sync_contextual_toolbar(allow_animate=False)
+
+    def _advance_manual_batch_queue(self):
+        self._advance_slot_scheduler()
+
+    def _dispatch_tasks_via_scheduler(
+        self,
+        task_ids: list[str],
+        *,
+        force_single: bool = False,
+        max_concurrent: Optional[int] = None,
+    ) -> int:
+        if max_concurrent is not None:
+            self._manual_batch_max_concurrent_override = max(1, int(max_concurrent))
+
+        to_launch: list[tuple[str, int]] = []
+        had_waiting = False
+        with self._task_ctrl_lock:
+            seen: set[str] = set()
+            eligible: list[DownloadTask] = []
+            for tid in task_ids:
+                if tid in seen:
+                    continue
+                seen.add(tid)
+                t_obj = self.queue.get_task(tid)
+                if t_obj is None:
+                    continue
+                if tid in self._reserved_slots:
+                    continue
+                if t_obj.status in (
+                    TaskStatus.QUEUED,
+                    TaskStatus.PAUSED,
+                    TaskStatus.FAILED,
+                    TaskStatus.CANCELLED,
+                ):
+                    eligible.append(t_obj)
+
+            if not eligible:
+                self._sync_contextual_toolbar(allow_animate=False)
+                return 0
+
+            if force_single and len(eligible) == 1:
+                t_one = eligible[0]
+                was_waiting = t_one.task_id in self._waiting_slot_queue
+                tok = self._alloc_slot_locked(t_one.task_id)
+                t_one.status = TaskStatus.DOWNLOADING
+                t_one.error = None
+                to_launch.append((t_one.task_id, tok))
+                had_waiting = was_waiting or bool(self._waiting_slot_queue)
+            else:
+                cap = self.get_max_simultaneous_downloads()
+                was_active_batch = bool(self._waiting_slot_queue)
+                for t_cand in eligible:
+                    if len(self._reserved_slots) < cap:
+                        tok = self._alloc_slot_locked(t_cand.task_id)
+                        t_cand.status = TaskStatus.DOWNLOADING
+                        t_cand.error = None
+                        to_launch.append((t_cand.task_id, tok))
+                    else:
+                        t_cand.status = TaskStatus.QUEUED
+                        t_cand.error = None
+                        if t_cand.task_id not in self._waiting_slot_queue:
+                            self._waiting_slot_queue.append(t_cand.task_id)
+                waiting_now = len(self._waiting_slot_queue)
+                if waiting_now > 0:
+                    had_waiting = True
+                    if was_active_batch:
+                        self._batch_started_count += len(to_launch)
+                    else:
+                        self._batch_started_count = len(to_launch)
+                    self._batch_total_count = self._batch_started_count + waiting_now
+                else:
+                    self._batch_total_count = 0
+                    self._batch_started_count = 0
+
+        started_count = 0
+        for tid, tok in to_launch:
+            if self.resume_task_by_id(tid, _pre_reserved_token=tok, _force_single=force_single) is not False:
+                started_count += 1
+            elif not force_single:
+                with self._task_ctrl_lock:
+                    self._batch_started_count = max(0, self._batch_started_count - 1)
+
+        if had_waiting:
+            self._sync_batch_waiting_notice()
+        self._persist_queue(force=True)
+        self._sync_contextual_toolbar(allow_animate=False)
+        return started_count
 
     def _start_batch_tasks(
         self,
         candidate_statuses: tuple[TaskStatus, ...],
         max_concurrent: Optional[int] = None,
     ):
-        with self._task_ctrl_lock:
-            cap = max(1, int(max_concurrent or getattr(self, "_manual_batch_max_concurrent", 3) or 3))
-            self._manual_batch_max_concurrent = cap
-            all_tasks = self.queue.list_tasks()
-            candidates = [t for t in all_tasks if t.status in candidate_statuses]
-            if not candidates:
-                self._sync_contextual_toolbar()
-                return
-            active_now = sum(1 for t in all_tasks if t.status == TaskStatus.DOWNLOADING)
-            slots = max(0, cap - active_now)
-            immediate = [t.task_id for t in candidates[:slots]]
-            overflow = candidates[slots:]
-            for t_ov in overflow:
-                t_ov.status = TaskStatus.QUEUED
-                t_ov.error = None
-                if t_ov.task_id not in self._manual_batch_queue:
-                    self._manual_batch_queue.append(t_ov.task_id)
-            total_count = len(candidates)
-            waiting_count = len(overflow)
-        started_count = 0
-        for tid in immediate:
-            if self.resume_task_by_id(tid) is not False:
-                started_count += 1
-        if waiting_count > 0:
-            actual_waiting = max(0, total_count - started_count)
-            self._show_resume_notice(f"Started {started_count} of {total_count}, {actual_waiting} waiting")
-        self._persist_queue(force=True)
-        self._sync_contextual_toolbar()
+        all_tasks = self.queue.list_tasks()
+        cand_ids = [t.task_id for t in all_tasks if t.status in candidate_statuses]
+        self._dispatch_tasks_via_scheduler(cand_ids, force_single=False, max_concurrent=max_concurrent)
 
     def start_all_queued(self, max_concurrent: Optional[int] = None):
-        """Starts queued tasks manually, capped at max_concurrent (default 3) simultaneous downloads."""
+        """Starts queued tasks manually via central slot scheduler (capped at Max simultaneous downloads)."""
         self._start_batch_tasks((TaskStatus.QUEUED,), max_concurrent=max_concurrent)
 
     def pause_all(self):
         with self._task_ctrl_lock:
-            self._manual_batch_queue.clear()
+            self._waiting_slot_queue.clear()
+            self._batch_total_count = 0
+            self._batch_started_count = 0
         for task in self.queue.list_tasks(status=TaskStatus.DOWNLOADING):
             self.pause_task_by_id(task.task_id)
+        self._sync_batch_waiting_notice()
 
     def resume_all(self, max_concurrent: Optional[int] = None):
-        """Resumes/starts Paused, Queued, Failed, and Cancelled tasks respecting batch concurrency cap (3)."""
+        """Resumes/starts Paused, Queued, Failed, and Cancelled tasks via central slot scheduler."""
         self._start_batch_tasks(
             (TaskStatus.PAUSED, TaskStatus.QUEUED, TaskStatus.FAILED, TaskStatus.CANCELLED),
             max_concurrent=max_concurrent,
@@ -11149,10 +11476,23 @@ class IDMGUIApp:
         if target_path and os.path.exists(target_path):
             with open(target_path, "r", encoding="utf-8") as f:
                 lines = [l.strip() for l in f if l.strip().startswith("http")]
+            added_tids: list[str] = []
             for u in lines:
-                category = self._detect_category(u, os.path.basename(u))
+                parsed = urllib.parse.urlparse(u)
+                fname = os.path.basename(parsed.path) or "downloaded_file.bin"
+                category = self._detect_category(u, fname)
                 folder = settings.get_category_path(category)
-                self.start_download(u, folder)
+                out_path = os.path.join(folder, fname)
+                tid = self.queue.add_task(url=u, output_path=out_path)
+                t_obj = self.queue.get_task(tid)
+                if t_obj:
+                    t_obj.status = TaskStatus.QUEUED
+                    t_obj.num_parts = settings.get_max_connections()
+                    t_obj._needs_initial_probe_explicit = True  # type: ignore[attr-defined]
+                added_tids.append(tid)
+            if added_tids:
+                self._persist_queue(force=True)
+                self._dispatch_tasks_via_scheduler(added_tids, force_single=False)
 
     def show_tip_of_the_day(self):
         messagebox.showinfo(

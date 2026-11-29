@@ -595,8 +595,8 @@ class DownloadInfoDialog:
 
         self.top.update_idletasks()
         req_h = max(win_h, self._root_panel.winfo_reqheight() + 2)
-        req_w = max(win_w, self._root_panel.winfo_reqwidth() + 2)
-        self.top.minsize(max(min_w, req_w - scale_px(40, scale=s)), max(min_h, req_h - scale_px(40, scale=s)))
+        req_w = win_w
+        self.top.minsize(win_w, max(min_h, req_h - scale_px(40, scale=s)))
         center_modal_on_parent(self.top, self.parent, req_w, req_h)
 
         bind_modal_keyboard_focus_navigation(
@@ -871,7 +871,7 @@ class DownloadInfoDialog:
                 return
             self.top.update_idletasks()
             s = getattr(self, "_scale", 1.0)
-            cur_w = max(self.top.winfo_width(), self._root_panel.winfo_reqwidth(), scale_px(568, scale=s))
+            cur_w = scale_px(568, scale=s)
             req_h = max(scale_px(406, scale=s), self._root_panel.winfo_reqheight() + 2)
             max_h = max(320, self.top.winfo_screenheight() - 60)
             self.top.geometry(f"{cur_w}x{min(req_h, max_h)}")
@@ -2946,6 +2946,7 @@ class OptionsDialog:
 
     _CONN_KEYS = ("high", "medium", "low")
     _VALID_MAX_CONNS = ("8", "16", "24", "32")
+    _VALID_MAX_SIMUL = ("1", "2", "3", "4", "5")
 
     def __init__(
         self,
@@ -2965,6 +2966,7 @@ class OptionsDialog:
         self._ipc_port_override = ipc_port
         self.categories = [get_category_display_name(k) for k in CATEGORY_KEYS]
         self.conn_options = list(self._VALID_MAX_CONNS)
+        self.simul_options = list(self._VALID_MAX_SIMUL)
         self._tab_order = ["general", "file_types", "save_to", "connection"]
         self._active_tab = "general"
         self._tab_buttons: dict[str, GlassSegmentedTabButton] = {}
@@ -2985,6 +2987,11 @@ class OptionsDialog:
             if n <= opt:
                 return str(opt)
         return "32"
+
+    @classmethod
+    def _normalize_max_simultaneous(cls, raw_val: Any) -> str:
+        val, _ = settings.normalize_max_simultaneous_downloads(raw_val, default=3)
+        return str(val)
 
     def _resolve_ipc_status(self) -> tuple[bool, int]:
         port = 19900
@@ -3703,7 +3710,7 @@ class OptionsDialog:
             font=dialog_font(12, scale=s),
             anchor=tk.W,
         )
-        self.lbl_conn_summary.pack(anchor=tk.W, pady=(scale_px(8, scale=s), scale_px(16, scale=s)))
+        self.lbl_conn_summary.pack(anchor=tk.W, pady=(scale_px(6, scale=s), scale_px(14, scale=s)))
         self._update_conn_summary()
 
         self._make_section_header(tab, "opt_sec_max_conn", bg=bg, scale=s)
@@ -3723,14 +3730,47 @@ class OptionsDialog:
         )
         self.conn_selector.pack(anchor=tk.W)
 
-        tk.Label(
+        self.lbl_conn_note = tk.Label(
             tab,
             text=tr("opt_conn_note"),
             bg=bg,
             fg=THEME["text_muted"],
             font=dialog_font(12, scale=s),
             anchor=tk.W,
-        ).pack(anchor=tk.W, pady=(scale_px(8, scale=s), 0))
+        )
+        self.lbl_conn_note.pack(anchor=tk.W, pady=(scale_px(6, scale=s), scale_px(14, scale=s)))
+
+        self._make_section_header(tab, "opt_sec_max_simul", bg=bg, scale=s)
+
+        raw_simul = (
+            self.sm.get_max_simultaneous_downloads()
+            if hasattr(self.sm, "get_max_simultaneous_downloads")
+            else self.sm.data.get("max_simultaneous_downloads", 3)
+        )
+        norm_simul = self._normalize_max_simultaneous(raw_simul)
+        self.simul_var = tk.StringVar(value=norm_simul)
+        self.simul_selector = GlassSegmentedSelector(
+            tab,
+            values=self.simul_options,
+            textvariable=self.simul_var,
+            parent_bg=bg,
+            pad_px=3,
+            btn_height_px=30,
+            btn_min_w_px=52,
+            container_radius=12,
+            item_radius=9,
+        )
+        self.simul_selector.pack(anchor=tk.W)
+
+        self.lbl_simul_note = tk.Label(
+            tab,
+            text=tr("opt_simul_note"),
+            bg=bg,
+            fg=THEME["text_muted"],
+            font=dialog_font(12, scale=s),
+            anchor=tk.W,
+        )
+        self.lbl_simul_note.pack(anchor=tk.W, pady=(scale_px(6, scale=s), 0))
 
     def _update_conn_summary(self):
         summaries = tr("opt_conn_summaries")
@@ -3891,6 +3931,16 @@ class OptionsDialog:
             try:
                 val = int(self._normalize_max_connections(self.conn_var.get()))
                 self.sm.set_max_connections(val)
+            except Exception:
+                pass
+
+            # Save normalized max simultaneous downloads (1..5)
+            try:
+                val_sim = int(self._normalize_max_simultaneous(self.simul_var.get()))
+                if hasattr(self.sm, "set_max_simultaneous_downloads"):
+                    self.sm.set_max_simultaneous_downloads(val_sim)
+                else:
+                    self.sm.data["max_simultaneous_downloads"] = val_sim
             except Exception:
                 pass
 

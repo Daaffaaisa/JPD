@@ -44,17 +44,27 @@ During pre-commit full-suite verification after Kelompok 4 (`c9eac98`), several 
    - **Fix:** Split `_post_to_main` into non-blocking `O(1)` `_enqueue_main_callback` (executed *before* `_release_active_worker()`) + `_wake_main_callbacks()` (executed *after* `_release_active_worker()`).
 3. **Loopback `TCP RST` Buffer Purge in `test_k4_item11` & Temp Path Glyph Width in `test_stage_f1_new_download_dialog`:**
    - On Windows loopback (`127.0.0.1`), sending `SO_LINGER(1, 0)` (`TCP RST`) immediately after `wfile.write` purges unread bytes in the client socket's `SO_RCVBUF` before `iter_content` reads the first chunk (`bytes_downloaded == 0`); pacing `MidDropHandler` and dropping at `min(drop_limit, len(view) // 2)` makes partial mid-stream failure deterministic across retries.
-   - In `test_f1a_rest_state_pixel_parity_with_reference_commit`, random wide glyphs (e.g. `W`/`M`) in `tempfile.TemporaryDirectory()` pushed historical commit `ff1aa6b`'s `cb_remember` width from `568` to `569–571 px` while `HEAD` stayed `568 px`; using `p / "d"` keeps fixture setup deterministic without changing any assertion.
+   - **New download (`DownloadInfoDialog`) Fixed Width & Long Folder Path (`TAMBAHAN 3`):** Reverted the `"dl"` -> `"d"` fixture change in `tests/test_stage_f1_new_download_dialog.py`, locked `DownloadInfoDialog` horizontal geometry strictly to `scale_px(568, scale=s)` (`dialogs.py` & `GlassCheckBox._fit_suffix` in `dialog_widgets.py`) so window width never depends on path length, and added `test_f1a_long_folder_path_middle_ellipsis_tooltip_and_fixed_window_width` testing 200+ character deeply nested folder names with wide glyphs (`W`/`M`) across EN/ID and 100%/125% DPI (middle ellipsis + full-path tooltip). Note: in `test_f1a_rest_state_pixel_parity_with_reference_commit`, `ref` loads historical commit `ff1aa6b:src/idm_gui/dialogs.py` via `git show`; `HEAD` (`cur`) is always strictly `568 px`, whereas `ff1aa6b` predated `_fit_suffix` bounding and could widen by 1–3 px if `TemporaryDirectory()` randomly generated many wide `W`/`M` characters.
 4. **Full Suite Runs (Unlocked Desktop vs Windows Lock Screen):**
    - **Unlocked desktop (`GetForegroundWindow() != 0`, `GetCursorPos() != 0` — full 284-test suite WITHOUT `-m` filter, including all 4 `desktop_focus` Win32 `SC_SIZE` tests):**
      - `task-11936` Run 1: `283 passed, 1 xfailed` — `323.01s`
      - `task-11980` Run 1: `283 passed, 1 xfailed` — `336.65s`
      - `task-11980` Run 2: `283 passed, 1 xfailed` — `377.81s`
-     - *(Note: `task-11980` Run 3 experienced heavy CPU load `409.19s` + physical cursor movement during `SC_SIZE`, exposing `after(0, _step)` frame-0 timing in `_animate_details_slide`, fixed via `after(16, _step)` + initial panel alpha sync.)*
-   - **Locked Windows screen (`GetForegroundWindow() == 0`, `GetCursorPos() == 0` after ~22:50 WIB, which blocks Win32 `WM_SYSCOMMAND` `SC_SIZE` input-desktop access on the 4 `@pytest.mark.desktop_focus` tests — 3x consecutive `-m "not desktop_focus"` on final code):**
+     - *(Note: `after(16, _step)` added temporarily during K5 was reverted back to `after(0, _step)` in Pra-S3c per TAMBAHAN 2, recording `_details_slide_t0` so production animation starts immediately without artificial 16 ms delay.)*
+   - **Locked Windows screen (`GetForegroundWindow() == 0`, `GetCursorPos() == 0` after ~22:50 WIB, which blocks Win32 `WM_SYSCOMMAND` `SC_SIZE` input-desktop access on the 4 `@pytest.mark.desktop_focus` tests — 3x consecutive `-m "not desktop_focus"` on K5):**
      - Run 1: `279 passed, 4 deselected, 1 xfailed` — `368.26s` (`exit=0`)
      - Run 2: `279 passed, 4 deselected, 1 xfailed` — `365.58s` (`exit=0`)
      - Run 3: `279 passed, 4 deselected, 1 xfailed` — `365.68s` (`exit=0`)
+
+## Pre-S3c Final Verification (Central Slot Scheduler + `TAMBAHAN 1–3`)
+ Additional production fixes verified during full-suite stabilization:
+- Removed duplicate second `_force_win32_repaint()` in `_WindowResizeOverlay.finish` (`src/idm_gui/app.py`), cutting post-drag Win32 synchronous `RedrawWindow` time in half (`settle_ms < 250 ms`).
+- Changed `yt-dlp` `concurrent_fragment_downloads` from `4` to `1` (`src/idm_gui/app.py`) after full-suite Run 2 caught `FragmentFD`'s multi-thread `frag_progress_hook` overwriting `ctx['fragment_index']` in `.ytdl` ahead of appended `.part` fragments during HLS Pause + Resume (which silently dropped 2 unappended HLS segments on resume).
+- Made worker slot release (`_free_my_slot`) atomic with terminal `TaskStatus` transitions (`COMPLETED` / `FAILED` / `PAUSED`) under `_task_ctrl_lock`.
+- **3x Consecutive Full Pytest Suite WITHOUT `-m` Filter (`WTS SessionFlags == 1`, all 289 tests including all 4 `desktop_focus` Win32 modal drag tests):**
+  - Run 1: `288 passed, 1 xfailed` — `356.38s` (`exit=0`)
+  - Run 2: `288 passed, 1 xfailed` — `358.29s` (`exit=0`)
+  - Run 3: `288 passed, 1 xfailed` — `358.98s` (`exit=0`)
 
 ## Protocol If Flakiness Recurs
 If any timing-sensitive or desktop-focus test fails intermittently in future runs:

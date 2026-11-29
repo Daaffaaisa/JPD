@@ -2010,10 +2010,11 @@ class GlassCheckBox(tk.Frame):
             self._lbl_suffix.config(text="")
             return
         total_w = self.winfo_width()
-        if total_w <= 60:
-            avail = scale_px(210, scale=self._scale)
-        else:
-            avail = max(60, total_w - self._box.winfo_reqwidth() - self._lbl.winfo_reqwidth() - scale_px(18, scale=self._scale))
+        eff_total = total_w if total_w > 60 else scale_px(520, scale=self._scale)
+        avail = max(
+            60,
+            eff_total - self._box.winfo_reqwidth() - self._lbl.winfo_reqwidth() - scale_px(18, scale=self._scale),
+        )
         self._lbl_suffix.config(text=middle_ellipsis(self._suffix_full, avail, FONT_SMALL, widget=self))
 
     def _draw_box(self):

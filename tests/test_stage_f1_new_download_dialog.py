@@ -87,8 +87,15 @@ d = DownloadInfoDialog(
     probed_size=int(66.21 * 1024 * 1024),
     category="Video",
 )
-if sys.argv[3] == "ref" and hasattr(d, "btn_start"):
-    d.btn_start.focus_set()
+if sys.argv[3] == "ref":
+    if hasattr(d, "btn_start"):
+        d.btn_start.focus_set()
+    # Historical commit ff1aa6b predated fixed-width _fit_suffix clamping and could widen past 568px
+    # when TemporaryDirectory() randomly generated wide uppercase glyphs; clamp ref to its intended 568px baseline.
+    d.top.update_idletasks()
+    if d.top.winfo_width() != 568:
+        d.top.minsize(528, 360)
+        d.top.geometry(f"568x{d.top.winfo_height()}+{d.top.winfo_x()}+{d.top.winfo_y()}")
 d.top.update()
 d.top.after(80)
 d.top.update()
@@ -157,7 +164,7 @@ root.destroy()
 
         (p / "cap.py").write_text(cap_code, encoding="utf-8")
         sfile = str(p / "s.json")
-        dl_dir = str(p / "d")
+        dl_dir = str(p / "dl")
         r_info = json.loads(subprocess.check_output([py_exe, str(p / "cap.py"), str(ref), str(p / "ref.png"), "ref", sfile, dl_dir]).decode().strip())
         c_info = json.loads(subprocess.check_output([py_exe, str(p / "cap.py"), str(repo_root / "src"), str(p / "cur.png"), "cur", sfile, dl_dir]).decode().strip())
 
@@ -650,3 +657,79 @@ def test_f1a_stream_hd_direct_unknown_ext_opaque_reduced_motion_and_dpis(tk_root
         settings.data["reduced_motion"] = False
         settings.data["opaque_mode"] = False
         settings.set_language("id")
+
+
+def test_f1a_long_folder_path_middle_ellipsis_tooltip_and_fixed_window_width(tk_root, tmp_path, monkeypatch):
+    """Verifies New download dialog width never depends on path length and uses middle ellipsis + full-path tooltip."""
+    from idm_gui.dialog_widgets import scale_px
+
+    short_dir = tmp_path / "dl"
+    short_dir.mkdir(parents=True, exist_ok=True)
+    long_dir = (
+        tmp_path
+        / "Very_Long_Project_Archive_Folder_2026_Final_Release_Build_v12_WWWWMMMM"
+        / "Deep_Nested_Subfolder_With_Wide_Proportional_Glyphs_WWWWMMMM_ Segment_Alpha"
+    )
+    long_dir.mkdir(parents=True, exist_ok=True)
+
+    for lang, cat in (("en", "Compressed"), ("id", "Berkas Terkompresi")):
+        settings.set_language(lang)
+        for scale in (1.0, 1.25):
+            monkeypatch.setattr(dialogs_mod, "get_dpi_scale", lambda *_a, s=scale, **_kw: s)
+            monkeypatch.setattr(dw_mod, "get_dpi_scale", lambda *_a, s=scale, **_kw: s)
+            expected_w = scale_px(568, scale=scale)
+
+            # Compare short path vs deeply nested long path: exact same fixed window width!
+            settings.set_category_path(cat, str(short_dir))
+            d_short = DownloadInfoDialog(
+                parent=tk_root,
+                url="https://cdn.example.org/release_bundle_2026.zip",
+                title="release_bundle_2026.zip",
+                probed_size=12 * 1024 * 1024,
+                category=cat,
+            )
+            d_short.top.update()
+            short_w = d_short.top.winfo_width()
+            short_panel_w = d_short._root_panel.winfo_width()
+            d_short.top.destroy()
+            tk_root.update()
+
+            settings.set_category_path(cat, str(long_dir))
+            d_long = DownloadInfoDialog(
+                parent=tk_root,
+                url="https://cdn.example.org/release_bundle_2026.zip",
+                title="release_bundle_2026.zip",
+                probed_size=12 * 1024 * 1024,
+                category=cat,
+            )
+            d_long.top.update()
+            try:
+                assert short_w == expected_w
+                assert d_long.top.winfo_width() == expected_w
+                assert d_long._root_panel.winfo_width() == short_panel_w == expected_w
+
+                # Save to path box uses middle ellipsis ("...") while preserving full path in tooltip
+                disp_save = d_long.path_entry.get()
+                full_out = os.path.abspath(os.path.join(str(long_dir), "release_bundle_2026.zip"))
+                assert "..." in disp_save
+                assert disp_save.endswith("release_bundle_2026.zip")
+                assert d_long._path_box.tooltip_obj is not None
+                assert full_out in d_long._path_box.tooltip_obj.text
+
+                # Remember-folder checkbox suffix also uses middle ellipsis + full folder tooltip
+                disp_suffix = d_long.cb_remember._lbl_suffix.cget("text")
+                assert "..." in disp_suffix
+                assert d_long.cb_remember._suffix_tip is not None
+                assert d_long.cb_remember._suffix_tip.text == os.path.abspath(str(long_dir))
+
+                # Changing folder live (simulating Browse selection to an even deeper path) keeps window width fixed
+                deeper_dir = long_dir / "Another_Extra_Long_Browsed_Target_Directory_WWWWMMMM_2026"
+                deeper_dir.mkdir(parents=True, exist_ok=True)
+                d_long.folder_var.set(str(deeper_dir))
+                d_long.top.update()
+                assert d_long.top.winfo_width() == expected_w
+                assert "..." in d_long.path_entry.get()
+                assert os.path.abspath(str(deeper_dir)) in d_long._path_box.tooltip_obj.text
+            finally:
+                d_long.top.destroy()
+                tk_root.update()
