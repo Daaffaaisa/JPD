@@ -23,10 +23,15 @@ from idm_core.security import (
     RISKY_SCRIPT_OR_SHORTCUT_EXTS,
     InvalidDownloadUrlError,
     UnsafePathError,
+    apply_mark_of_the_web,
     detect_download_category,
+    evaluate_filename_security,
     resolve_safe_output_path,
     sanitize_client_filename,
+    validate_client_category,
     validate_download_url,
+    verify_directory_not_reparse,
+    verify_existing_file_in_dir,
 )
 from idm_scheduler.queue import DownloadQueue, DownloadTask, TaskStatus
 from idm_server.server import LocalDownloadServer
@@ -5845,19 +5850,13 @@ class IDMGUIApp:
         return sanitize_client_filename(title, url=url, category=category)
 
     def _check_file_security(self, filename: str) -> tuple[bool, str]:
-        """Detects double-extension scams (e.g. invoice.pdf.exe) and high-risk auto-exec/script extensions."""
-        lower = (filename or "").lower()
-        parts = lower.split(".")
-        if len(parts) >= 3:
-            last_ext = parts[-1]
-            penultimate_ext = parts[-2]
-            if last_ext in DANGEROUS_EXEC_EXTS and penultimate_ext in DOCUMENT_OR_MEDIA_DECOY_EXTS:
-                return True, tr("sec_warn_double_ext", penultimate_ext=penultimate_ext, last_ext=last_ext)
-
-        if len(parts) >= 2 and parts[-1] in RISKY_SCRIPT_OR_SHORTCUT_EXTS:
-            return True, tr("sec_warn_risky_ext", ext=parts[-1])
-
-        return False, ""
+        """Evaluates dangerous single and double extensions using single-source `idm_core.security`."""
+        is_susp, reason_code, params = evaluate_filename_security(filename)
+        if not is_susp:
+            return False, ""
+        if reason_code == "double_ext":
+            return True, tr("sec_warn_double_ext", **params)
+        return True, tr("sec_warn_risky_ext", **params)
 
     def _on_server_task_added(self, task_id: str, payload: dict):
         try:
@@ -5905,7 +5904,11 @@ class IDMGUIApp:
                 else:
                     incoming_title = clean_t
 
-            category = self._detect_category(url, incoming_title)
+            raw_cat = payload.get("category")
+            if raw_cat is not None and str(raw_cat).strip() != "":
+                category = validate_client_category(raw_cat, default="Umum")
+            else:
+                category = self._detect_category(url, incoming_title)
             clean_title = self._get_clean_title_with_ext(url, incoming_title, category)
             remembered_dir = settings.get_category_path(category)
             try:
@@ -7056,6 +7059,8 @@ class IDMGUIApp:
 
         if "fragmented stream cannot resume reliably" in low:
             return tr("resume_notice_fragment_track_restart", lang=lang)
+        if "yt-dlp version outside tested range" in low:
+            return tr("resume_notice_ytdlp_fallback_seq", lang=lang)
         if "stream hd source cannot resume" in low:
             return "Stream HD source cannot resume, restarting" if is_en else "Sumber Stream HD tidak bisa dilanjutkan, mengulang dari awal"
         if "file changed on server" in low:
@@ -8625,6 +8630,7 @@ class IDMGUIApp:
                     self._persist_queue(force=True)
                     self._notify_task_state_changed()
 
+        is_susp_manual, warn_manual = self._check_file_security(title)
         dlg = DownloadInfoDialog(
             parent=self.root,
             url=url,
@@ -8632,6 +8638,8 @@ class IDMGUIApp:
             probed_size=0,
             category=category,
             on_action=on_action,
+            is_suspicious=is_susp_manual,
+            security_warning=warn_manual,
             is_probing=not is_yt,
         )
         dlg_ref["dlg"] = dlg
@@ -8931,16 +8939,32 @@ class IDMGUIApp:
                     from idm_core.stream_fragment import (
                         HONEST_FRAGMENT_RESTART_NOTICE,
                         UNRELIABLE_FRAGMENT_REASON,
+                        YTDLP_FALLBACK_SEQUENTIAL_NOTICE,
                         StreamFragSession,
                         inspect_and_prepare_stream_resume,
+                        resolve_fragment_concurrency,
                         stream_fragment_session,
                     )
 
-                    out_abs = os.path.abspath(task.output_path)
-                    out_dir = os.path.dirname(out_abs)
+                    raw_out_abs = os.path.abspath(task.output_path)
+                    out_dir = os.path.dirname(raw_out_abs)
+                    os.makedirs(out_dir, exist_ok=True)
+                    trusted_stream_dir = verify_directory_not_reparse(out_dir)
+                    raw_out_name = os.path.basename(raw_out_abs)
+                    clean_stream_name = sanitize_client_filename(
+                        raw_out_name,
+                        url=stream_url,
+                        category="Video",
+                        default_stem="video",
+                    )
+                    out_abs = resolve_safe_output_path(out_dir, clean_stream_name)
+                    task.output_path = out_abs
                     out_stem = os.path.splitext(os.path.basename(out_abs))[0] or "video"
                     safe_stem = out_stem.replace("%", "%%")
-                    os.makedirs(out_dir, exist_ok=True)
+
+                    frag_concurrency, frag_fallback_reason = resolve_fragment_concurrency(desired=4)
+                    if frag_fallback_reason and not is_resuming_prior:
+                        notice_cb(YTDLP_FALLBACK_SEQUENTIAL_NOTICE)
 
                     def _cleanup_stream_parts(*, keep_completed_tracks: bool = False):
                         if os.path.isdir(out_dir):
@@ -9116,8 +9140,8 @@ class IDMGUIApp:
                                 "best"
                             ),
                             "merge_output_format": "mp4",
-                            # 4x concurrent fragments backed by StreamFragSession draining pause & verified .ytdl/.part state
-                            "concurrent_fragment_downloads": 4,
+                            # Version-guarded 4x fragment concurrency (falls back to 1 when yt-dlp is outside tested range)
+                            "concurrent_fragment_downloads": frag_concurrency,
                             "socket_timeout": min(15.0, max(2.0, drain_timeout_s + 1.5)),
                             "buffersize": 1024 * 64,
                             "progress_hooks": [ydl_hook],
@@ -9173,6 +9197,16 @@ class IDMGUIApp:
                                     break
                         task.output_path = downloaded_file
                         if os.path.exists(downloaded_file):
+                            verify_existing_file_in_dir(
+                                downloaded_file,
+                                trusted_stream_dir,
+                                expected_dir_path=out_dir,
+                            )
+                            apply_mark_of_the_web(
+                                downloaded_file,
+                                host_url=stream_url,
+                                referrer_url=referer,
+                            )
                             task.total_bytes = os.path.getsize(downloaded_file)
                             task.bytes_downloaded = task.total_bytes
                     if _is_stale():

@@ -1,40 +1,41 @@
-"""Centralized URL, filename, path, and reparse-point security sanitization (S3c-1).
+"""Centralized URL, category, filename, handle-verified path, and MOTW security module.
 
-All untrusted download entrypoints (`/api/download`, Native Messaging Host & Broker,
-`justpressdownload://` protocol handler, CLI arguments, and text-file URL imports) MUST
-validate URLs and resolve destination paths exclusively through this module.
+Covers S3c-1 and Langkah 0 security guarantees:
+- Strict `http`/`https` URL validation (`validate_download_url`)
+- Strict canonical category validation (`validate_client_category`, unknown -> `"Umum"`)
+- Single-source dangerous extension catalog (`DANGEROUS_EXEC_EXTS` + `evaluate_filename_security`)
+- Basename-only filename sanitization (`sanitize_client_filename`) preserving dangerous/double exts
+- Pre-open (`resolve_safe_output_path`) AND post-open handle verification (`GetFinalPathNameByHandleW`
+  via `verify_open_file_handle` / `verify_existing_file_in_dir`) closing TOCTOU junction swaps
+- Mark of the Web (`apply_mark_of_the_web`) writing `:Zone.Identifier` without query string or userinfo
 """
 
 from __future__ import annotations
 
+import ctypes
+import logging
 import os
 import re
 import stat
-from typing import Any, Optional
+import sys
+from typing import IO, Any, Optional
 import urllib.parse
+
+logger = logging.getLogger(__name__)
 
 
 class UnsafePathError(ValueError):
-    """Raised when a filename or destination path attempts traversal, ADS, or reparse escape."""
+    """Raised when a filename, directory, or open file handle escapes the trusted category path."""
 
 
 class InvalidDownloadUrlError(ValueError):
     """Raised when a download URL uses a disallowed scheme or contains unsafe characters."""
 
 
-# Bidirectional text override/isolate characters (e.g. U+202E RTLO extension spoofing)
 _BIDI_CHARS_RE = re.compile(r"[\u200e\u200f\u202a-\u202e\u2066-\u2069]")
-
-# ASCII C0 and C1 control characters (0x00..0x1F, 0x7F..0x9F)
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
-
-# Forbidden Windows filename characters
 _WIN_FORBIDDEN_RE = re.compile(r'[<>:"/\\|?*]')
 
-# UNC share prefix: \\server\share\... or //server/share/...
-_UNC_PREFIX_RE = re.compile(r"^(?:\\\\+|//+ )?[^\\/]+[\\/]+[^\\/]+[\\/]*")
-
-# Windows reserved device names (case-insensitive, with or without extension)
 _WINDOWS_RESERVED_NAMES = frozenset(
     {
         "CON",
@@ -54,58 +55,86 @@ _WINDOWS_RESERVED_NAMES = frozenset(
     }
 )
 
-# Dangerous Windows executable, script, shortcut, and system-config extensions (NEVER hide or strip!)
+CANONICAL_CATEGORIES: tuple[str, ...] = (
+    "Video",
+    "Musik",
+    "Gambar",
+    "Program",
+    "Dokumen",
+    "Berkas Terkompresi",
+    "Umum",
+)
+
+_CLIENT_CATEGORY_ALIASES: dict[str, str] = {
+    "video": "Video",
+    "musik": "Musik",
+    "music": "Musik",
+    "audio": "Musik",
+    "gambar": "Gambar",
+    "pictures": "Gambar",
+    "picture": "Gambar",
+    "images": "Gambar",
+    "image": "Gambar",
+    "foto": "Gambar",
+    "photo": "Gambar",
+    "program": "Program",
+    "programs": "Program",
+    "dokumen": "Dokumen",
+    "documents": "Dokumen",
+    "document": "Dokumen",
+    "berkas terkompresi": "Berkas Terkompresi",
+    "terkompresi": "Berkas Terkompresi",
+    "compressed": "Berkas Terkompresi",
+    "archive": "Berkas Terkompresi",
+    "zip": "Berkas Terkompresi",
+    "umum": "Umum",
+    "general": "Umum",
+}
+
+# Complete single-source dangerous executable/script/shortcut/installer/shell extension set (Langkah 0 #4).
+# Every extension in this set triggers a security warning (both standalone and in double extensions)
+# and MUST NEVER be hidden or stripped during sanitization.
 DANGEROUS_EXEC_EXTS = frozenset(
     {
         "exe",
-        "msi",
-        "msp",
+        "scr",
+        "com",
+        "pif",
         "bat",
         "cmd",
-        "com",
-        "scr",
+        "ps1",
+        "psm1",
         "vbs",
         "vbe",
         "js",
         "jse",
         "wsf",
         "wsh",
-        "ps1",
-        "pif",
         "hta",
+        "msi",
+        "msp",
+        "msix",
+        "appx",
+        "lnk",
+        "url",
+        "scf",
+        "reg",
+        "dll",
         "jar",
         "cpl",
-        "reg",
-        "lnk",
         "inf",
+        "application",
+        "appref-ms",
+        "settingcontent-ms",
+        "library-ms",
         "sct",
         "shb",
         "msc",
     }
 )
 
-# Auto-executing scripts/shortcuts/screensavers/registry files that warrant immediate UI warning even without double-ext
-RISKY_SCRIPT_OR_SHORTCUT_EXTS = frozenset(
-    {
-        "vbs",
-        "vbe",
-        "scr",
-        "pif",
-        "hta",
-        "bat",
-        "cmd",
-        "ps1",
-        "lnk",
-        "reg",
-        "cpl",
-        "wsf",
-        "wsh",
-        "jse",
-        "sct",
-        "shb",
-        "com",
-    }
-)
+# Backwards-compatible alias kept for callers importing RISKY_SCRIPT_OR_SHORTCUT_EXTS
+RISKY_SCRIPT_OR_SHORTCUT_EXTS = DANGEROUS_EXEC_EXTS
 
 DOCUMENT_OR_MEDIA_DECOY_EXTS = frozenset(
     {
@@ -205,8 +234,19 @@ CATEGORY_FALLBACK_EXT = {
 }
 
 
+def validate_client_category(raw_category: Any, *, default: str = "Umum") -> str:
+    """Validates a client-supplied category strictly to canonical keys; unknown falls back to `default`."""
+    safe_default = _CLIENT_CATEGORY_ALIASES.get(str(default or "").strip().lower(), "Umum")
+    if not isinstance(raw_category, str):
+        return safe_default
+    cleaned = raw_category.strip().lower()
+    if not cleaned:
+        return safe_default
+    return _CLIENT_CATEGORY_ALIASES.get(cleaned, safe_default)
+
+
 def detect_download_category(url: str, title: str = "") -> str:
-    """Classifies a download into one of the canonical category keys."""
+    """Classifies a download into one of the 7 canonical category keys."""
     lower = f"{url or ''} {title or ''}".lower()
     if any(
         x in lower
@@ -249,11 +289,41 @@ def detect_download_category(url: str, title: str = "") -> str:
         return "Gambar"
     if any(x in lower for x in (".zip", ".rar", ".7z", ".tar", ".gz")):
         return "Berkas Terkompresi"
-    if any(x in lower for x in (".exe", ".msi", ".iso")):
+    if any(x in lower for x in (".exe", ".msi", ".msp", ".msix", ".appx", ".iso")):
         return "Program"
     if any(x in lower for x in (".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt")):
         return "Dokumen"
     return "Umum"
+
+
+def evaluate_filename_security(filename: str) -> tuple[bool, str, dict[str, str]]:
+    """Single-source dangerous extension & double-extension evaluator for both server and UI.
+
+    Returns `(is_suspicious, reason_code, format_params)` where `reason_code` is:
+    - `"double_ext"` with `{"penultimate_ext": ..., "last_ext": ...}`
+    - `"risky_ext"` with `{"ext": ...}`
+    - `""` when benign.
+    """
+    lower = (filename or "").strip().lower()
+    parts = [p for p in lower.split(".") if p]
+    if len(parts) < 2:
+        return False, "", {}
+
+    last_ext = parts[-1]
+    if last_ext not in DANGEROUS_EXEC_EXTS:
+        return False, "", {}
+
+    if len(parts) >= 3:
+        penultimate = parts[-2]
+        if (
+            penultimate in DOCUMENT_OR_MEDIA_DECOY_EXTS
+            or penultimate in KNOWN_SAFE_EXTS
+            or penultimate in DANGEROUS_EXEC_EXTS
+            or (1 <= len(penultimate) <= 12 and penultimate.isalpha())
+        ):
+            return True, "double_ext", {"penultimate_ext": penultimate, "last_ext": last_ext}
+
+    return True, "risky_ext", {"ext": last_ext}
 
 
 def validate_download_url(raw_url: Any, *, max_len: int = 4096) -> str:
@@ -291,16 +361,13 @@ def _extract_safe_single_segment(raw_value: str) -> str:
     if not s:
         return ""
 
-    # Strip UNC share prefix `\\server\share\` or `//server/share/`
     if s.startswith("\\\\") or s.startswith("//"):
         s = re.sub(r"^(?:\\\\+|//+ )[^\\/]+[\\/]+[^\\/]+[\\/]*", "", s)
         s = re.sub(r"^(?:\\\\+|//+)[^\\/]+[\\/]+[^\\/]+[\\/]*", "", s)
 
-    # Strip leading Windows drive prefix (`C:\...`, `C:/...`, or drive-relative `C:autorun.exe`)
-    if re.match(r"^[A-Za-z]:[\\/]", s) or re.match(r"^[A-Za-z]:[^:\\/]+\.[A-Za-z0-9]{1,10}(?::.*)?$", s):
+    if re.match(r"^[A-Za-z]:[\\/]", s) or re.match(r"^[A-Za-z]:[^:\\/]+\.[A-Za-z0-9-]{1,20}(?::.*)?$", s):
         s = s[2:]
 
-    # Split on both `/` and `\` and keep only the final non-empty segment
     parts = [p for p in re.split(r"[\\/]+", s) if p]
     if not parts:
         return ""
@@ -308,11 +375,9 @@ def _extract_safe_single_segment(raw_value: str) -> str:
     if seg in (".", ".."):
         return ""
 
-    # Strip NTFS Alternate Data Stream (`x.exe:zone` -> `x.exe`, `doc.pdf.exe:$DATA` -> `doc.pdf.exe`)
     if ":" in seg:
         seg = seg.split(":", 1)[0]
 
-    # Replace remaining forbidden Windows characters
     seg = _WIN_FORBIDDEN_RE.sub("_", seg)
     seg = seg.lstrip(" ").rstrip(". ")
     if seg in ("", ".", ".."):
@@ -335,11 +400,11 @@ def _clamp_filename_preserving_ext(name: str, max_len: int) -> str:
 
     parts = name.split(".")
     ext_suffix = ""
-    if len(parts) >= 3 and 1 <= len(parts[-1]) <= 10 and 1 <= len(parts[-2]) <= 10:
+    if len(parts) >= 3 and 1 <= len(parts[-1]) <= 20 and 1 <= len(parts[-2]) <= 16:
         cand_suffix = f".{parts[-2]}.{parts[-1]}"
         if len(cand_suffix) < max_len - 4:
             ext_suffix = cand_suffix
-    if not ext_suffix and len(parts) >= 2 and 1 <= len(parts[-1]) <= 12:
+    if not ext_suffix and len(parts) >= 2 and 1 <= len(parts[-1]) <= 20:
         cand_suffix = f".{parts[-1]}"
         if len(cand_suffix) < max_len - 4:
             ext_suffix = cand_suffix
@@ -366,8 +431,8 @@ def sanitize_client_filename(
     """Produces a safe, single-segment Windows filename<=`max_len` without hiding dangerous extensions."""
     raw_str = str(raw_title) if raw_title is not None else ""
     clean = _extract_safe_single_segment(raw_str)
+    norm_cat = validate_client_category(category, default="") if category else ""
 
-    # Check if `clean` already carries a recognized or dangerous extension
     has_recognized_ext = False
     if "." in clean:
         ext_part = clean.rsplit(".", 1)[-1].lower()
@@ -383,12 +448,11 @@ def sanitize_client_filename(
             for d in ("youtube.com", "youtu.be", "tiktok.com", "vimeo.com", "googlevideo", "tiktokcdn")
         )
         if is_stream:
-            ext = CATEGORY_FALLBACK_EXT.get(category, ".mp4")
+            ext = CATEGORY_FALLBACK_EXT.get(norm_cat, ".mp4")
             base = clean or "video"
             clean = f"{base}{ext}"
             has_recognized_ext = True
         else:
-            # Inspect URL path segment safely (decoding %2F / %5C / %2E before stripping directories!)
             url_seg = ""
             if url_str:
                 try:
@@ -410,8 +474,8 @@ def sanitize_client_filename(
             elif url_seg and not clean:
                 clean = url_seg
 
-            if not has_recognized_ext and category in CATEGORY_FALLBACK_EXT:
-                ext = CATEGORY_FALLBACK_EXT[category]
+            if not has_recognized_ext and norm_cat in CATEGORY_FALLBACK_EXT:
+                ext = CATEGORY_FALLBACK_EXT[norm_cat]
                 base = clean or _extract_safe_single_segment(default_stem) or "download"
                 if base.lower().endswith(ext.lower()):
                     clean = base
@@ -440,6 +504,107 @@ def _is_reparse_or_symlink(path: str) -> bool:
     except OSError:
         return False
     return False
+
+
+def _strip_extended_win_prefix(p: str) -> str:
+    if p.startswith("\\\\?\\UNC\\"):
+        return "\\" + p[7:]
+    if p.startswith("\\\\?\\"):
+        return p[4:]
+    return p
+
+
+if sys.platform == "win32":
+    from ctypes import wintypes as _wt
+
+    _KERNEL32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _GetFinalPathNameByHandleW = _KERNEL32.GetFinalPathNameByHandleW
+    _GetFinalPathNameByHandleW.argtypes = [_wt.HANDLE, _wt.LPWSTR, _wt.DWORD, _wt.DWORD]
+    _GetFinalPathNameByHandleW.restype = _wt.DWORD
+else:
+    _GetFinalPathNameByHandleW = None
+
+
+def get_final_path_by_handle(fh: IO[Any]) -> str:
+    """Resolves the kernel-verified final filesystem path of an open file handle (`GetFinalPathNameByHandleW`)."""
+    if sys.platform == "win32" and _GetFinalPathNameByHandleW is not None:
+        import msvcrt
+
+        osf = msvcrt.get_osfhandle(fh.fileno())
+        buf_len = 512
+        buf = ctypes.create_unicode_buffer(buf_len)
+        res = _GetFinalPathNameByHandleW(osf, buf, buf_len, 0x0)
+        if res >= buf_len:
+            buf = ctypes.create_unicode_buffer(res + 2)
+            res = _GetFinalPathNameByHandleW(osf, buf, res + 2, 0x0)
+        if res == 0:
+            err = ctypes.get_last_error()
+            raise UnsafePathError(f"GetFinalPathNameByHandleW failed (winerr={err})")
+        return os.path.abspath(_strip_extended_win_prefix(buf.value))
+
+    name = getattr(fh, "name", "")
+    if not isinstance(name, str) or not name:
+        raise UnsafePathError("Cannot determine path from open file handle")
+    return os.path.realpath(name)
+
+
+def verify_directory_not_reparse(dir_path: str) -> str:
+    """Ensures `dir_path` is not a symlink or NTFS junction and returns its canonical realpath."""
+    if not isinstance(dir_path, str) or not dir_path.strip():
+        raise UnsafePathError("Missing destination directory")
+    abs_dir = os.path.abspath(_strip_extended_win_prefix(dir_path))
+    if os.path.lexists(abs_dir) and _is_reparse_or_symlink(abs_dir):
+        raise UnsafePathError(f"Destination directory is a symlink or NTFS junction: {abs_dir}")
+    return _strip_extended_win_prefix(os.path.realpath(abs_dir))
+
+
+def verify_open_file_handle(
+    fh: IO[Any],
+    trusted_dir_real: str,
+    *,
+    expected_dir_path: Optional[str] = None,
+    allow_subdir: bool = False,
+) -> str:
+    """Verifies AFTER opening/creating `fh` that its kernel handle resolves strictly inside `trusted_dir_real`."""
+    if expected_dir_path and os.path.lexists(expected_dir_path) and _is_reparse_or_symlink(expected_dir_path):
+        raise UnsafePathError(f"Directory swapped to symlink or NTFS junction: {expected_dir_path}")
+
+    final_path = _strip_extended_win_prefix(get_final_path_by_handle(fh))
+    trusted_norm = _strip_extended_win_prefix(os.path.abspath(trusted_dir_real))
+
+    try:
+        common = os.path.commonpath([trusted_norm, final_path])
+    except ValueError as exc:
+        raise UnsafePathError(f"Open handle escaped onto another volume: {final_path}") from exc
+
+    if os.path.normcase(common) != os.path.normcase(trusted_norm):
+        raise UnsafePathError(
+            f"TOCTOU escape blocked: handle resolved to {final_path!r} outside {trusted_norm!r}"
+        )
+    if not allow_subdir and os.path.normcase(os.path.dirname(final_path)) != os.path.normcase(trusted_norm):
+        raise UnsafePathError(
+            f"TOCTOU escape blocked: handle parent {os.path.dirname(final_path)!r} != {trusted_norm!r}"
+        )
+    return final_path
+
+
+def verify_existing_file_in_dir(
+    file_path: str,
+    trusted_dir_real: str,
+    *,
+    expected_dir_path: Optional[str] = None,
+) -> str:
+    """Verifies an existing finalized file on disk is neither a reparse point nor outside `trusted_dir_real`."""
+    clean_p = _strip_extended_win_prefix(os.path.abspath(file_path))
+    if _is_reparse_or_symlink(clean_p):
+        raise UnsafePathError(f"Final file is a symlink or NTFS reparse point: {clean_p}")
+    with open(clean_p, "rb") as fh:
+        return verify_open_file_handle(
+            fh,
+            trusted_dir_real,
+            expected_dir_path=expected_dir_path,
+            allow_subdir=False,
+        )
 
 
 def resolve_safe_output_path(
@@ -483,7 +648,6 @@ def resolve_safe_output_path(
         if os.path.normcase(common_r) != os.path.normcase(root_real):
             raise UnsafePathError("Category folder escapes trusted root")
 
-        # Check every existing directory between abs_cat and abs_root for reparse points / junctions
         cur = abs_cat
         while True:
             if os.path.lexists(cur) and _is_reparse_or_symlink(cur):
@@ -498,7 +662,7 @@ def resolve_safe_output_path(
     if os.path.lexists(abs_cat) and _is_reparse_or_symlink(abs_cat):
         raise UnsafePathError(f"Category directory cannot be a symlink or junction: {abs_cat}")
 
-    cat_real = os.path.realpath(abs_cat)
+    cat_real = _strip_extended_win_prefix(os.path.realpath(abs_cat))
     candidate = os.path.join(cat_real, filename)
 
     for probe_p in (candidate, f"{candidate}.part"):
@@ -512,7 +676,7 @@ def resolve_safe_output_path(
             except OSError:
                 pass
 
-    target_real = os.path.realpath(candidate)
+    target_real = _strip_extended_win_prefix(os.path.realpath(candidate))
     try:
         common = os.path.commonpath([cat_real, target_real])
     except ValueError as exc:
@@ -546,11 +710,7 @@ def validate_cli_output_path(raw_output: str) -> str:
 
 
 def parse_protocol_invocation(raw_uri: str, *, max_len: int = 2048) -> tuple[str, str, str]:
-    """Parses `justpressdownload://download?url=...&title=...&referer=...` safely.
-
-    Returns `(validated_url, sanitized_title_or_empty, validated_referer_or_empty)`.
-    Raises `InvalidDownloadUrlError` or `UnsafePathError` on invalid inputs.
-    """
+    """Parses `justpressdownload://download?url=...&title=...&referer=...` safely."""
     if not isinstance(raw_uri, str) or not raw_uri:
         raise InvalidDownloadUrlError("Empty protocol URI")
     if len(raw_uri) > max_len:
@@ -576,3 +736,95 @@ def parse_protocol_invocation(raw_uri: str, *, max_len: int = 2048) -> tuple[str
             clean_ref = ""
 
     return target_url, clean_title, clean_ref
+
+
+def strip_url_for_motw(raw_url: Any) -> str:
+    """Strips query string, fragment, and userinfo (`user:pass@`) from an `http`/`https` URL for MOTW."""
+    if not isinstance(raw_url, str) or not raw_url.strip():
+        return ""
+    u = _BIDI_CHARS_RE.sub("", _CONTROL_CHARS_RE.sub("", raw_url.strip()))
+    try:
+        parsed = urllib.parse.urlsplit(u)
+    except Exception:
+        return ""
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https") or not parsed.hostname:
+        return ""
+    host = parsed.hostname
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    try:
+        port = parsed.port
+    except ValueError:
+        port = None
+    netloc = f"{host}:{port}" if port is not None else host
+    path = parsed.path or "/"
+    return urllib.parse.urlunsplit((scheme, netloc, path, "", ""))
+
+
+def apply_mark_of_the_web(
+    file_path: str,
+    *,
+    host_url: str,
+    referrer_url: str = "",
+    enabled: Optional[bool] = None,
+) -> bool:
+    """Writes Windows Mark of the Web (`:Zone.Identifier`) with ZoneId=3 and sanitized URLs.
+
+    - Never leaks query strings, fragments, or userinfo (`user:pass@`).
+    - Never overwrites an existing `:Zone.Identifier` stream (`"xb"` exclusive creation).
+    - Fails silently at `DEBUG` log level on filesystems without NTFS ADS support (FAT/exFAT).
+    """
+    if enabled is None:
+        try:
+            from idm_gui.settings import settings
+
+            enabled = settings.get_write_motw()
+        except Exception:
+            enabled = True
+    if not enabled:
+        logger.debug("MOTW disabled by settings; skipping Zone.Identifier for %s", file_path)
+        return False
+
+    if os.name != "nt":
+        logger.debug("Non-Windows platform; skipping Zone.Identifier for %s", file_path)
+        return False
+
+    if not isinstance(file_path, str) or not file_path.strip():
+        return False
+    abs_file = _strip_extended_win_prefix(os.path.abspath(file_path))
+    if not os.path.isfile(abs_file):
+        return False
+
+    clean_host = strip_url_for_motw(host_url)
+    clean_ref = strip_url_for_motw(referrer_url)
+
+    lines = ["[ZoneTransfer]", "ZoneId=3"]
+    if clean_ref:
+        lines.append(f"ReferrerUrl={clean_ref}")
+    if clean_host:
+        lines.append(f"HostUrl={clean_host}")
+    payload = ("\r\n".join(lines) + "\r\n").encode("utf-8")
+
+    ads_target = abs_file
+    if len(ads_target) >= 248 and not ads_target.startswith("\\\\?\\"):
+        ads_target = "\\\\?\\" + ads_target
+    ads_stream_path = f"{ads_target}:Zone.Identifier"
+
+    try:
+        if os.path.exists(ads_stream_path):
+            logger.debug("Zone.Identifier already exists on %s; keeping existing stream", abs_file)
+            return False
+        with open(ads_stream_path, "xb") as ads_fh:
+            ads_fh.write(payload)
+        return True
+    except FileExistsError:
+        logger.debug("Zone.Identifier already exists on %s; keeping existing stream", abs_file)
+        return False
+    except OSError as exc:
+        logger.debug(
+            "Skipping Zone.Identifier on %s (filesystem may lack ADS support): %s",
+            abs_file,
+            exc,
+        )
+        return False

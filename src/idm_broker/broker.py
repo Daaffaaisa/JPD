@@ -7,8 +7,10 @@ from idm_core.security import (
     InvalidDownloadUrlError,
     UnsafePathError,
     detect_download_category,
+    evaluate_filename_security,
     resolve_safe_output_path,
     sanitize_client_filename,
+    validate_client_category,
     validate_download_url,
 )
 
@@ -57,15 +59,20 @@ class NativeMessageBroker:
             except InvalidDownloadUrlError as exc:
                 return {"status": "error", "error": str(exc)}
 
-            # Never accept client directory paths; extract safe filename inside configured category directory
+            # Never accept client directory paths; validate category strictly to canonical keys
             raw_name = cmd.get("title") or cmd.get("output") or ""
-            category = detect_download_category(url, str(raw_name))
+            raw_cat = cmd.get("category")
+            if raw_cat is not None and str(raw_cat).strip() != "":
+                category = validate_client_category(raw_cat, default="Umum")
+            else:
+                category = detect_download_category(url, str(raw_name))
             clean_name = sanitize_client_filename(
                 raw_name,
                 url=url,
                 category=category,
                 default_stem="downloaded_file.bin",
             )
+            is_susp, _, _ = evaluate_filename_security(clean_name)
             try:
                 from idm_gui.settings import settings
 
@@ -76,8 +83,8 @@ class NativeMessageBroker:
 
             if queue is not None:
                 task_id = queue.add_task(url=url, output_path=safe_out)
-                return {"status": "ok", "taskId": task_id}
-            return {"status": "ok", "message": f"Queued {url}"}
+                return {"status": "ok", "taskId": task_id, "category": category, "isSuspicious": is_susp}
+            return {"status": "ok", "message": f"Queued {url}", "category": category, "isSuspicious": is_susp}
 
         if action == "query":
             task_id = cmd.get("taskId")

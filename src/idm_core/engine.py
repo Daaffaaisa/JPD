@@ -15,6 +15,15 @@ import urllib.parse
 import requests
 from requests.adapters import HTTPAdapter, Retry
 
+from idm_core.security import (
+    UnsafePathError,
+    apply_mark_of_the_web,
+    resolve_safe_output_path,
+    verify_directory_not_reparse,
+    verify_existing_file_in_dir,
+    verify_open_file_handle,
+)
+
 logger = logging.getLogger(__name__)
 
 _COMPRESSED_ENCODINGS = frozenset({"gzip", "x-gzip", "deflate", "br", "zstd", "compress"})
@@ -1002,6 +1011,8 @@ class DownloadEngine:
         meta_sink: Optional[dict] = None,
         allow_long_retry_after: bool = True,
         abort_attempt_event: Optional[threading.Event] = None,
+        trusted_dest_real: Optional[str] = None,
+        expected_dir_path: Optional[str] = None,
     ) -> int:
         part_len = max(0, end - start + 1)
         fs_pf = _fs_path(part_file)
@@ -1177,50 +1188,78 @@ class DownloadEngine:
                 else:
                     open_mode = "wb"
 
-                os.makedirs(_fs_path(os.path.dirname(os.path.abspath(part_file))), exist_ok=True)
-                with open(fs_pf, open_mode) as f:
-                    try:
-                        if direct_write:
-                            f.seek(req_start)
-                        for chunk in resp.iter_content(chunk_size=16384):
-                            if not chunk:
-                                if stop_event and stop_event.is_set():
-                                    return cur_written
-                                continue
-                            remaining = part_len - cur_written
-                            if remaining <= 0:
-                                break
-                            if len(chunk) > remaining:
-                                chunk = chunk[:remaining]
-                            if speed_limit_bps and speed_limit_bps > 0:
-                                delay = min(0.2, len(chunk) / float(speed_limit_bps))
-                                if self._sleep_interruptible(stop_event, delay):
-                                    # Still flush already-received chunk to disk so bytes sent by server aren't wasted
-                                    f.write(chunk)
-                                    cur_written += len(chunk)
-                                    if progress_callback:
-                                        progress_callback(len(chunk))
-                                    return cur_written
-                            f.write(chunk)
-                            cur_written += len(chunk)
-                            if progress_callback:
-                                progress_callback(len(chunk))
-                            if cur_written >= part_len or (stop_event and stop_event.is_set()) or (abort_attempt_event and abort_attempt_event.is_set()):
-                                if (stop_event and stop_event.is_set()) and not (abort_attempt_event and abort_attempt_event.is_set()) and not (speed_limit_bps and speed_limit_bps > 0) and cur_written < part_len:
-                                    drained = _drain_nonblocking_response_bytes(resp, part_len - cur_written)
-                                    if drained:
-                                        f.write(drained)
-                                        cur_written += len(drained)
-                                        if progress_callback:
-                                            progress_callback(len(drained))
-                                if (stop_event and stop_event.is_set()) or (abort_attempt_event and abort_attempt_event.is_set()):
-                                    _abort_stream_response(resp)
-                                break
-                    finally:
+                part_parent = os.path.dirname(os.path.abspath(part_file))
+                os.makedirs(_fs_path(part_parent), exist_ok=True)
+                hook = getattr(self, "_pre_open_hook", None)
+                if callable(hook):
+                    hook(part_file)
+                if expected_dir_path:
+                    verify_directory_not_reparse(expected_dir_path)
+                verify_directory_not_reparse(part_parent)
+
+                verify_failed_new = False
+                try:
+                    with open(fs_pf, open_mode) as f:
+                        if trusted_dest_real:
+                            try:
+                                verify_open_file_handle(
+                                    f,
+                                    trusted_dest_real,
+                                    expected_dir_path=expected_dir_path,
+                                    allow_subdir=True,
+                                )
+                            except UnsafePathError:
+                                if open_mode == "wb":
+                                    verify_failed_new = True
+                                raise
                         try:
-                            f.flush()
-                            os.fsync(f.fileno())
-                        except Exception:
+                            if direct_write:
+                                f.seek(req_start)
+                            for chunk in resp.iter_content(chunk_size=16384):
+                                if not chunk:
+                                    if stop_event and stop_event.is_set():
+                                        return cur_written
+                                    continue
+                                remaining = part_len - cur_written
+                                if remaining <= 0:
+                                    break
+                                if len(chunk) > remaining:
+                                    chunk = chunk[:remaining]
+                                if speed_limit_bps and speed_limit_bps > 0:
+                                    delay = min(0.2, len(chunk) / float(speed_limit_bps))
+                                    if self._sleep_interruptible(stop_event, delay):
+                                        f.write(chunk)
+                                        cur_written += len(chunk)
+                                        if progress_callback:
+                                            progress_callback(len(chunk))
+                                        return cur_written
+                                f.write(chunk)
+                                cur_written += len(chunk)
+                                if progress_callback:
+                                    progress_callback(len(chunk))
+                                if cur_written >= part_len or (stop_event and stop_event.is_set()) or (abort_attempt_event and abort_attempt_event.is_set()):
+                                    if (stop_event and stop_event.is_set()) and not (abort_attempt_event and abort_attempt_event.is_set()) and not (speed_limit_bps and speed_limit_bps > 0) and cur_written < part_len:
+                                        drained = _drain_nonblocking_response_bytes(resp, part_len - cur_written)
+                                        if drained:
+                                            f.write(drained)
+                                            cur_written += len(drained)
+                                            if progress_callback:
+                                                progress_callback(len(drained))
+                                    if (stop_event and stop_event.is_set()) or (abort_attempt_event and abort_attempt_event.is_set()):
+                                        _abort_stream_response(resp)
+                                    break
+                        finally:
+                            try:
+                                f.flush()
+                                os.fsync(f.fileno())
+                            except Exception:
+                                pass
+                finally:
+                    if verify_failed_new:
+                        try:
+                            if os.path.isfile(fs_pf) and os.path.getsize(fs_pf) == 0:
+                                os.remove(fs_pf)
+                        except OSError:
                             pass
 
                 if (stop_event and stop_event.is_set()) or (abort_attempt_event and abort_attempt_event.is_set()):
@@ -1238,6 +1277,7 @@ class DownloadEngine:
                 SignedUrlExpiredError,
                 PartFileInvalidError,
                 InsufficientDiskSpaceError,
+                UnsafePathError,
             ):
                 raise
             except requests.exceptions.HTTPError as exc:
@@ -1334,7 +1374,6 @@ class DownloadEngine:
                 )
             _ACTIVE_TARGET_WRITERS.update(writer_keys)
 
-        os.makedirs(_fs_path(dest_dir), exist_ok=True)
         active_session = self._create_session()
         active_url = url
         saved_resume = dict(resume_state or {})
@@ -1386,6 +1425,10 @@ class DownloadEngine:
                     pass
 
         try:
+            if not os.path.lexists(_fs_path(dest_dir)):
+                os.makedirs(_fs_path(dest_dir), exist_ok=True)
+            trusted_dest_real = verify_directory_not_reparse(dest_dir)
+            resolve_safe_output_path(dest_dir, os.path.basename(abs_out))
             emit_phase("downloading")
 
             stream_part_path = os.path.join(parts_dir, "stream.part")
@@ -1942,41 +1985,66 @@ class DownloadEngine:
                         })
 
                         open_mode = "r+b" if appending_mode else "wb"
-                        with open(fs_stream_part, open_mode) as f:
-                            if appending_mode:
-                                f.seek(downloaded)
-                                f.truncate(downloaded)
-                            try:
-                                for chunk in resp.iter_content(chunk_size=16384):
-                                    if chunk:
-                                        if speed_limit_bps and speed_limit_bps > 0:
-                                            delay = min(0.2, len(chunk) / float(speed_limit_bps))
-                                            if self._sleep_interruptible(stop_event, delay):
-                                                f.write(chunk)
-                                                downloaded += len(chunk)
-                                                if progress_callback:
-                                                    progress_callback(len(chunk))
-                                                break
-                                        f.write(chunk)
-                                        downloaded += len(chunk)
-                                        if progress_callback:
-                                            progress_callback(len(chunk))
-                                        if part_progress_callback:
-                                            part_progress_callback([{
-                                                "id": 1,
-                                                "start_byte": 0,
-                                                "end_byte": stream_total - 1 if stream_total > 0 else downloaded,
-                                                "downloaded": downloaded,
-                                                "status": "Menerima data...",
-                                            }])
-                                    if stop_event and stop_event.is_set():
-                                        _abort_stream_response(resp)
-                                        break
-                            finally:
+                        hook = getattr(self, "_pre_open_hook", None)
+                        if callable(hook):
+                            hook(stream_part)
+                        verify_directory_not_reparse(dest_dir)
+                        verify_directory_not_reparse(os.path.dirname(os.path.abspath(stream_part)))
+                        stream_verify_failed_new = False
+                        try:
+                            with open(fs_stream_part, open_mode) as f:
                                 try:
-                                    f.flush()
-                                    os.fsync(f.fileno())
-                                except Exception:
+                                    verify_open_file_handle(
+                                        f,
+                                        trusted_dest_real,
+                                        expected_dir_path=dest_dir,
+                                        allow_subdir=True,
+                                    )
+                                except UnsafePathError:
+                                    if open_mode == "wb":
+                                        stream_verify_failed_new = True
+                                    raise
+                                if appending_mode:
+                                    f.seek(downloaded)
+                                    f.truncate(downloaded)
+                                try:
+                                    for chunk in resp.iter_content(chunk_size=16384):
+                                        if chunk:
+                                            if speed_limit_bps and speed_limit_bps > 0:
+                                                delay = min(0.2, len(chunk) / float(speed_limit_bps))
+                                                if self._sleep_interruptible(stop_event, delay):
+                                                    f.write(chunk)
+                                                    downloaded += len(chunk)
+                                                    if progress_callback:
+                                                        progress_callback(len(chunk))
+                                                    break
+                                            f.write(chunk)
+                                            downloaded += len(chunk)
+                                            if progress_callback:
+                                                progress_callback(len(chunk))
+                                            if part_progress_callback:
+                                                part_progress_callback([{
+                                                    "id": 1,
+                                                    "start_byte": 0,
+                                                    "end_byte": stream_total - 1 if stream_total > 0 else downloaded,
+                                                    "downloaded": downloaded,
+                                                    "status": "Menerima data...",
+                                                }])
+                                        if stop_event and stop_event.is_set():
+                                            _abort_stream_response(resp)
+                                            break
+                                finally:
+                                    try:
+                                        f.flush()
+                                        os.fsync(f.fileno())
+                                    except Exception:
+                                        pass
+                        finally:
+                            if stream_verify_failed_new:
+                                try:
+                                    if os.path.isfile(fs_stream_part) and os.path.getsize(fs_stream_part) == 0:
+                                        os.remove(fs_stream_part)
+                                except OSError:
                                     pass
 
                         if stop_event and stop_event.is_set():
@@ -2011,7 +2079,14 @@ class DownloadEngine:
 
                         emit_phase("merging")
                         _check_disk_space(dest_dir, downloaded)
+                        verify_directory_not_reparse(dest_dir)
                         os.replace(fs_stream_part, _fs_path(abs_out))
+                        verify_existing_file_in_dir(abs_out, trusted_dest_real, expected_dir_path=dest_dir)
+                        apply_mark_of_the_web(
+                            abs_out,
+                            host_url=active_url or url,
+                            referrer_url=str((headers or {}).get("Referer") or ""),
+                        )
                         _safe_remove_dir(parts_dir)
                         emit_phase("completed")
                         if part_progress_callback:
@@ -2039,6 +2114,22 @@ class DownloadEngine:
                             resp.close()
                         except Exception:
                             pass
+                except UnsafePathError as ex:
+                    emit_meta({"bytes_downloaded": downloaded, "resume_supported": False, "parts_dir": parts_dir})
+                    return DownloadResult(
+                        success=False,
+                        bytes_downloaded=downloaded,
+                        num_parts=1,
+                        output_path=abs_out,
+                        error=str(ex),
+                        final_url=active_url,
+                        etag=etag_val,
+                        last_modified=lm_val,
+                        resume_supported=False,
+                        parts_dir=parts_dir,
+                        notice=notice_msg,
+                        content_encoding=enc_val,
+                    )
                 except InsufficientDiskSpaceError as ex:
                     emit_meta({"bytes_downloaded": downloaded, "resume_supported": False, "parts_dir": parts_dir})
                     return DownloadResult(
@@ -2308,6 +2399,8 @@ class DownloadEngine:
                                 meta_sink=meta_sink,
                                 allow_long_retry_after=(active_workers <= 2),
                                 abort_attempt_event=abort_attempt_event,
+                                trusted_dest_real=trusted_dest_real,
+                                expected_dir_path=dest_dir,
                             )
                             futures.append((idx, f))
                         if batch_start + batch_size < parts_count:
@@ -2337,6 +2430,8 @@ class DownloadEngine:
                             _record_part_failure(ex, "non206")
                         except InsufficientDiskSpaceError as ex:
                             _record_part_failure(ex, "disk_full")
+                        except UnsafePathError as ex:
+                            _record_part_failure(ex, "unsafe_path")
                         except requests.exceptions.HTTPError as ex:
                             sc = getattr(getattr(ex, "response", None), "status_code", 0) or 0
                             if sc in (401, 403, 410):
@@ -2387,6 +2482,7 @@ class DownloadEngine:
                         "rate_limit",
                         "signed_expired",
                         "part_invalid",
+                        "unsafe_path",
                     ):
                         return False, str(last_flush_err), failure_kind, saved_sum, snap_final
 
@@ -2410,7 +2506,17 @@ class DownloadEngine:
                     merge_tmp = os.path.join(dest_dir, f".{os.path.basename(abs_out)}.{tid_tag}.merging.tmp")
                     fs_merge = _fs_path(merge_tmp)
                     try:
+                        hook = getattr(self, "_pre_open_hook", None)
+                        if callable(hook):
+                            hook(merge_tmp)
+                        verify_directory_not_reparse(dest_dir)
                         with open(fs_merge, "wb") as outfile:
+                            verify_open_file_handle(
+                                outfile,
+                                trusted_dest_real,
+                                expected_dir_path=dest_dir,
+                                allow_subdir=False,
+                            )
                             for item in snap_final:
                                 with open(_fs_path(item["part_file"]), "rb") as infile:
                                     while True:
@@ -2429,7 +2535,12 @@ class DownloadEngine:
                             _safe_remove_file(merge_tmp)
                             return False, f"Merged size mismatch ({merged_sz} != {total_size})", "network", saved_sum, snap_final
 
+                        verify_directory_not_reparse(dest_dir)
                         os.replace(fs_merge, _fs_path(abs_out))
+                        verify_existing_file_in_dir(abs_out, trusted_dest_real, expected_dir_path=dest_dir)
+                    except UnsafePathError as ex:
+                        _safe_remove_file(merge_tmp)
+                        return False, str(ex), "unsafe_path", saved_sum, snap_final
                     except Exception as ex:
                         _safe_remove_file(merge_tmp)
                         if _is_disk_full_oserror(ex):
@@ -2438,6 +2549,12 @@ class DownloadEngine:
 
                     if os.path.getsize(_fs_path(abs_out)) != total_size:
                         return False, "Final output size verification failed", "network", saved_sum, snap_final
+
+                    apply_mark_of_the_web(
+                        abs_out,
+                        host_url=active_url or url,
+                        referrer_url=str((headers or {}).get("Referer") or ""),
+                    )
 
                     # Cleanup parts ONLY AFTER output size verified
                     _safe_remove_dir(parts_dir)
@@ -2733,6 +2850,15 @@ class DownloadEngine:
                 parts_dir=parts_dir,
                 part_ranges=snap_r,
                 notice=notice_msg,
+            )
+        except UnsafePathError as ex:
+            return DownloadResult(
+                success=False,
+                bytes_downloaded=0,
+                num_parts=num_parts,
+                output_path=abs_out,
+                error=str(ex),
+                resume_supported=False,
             )
         finally:
             with _ACTIVE_TARGET_WRITERS_LOCK:

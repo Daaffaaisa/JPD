@@ -28,9 +28,14 @@ def test_double_extension_adware_detection():
     assert suspicious is True
     assert "ekstensi ganda" in warning.lower()
 
-    # Normal file: setup.exe or archive.zip
-    suspicious_safe, _ = app._check_file_security("setup.exe")
-    assert suspicious_safe is False
+    # Standalone executable: setup.exe now triggers single-source warning per Langkah 0 Item 4
+    suspicious_exe, exe_warn = app._check_file_security("setup.exe")
+    assert suspicious_exe is True
+    assert exe_warn
+
+    # Benign non-executable files: manual.pdf and archive.tar.gz
+    suspicious_safe_pdf, _ = app._check_file_security("manual.pdf")
+    assert suspicious_safe_pdf is False
 
     suspicious_safe_zip, _ = app._check_file_security("data.backup.tar.gz")
     assert suspicious_safe_zip is False

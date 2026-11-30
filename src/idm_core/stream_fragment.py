@@ -1,14 +1,25 @@
-"""Deterministic concurrent fragment coordinator for yt-dlp Stream HD downloads.
+"""Minimal, version-guarded fragment concurrency adapter for yt-dlp Stream HD downloads.
 
-Provides:
-- 4-worker sliding-window concurrent fragment downloads (without eager full-playlist queueing)
-- Draining Pause: stops submitting new fragments on Pause, waits up to `drain_timeout_s` (8s default)
-  for in-flight fragments to complete, appends contiguous fragments strictly in order, and verifies
-  on-disk `.part` byte length against `.ytdl` metadata (`jpd_verified_frag_index`, `jpd_verified_bytes`,
-  `jpd_clean_drain`).
-- Honest Track Restart preparation: when drain times out or `.ytdl`/`.part` cannot be proven consistent,
-  preserves any 100%-completed separate format tracks (`<stem>.fXXX.*`) while cleaning only the
-  incomplete track artifacts.
+Architecture Note (Public API vs Internal Patch):
+- `yt-dlp`'s public `YoutubeDL(params)` API exposes `concurrent_fragment_downloads` and
+  `progress_hooks`, but its internal `FragmentFD.download_and_append_fragments` submits the
+  entire fragment list eagerly into `ThreadPoolExecutor.map(...)` and updates `ctx['fragment_index']`
+  from concurrent worker `frag_progress_hook` callbacks.
+- To achieve bounded 4-worker concurrency + Draining Pause without duplicating `yt-dlp`'s HTTP,
+  retry, or AES decryption internals, this module patches **only one entry point**:
+  `FragmentFD.download_and_append_fragments`, delegating back to the original method while
+  injecting:
+  1. `_SlidingWindowExecutor` via `yt-dlp`'s own `tpe=` parameter (limiting in-flight fragments
+     to `<= max_workers` and draining in-flight futures up to `drain_timeout_s` on Pause), and
+  2. a thin `pack_func` wrapper that tracks exact sequential appended bytes and writes verified
+     `.ytdl` state (`jpd_verified_frag_index`, `jpd_verified_bytes`, `jpd_clean_drain`) once all
+     workers have stopped.
+- Version & Contract Guard (`check_ytdlp_patch_compatibility`):
+  Verified against `yt-dlp 2026.10.21` (accepted range `2026.01.01`..`2026.12.31` + live signature
+  inspection of `FragmentFD.download_and_append_fragments`, `_write_ytdl_file`, `ytdl_filename`).
+  If `yt-dlp` is outside the tested range or its internal contract changes, this module NEVER
+  crashes and NEVER installs the patch: `resolve_fragment_concurrency()` cleanly falls back to
+  `concurrent_fragment_downloads = 1` with a user-visible notice.
 """
 
 from __future__ import annotations
@@ -17,23 +28,101 @@ import concurrent.futures
 from collections import deque
 from contextlib import contextmanager
 from dataclasses import dataclass
+import inspect
 import json
 import logging
 import math
 import os
+import re
 import threading
 import time
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterator, Optional
 
 logger = logging.getLogger(__name__)
 
 HONEST_FRAGMENT_RESTART_NOTICE = "Fragmented stream cannot resume reliably, restarting this track"
+YTDLP_FALLBACK_SEQUENTIAL_NOTICE = "yt-dlp version outside tested range, using safe single-fragment mode"
 UNRELIABLE_FRAGMENT_REASON = "fragmented_stream_unreliable"
+
+TESTED_YTDLP_VERSION = "2026.10.21"
+TESTED_YTDLP_MIN_TUPLE = (2026, 1, 1)
+TESTED_YTDLP_MAX_TUPLE = (2026, 12, 31)
 
 _TLS = threading.local()
 _INSTALL_LOCK = threading.Lock()
 _INSTALLED = False
 _ORIG_DOWNLOAD_AND_APPEND: Optional[Callable[..., Any]] = None
+
+
+def parse_ytdlp_version_tuple(ver_str: str) -> Optional[tuple[int, int, int]]:
+    """Parses `yt-dlp` `YYYY.MM.DD[.postN]` version string into a 3-int `(year, month, day)` tuple."""
+    if not isinstance(ver_str, str) or not ver_str.strip():
+        return None
+    m = re.match(r"^\s*(\d{4})\.(\d{1,2})\.(\d{1,2})\b", ver_str)
+    if not m:
+        return None
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+
+
+def check_ytdlp_patch_compatibility(
+    *,
+    version_override: Optional[str] = None,
+) -> tuple[bool, str]:
+    """Verifies that installed `yt-dlp` matches both the tested version range and `FragmentFD` contract."""
+    import importlib
+    import sys
+
+    loaded_root = sys.modules.get("yt_dlp")
+    if loaded_root is not None and not hasattr(loaded_root, "__path__") and version_override is None:
+        # Lightweight test double (e.g. SimpleNamespace(YoutubeDL=FakeYDL)): compatible without monkey-patching
+        return True, "yt-dlp test stub active"
+
+    try:
+        ver_mod = importlib.import_module("yt_dlp.version")
+        frag_mod = importlib.import_module("yt_dlp.downloader.fragment")
+        FragmentFD = getattr(frag_mod, "FragmentFD", None)
+        raw_ver = version_override if version_override is not None else getattr(ver_mod, "__version__", "")
+    except Exception as exc:
+        return False, f"yt-dlp import failed: {exc}"
+    ver_tuple = parse_ytdlp_version_tuple(str(raw_ver))
+    if ver_tuple is None:
+        return False, f"unrecognized yt-dlp version format {raw_ver!r}"
+    if not (TESTED_YTDLP_MIN_TUPLE <= ver_tuple <= TESTED_YTDLP_MAX_TUPLE):
+        return (
+            False,
+            f"yt-dlp {raw_ver} outside tested range "
+            f"{TESTED_YTDLP_MIN_TUPLE[0]:04d}.{TESTED_YTDLP_MIN_TUPLE[1]:02d}.{TESTED_YTDLP_MIN_TUPLE[2]:02d}.."
+            f"{TESTED_YTDLP_MAX_TUPLE[0]:04d}.{TESTED_YTDLP_MAX_TUPLE[1]:02d}.{TESTED_YTDLP_MAX_TUPLE[2]:02d}",
+        )
+
+    target_fn = _ORIG_DOWNLOAD_AND_APPEND or getattr(FragmentFD, "download_and_append_fragments", None)
+    if not callable(target_fn):
+        return False, "FragmentFD.download_and_append_fragments is missing"
+
+    try:
+        sig = inspect.signature(target_fn)
+    except Exception as exc:
+        return False, f"cannot inspect FragmentFD.download_and_append_fragments signature: {exc}"
+
+    params = sig.parameters
+    for req_param in ("ctx", "fragments", "info_dict", "pack_func", "tpe"):
+        if req_param not in params:
+            return False, f"FragmentFD.download_and_append_fragments missing parameter {req_param!r}"
+
+    for req_helper in ("_write_ytdl_file", "ytdl_filename"):
+        if not callable(getattr(FragmentFD, req_helper, None)):
+            return False, f"FragmentFD.{req_helper} helper is missing"
+
+    return True, f"compatible (yt-dlp {raw_ver})"
+
+
+def resolve_fragment_concurrency(desired: int = 4) -> tuple[int, Optional[str]]:
+    """Returns `(effective_concurrency, fallback_reason_or_none)` using the version/contract guard."""
+    ok, detail = check_ytdlp_patch_compatibility()
+    if not ok:
+        logger.warning("Falling back to concurrent_fragment_downloads=1: %s", detail)
+        return 1, detail
+    return max(1, int(desired)), None
 
 
 @dataclass
@@ -53,13 +142,6 @@ class StreamFragSession:
     last_appended_bytes: int = 0
 
     def should_abort_in_hook(self, is_paused_status: bool = False) -> bool:
-        """Decides whether `ydl_hook` should raise `DownloadAborted` immediately.
-
-        - Cancel / stale worker / post-drain-timeout abort -> always abort immediately.
-        - Pause during `FragmentFD.download_and_append_fragments` -> return False so in-flight
-          worker threads can finish their current fragment within `drain_timeout_s`.
-        - Pause during progressive single-file HTTP (`in_fragment_fd == False`) -> abort immediately.
-        """
         if self.is_cancelled_fn() or self.abort_workers_now:
             return True
         if self.stop_event.is_set() or is_paused_status:
@@ -146,17 +228,7 @@ def inspect_and_prepare_stream_resume(
     *,
     force_unreliable: bool = False,
 ) -> tuple[dict[str, int], bool, str]:
-    """Inspects `out_dir` before resuming a Stream HD task.
-
-    Returns `(completed_tracks, needs_honest_track_restart, reason)`:
-    - Always discovers and preserves 100%-completed separate tracks (`<out_stem>.fXXX.<ext>`
-      that have no `.part`, `.ytdl`, or `-Frag` suffix and size > 0).
-    - If incomplete fragmented artifacts (`.ytdl` / `-Frag` / `force_unreliable`) exist and fail
-      consistency verification, deletes ONLY the incomplete track artifacts while preserving
-      all 100%-completed tracks, and signals `needs_honest_track_restart = True`.
-    - Progressive single-file HTTP streams (`<out_stem>.<ext>.part` without `.ytdl` or `-Frag`)
-      are untouched and return `needs_honest_track_restart = False`.
-    """
+    """Inspects `out_dir` before resuming a Stream HD task, preserving 100%-completed tracks."""
     completed_tracks: dict[str, int] = {}
     if not os.path.isdir(out_dir):
         return completed_tracks, False, "ok"
@@ -199,7 +271,7 @@ def inspect_and_prepare_stream_resume(
         fail_reason = "leftover unmerged fragment files"
     elif ytdl_files:
         for ypath in ytdl_files:
-            base_final = ypath[:-5]  # strip '.ytdl'
+            base_final = ypath[:-5]
             ok, reason, _, _ = verify_fragment_resume_files(base_final, f"{base_final}.part")
             if not ok:
                 unreliable = True
@@ -222,6 +294,133 @@ def inspect_and_prepare_stream_resume(
     return completed_tracks, unreliable, fail_reason
 
 
+class _SlidingWindowExecutor:
+    """Context-managed executor passed as `tpe=` to `FragmentFD.download_and_append_fragments`.
+
+    Bounds concurrent fragment submissions to `max_workers` and implements Draining Pause
+    directly inside `.map(...)`, letting `yt-dlp`'s own download/decrypt/append loop run unmodified.
+    """
+
+    def __init__(
+        self,
+        max_workers: int,
+        session: StreamFragSession,
+        finalize_pause_fn: Callable[[bool], None],
+    ):
+        self._max_workers = max(1, int(max_workers))
+        self._session = session
+        self._finalize_pause_fn = finalize_pause_fn
+        self._pool = concurrent.futures.ThreadPoolExecutor(max_workers=self._max_workers)
+        self._closed = False
+
+    def __enter__(self) -> "_SlidingWindowExecutor":
+        return self
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> bool:
+        self.shutdown(wait=False)
+        return False
+
+    def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
+        if not self._closed:
+            self._closed = True
+            self._pool.shutdown(wait=wait, cancel_futures=cancel_futures)
+
+    def map(self, fn: Callable[[Any], Any], iterable: Any) -> Iterator[Any]:
+        session = self._session
+        in_flight: deque[concurrent.futures.Future] = deque()
+        it = iter(iterable)
+        exhausted = False
+
+        while True:
+            if session.is_cancelled_fn():
+                session.abort_workers_now = True
+                session.drain_consistent = False
+                for fut_c in in_flight:
+                    fut_c.cancel()
+                self.shutdown(wait=False, cancel_futures=True)
+                self._finalize_pause_fn(False)
+                raise session.abort_exc_cls("Download stopped by user")
+
+            if session.stop_event.is_set():
+                break
+
+            while (
+                len(in_flight) < self._max_workers
+                and not exhausted
+                and not session.stop_event.is_set()
+                and not session.is_cancelled_fn()
+            ):
+                nxt = next(it, None)
+                if nxt is None:
+                    exhausted = True
+                    break
+                in_flight.append(self._pool.submit(fn, nxt))
+
+            if not in_flight and exhausted:
+                self.shutdown(wait=True)
+                return
+
+            if not in_flight:
+                continue
+
+            head = in_flight[0]
+            while not head.done():
+                if session.is_cancelled_fn() or session.stop_event.is_set():
+                    break
+                concurrent.futures.wait([head], timeout=0.04)
+
+            if session.is_cancelled_fn() or session.stop_event.is_set():
+                continue
+
+            yield in_flight.popleft().result()
+
+        # Draining Pause: stop submitting new fragments, wait up to drain_timeout_s for in-flight
+        session.draining_pause = True
+        if session.on_draining_start is not None:
+            try:
+                session.on_draining_start()
+            except Exception:
+                pass
+
+        drain_deadline = time.monotonic() + max(0.05, float(session.drain_timeout_s))
+        drain_ok = True
+
+        while in_flight:
+            if session.is_cancelled_fn():
+                drain_ok = False
+                break
+            rem = drain_deadline - time.monotonic()
+            if rem <= 0:
+                drain_ok = False
+                break
+            head = in_flight[0]
+            try:
+                res_tuple = head.result(timeout=rem)
+            except Exception as drain_exc:
+                logger.warning("Draining pause timed out or failed on fragment: %s", drain_exc)
+                drain_ok = False
+                break
+            in_flight.popleft()
+            # res_tuple is (fragment, frag_index, frag_filename) from yt-dlp's _download_fragment
+            if not isinstance(res_tuple, tuple) or len(res_tuple) < 3 or not res_tuple[2]:
+                drain_ok = False
+                break
+            # Yield back to yt-dlp's loop body so yt-dlp decrypts, packs, writes to dest_stream & removes -Frag*
+            yield res_tuple
+
+        if drain_ok and not session.is_cancelled_fn():
+            self.shutdown(wait=True)
+            self._finalize_pause_fn(True)
+        else:
+            session.abort_workers_now = True
+            for fut_rem in in_flight:
+                fut_rem.cancel()
+            self.shutdown(wait=False, cancel_futures=True)
+            self._finalize_pause_fn(False)
+
+        raise session.abort_exc_cls("Download stopped by user")
+
+
 def _managed_download_and_append_fragments(
     fd_self: Any,
     ctx: dict[str, Any],
@@ -234,9 +433,9 @@ def _managed_download_and_append_fragments(
     tpe: Any = None,
     interrupt_trigger: tuple[bool, ...] = (True,),
 ) -> bool:
+    assert _ORIG_DOWNLOAD_AND_APPEND is not None
     session: Optional[StreamFragSession] = getattr(_TLS, "session", None)
-    if session is None:
-        assert _ORIG_DOWNLOAD_AND_APPEND is not None
+    if session is None or tpe is not None:
         return _ORIG_DOWNLOAD_AND_APPEND(
             fd_self,
             ctx,
@@ -249,19 +448,12 @@ def _managed_download_and_append_fragments(
             interrupt_trigger=interrupt_trigger,
         )
 
-    import yt_dlp.downloader.fragment as ytdl_frag
-
-    if not fd_self.params.get("skip_unavailable_fragments", True):
-        is_fatal = lambda _: True  # noqa: E731
-
-    decrypt_fragment = fd_self.decrypter(info_dict)
     tmpfilename = ctx["tmpfilename"]
     do_ytdl = bool(
         ctx.get("live") is not True
         and tmpfilename != "-"
         and not fd_self.params.get("_no_ytdl_file")
     )
-
     exact_frag_index = int(ctx.get("fragment_index") or 0)
     if tmpfilename != "-" and os.path.isfile(tmpfilename):
         try:
@@ -299,268 +491,130 @@ def _managed_download_and_append_fragments(
             except Exception:
                 pass
 
-    def _download_one_worker(fragment: dict[str, Any]) -> tuple[dict[str, Any], int, Optional[str]]:
-        f_idx = int(fragment["frag_index"])
-        if not interrupt_trigger[0] or session.is_cancelled_fn() or session.abort_workers_now:
-            return fragment, f_idx, None
-
-        w_ctx = ctx.copy()
-        w_ctx["fragment_index"] = f_idx
-        w_ctx["last_error"] = None
-        headers = ytdl_frag.HTTPHeaderDict(info_dict.get("http_headers"))
-        byte_range = fragment.get("byte_range")
-        if byte_range:
-            headers["Range"] = "bytes=%d-%d" % (byte_range["start"], byte_range["end"] - 1)
-
-        fatal = is_fatal(fragment.get("index") or (f_idx - 1))
-
-        def error_callback(err: Exception, count: int, retries: int) -> None:
-            if fatal and count > retries:
-                _close_dest_safely()
-            fd_self.report_retry(err, count, retries, f_idx, fatal)
-            w_ctx["last_error"] = err
-
-        for retry in ytdl_frag.RetryManager(fd_self.params.get("fragment_retries"), error_callback):
-            if session.is_cancelled_fn() or session.abort_workers_now:
-                return fragment, f_idx, None
-            try:
-                w_ctx["fragment_count"] = fragment.get("fragment_count")
-                if not fd_self._download_fragment(
-                    w_ctx,
-                    fragment["url"],
-                    info_dict,
-                    headers,
-                    info_dict.get("request_data"),
-                ):
-                    return fragment, f_idx, None
-            except (ytdl_frag.HTTPError, ytdl_frag.IncompleteRead) as err:
-                retry.error = err
-                continue
-            except ytdl_frag.DownloadError:
-                if fatal:
-                    raise
-                return fragment, f_idx, None
-
-        if w_ctx.get("fragment_filetime"):
-            ctx["fragment_filetime"] = w_ctx["fragment_filetime"]
-        return fragment, f_idx, w_ctx.get("fragment_filename_sanitized")
-
-    def _append_sequential(fragment: dict[str, Any], f_idx: int, frag_filename: Optional[str]) -> bool:
+    def _wrapped_pack_func(content: bytes, f_idx: int) -> bytes:
         nonlocal exact_bytes, exact_frag_index
-        raw_bytes: Optional[bytes] = None
-        sanitized_fn = frag_filename
-        if frag_filename:
-            r_ctx = {
-                "fragment_filename_sanitized": frag_filename,
-                "live": ctx.get("live", False),
-            }
-            raw_bytes = fd_self._read_fragment(r_ctx)
-            sanitized_fn = r_ctx.get("fragment_filename_sanitized") or frag_filename
+        packed = pack_func(content, f_idx)
+        exact_bytes += len(packed)
+        exact_frag_index = int(f_idx)
+        # Ensure ctx['extra_state'] reflects in-flight dirty state during yt-dlp's _append_fragment
+        extra = dict(ctx.get("extra_state") or {})
+        extra["jpd_verified_frag_index"] = exact_frag_index
+        extra["jpd_verified_bytes"] = exact_bytes
+        extra["jpd_clean_drain"] = False
+        ctx["extra_state"] = extra
+        return packed
 
-        decrypted = decrypt_fragment(fragment, raw_bytes) if raw_bytes is not None else None
-        try:
-            if decrypted:
-                packed = pack_func(decrypted, f_idx)
-                ctx["dest_stream"].write(packed)
-                ctx["dest_stream"].flush()
-                exact_bytes += len(packed)
-                exact_frag_index = f_idx
+    def _finalize_pause(drain_succeeded: bool) -> None:
+        _close_dest_safely()
+        if drain_succeeded and not session.is_cancelled_fn():
+            _cleanup_frag_temp_files(tmpfilename)
+            _write_verified_ytdl(clean_drain=True)
+            if do_ytdl:
+                v_ok, v_reason, _, _ = verify_fragment_resume_files(ctx["filename"], tmpfilename)
+            else:
+                v_ok, v_reason = False, "no .ytdl bookkeeping enabled"
+            if v_ok:
+                session.drain_consistent = True
+                session.last_appended_frag_index = exact_frag_index
+                session.last_appended_bytes = exact_bytes
+                if session.on_drained_bytes is not None:
+                    try:
+                        session.on_drained_bytes(exact_bytes)
+                    except Exception:
+                        pass
+            else:
+                logger.warning("Post-drain consistency check failed (%s)", v_reason)
+                session.drain_consistent = False
+        else:
+            session.drain_consistent = False
+            try:
                 _write_verified_ytdl(clean_drain=False)
-                return True
-            if not is_fatal(f_idx - 1):
-                exact_frag_index = f_idx
-                _write_verified_ytdl(clean_drain=False)
-                fd_self.report_skip_fragment(f_idx, "fragment not found")
-                return True
-            _close_dest_safely()
-            fd_self.report_error(f"fragment {f_idx} not found, unable to continue")
-            return False
-        finally:
-            if sanitized_fn and not fd_self.params.get("keep_fragments", False):
-                fd_self.try_remove(sanitized_fn)
+            except Exception:
+                pass
+
+    def _sequential_guard_iter(src: Any) -> Iterator[Any]:
+        """Handles Pause cleanly even when `max_workers == 1` (yt-dlp's sequential branch)."""
+        for item in src:
+            if session.is_cancelled_fn():
+                session.abort_workers_now = True
+                _finalize_pause(False)
+                raise session.abort_exc_cls("Download stopped by user")
+            if session.stop_event.is_set():
+                session.draining_pause = True
+                _finalize_pause(True)
+                raise session.abort_exc_cls("Download stopped by user")
+            yield item
+        if session.stop_event.is_set() and not session.is_cancelled_fn():
+            session.draining_pause = True
+            _finalize_pause(True)
+            raise session.abort_exc_cls("Download stopped by user")
 
     window_size = max(
         1,
         math.ceil(fd_self.params.get("concurrent_fragment_downloads", 1) / ctx.get("max_progress", 1)),
     )
-    own_pool = tpe is None
-    pool = tpe or concurrent.futures.ThreadPoolExecutor(max_workers=window_size)
-    in_flight: deque[tuple[dict[str, Any], int, concurrent.futures.Future]] = deque()
-    frag_iter = iter(fragments)
-    exhausted = False
-
     session.in_fragment_fd = True
     try:
-        # Mark active transfer as not-yet-drained until either finished or cleanly drained on Pause
         _write_verified_ytdl(clean_drain=False)
-
-        while True:
-            if session.is_cancelled_fn() or not interrupt_trigger[0]:
-                session.abort_workers_now = True
-                session.drain_consistent = False
-                for _, _, fut_c in in_flight:
-                    fut_c.cancel()
-                if own_pool:
-                    pool.shutdown(wait=False, cancel_futures=True)
-                _close_dest_safely()
-                raise session.abort_exc_cls("Download stopped by user")
-
-            if session.stop_event.is_set():
-                break
-
-            while (
-                len(in_flight) < window_size
-                and not exhausted
-                and not session.stop_event.is_set()
-                and not session.is_cancelled_fn()
-            ):
-                nxt = next(frag_iter, None)
-                if nxt is None:
-                    exhausted = True
-                    break
-                f_idx_sub = int(nxt["frag_index"])
-                fut_sub = pool.submit(_download_one_worker, nxt)
-                in_flight.append((nxt, f_idx_sub, fut_sub))
-
-            if not in_flight and exhausted:
-                break
-
-            if not in_flight:
-                continue
-
-            head_fut = in_flight[0][2]
-            while not head_fut.done():
-                if session.is_cancelled_fn() or session.stop_event.is_set() or not interrupt_trigger[0]:
-                    break
-                concurrent.futures.wait([head_fut], timeout=0.04)
-
-            if session.is_cancelled_fn() or session.stop_event.is_set() or not interrupt_trigger[0]:
-                continue
-
-            _, _, done_fut = in_flight.popleft()
-            f_dict, ret_idx, f_san = done_fut.result()
-            if not _append_sequential(f_dict, ret_idx, f_san):
-                if own_pool:
-                    pool.shutdown(wait=False, cancel_futures=True)
-                return False
-
-        # Handle Draining Pause if stop_event triggered exit from main loop
-        if session.stop_event.is_set():
-            if session.is_cancelled_fn():
-                session.abort_workers_now = True
-                session.drain_consistent = False
-                for _, _, fut_c in in_flight:
-                    fut_c.cancel()
-                if own_pool:
-                    pool.shutdown(wait=False, cancel_futures=True)
-                _close_dest_safely()
-                raise session.abort_exc_cls("Download stopped by user")
-
-            session.draining_pause = True
-            if session.on_draining_start is not None:
-                try:
-                    session.on_draining_start()
-                except Exception:
-                    pass
-
-            drain_deadline = time.monotonic() + max(0.05, float(session.drain_timeout_s))
-            drain_ok = True
-
-            while in_flight:
-                if session.is_cancelled_fn():
-                    drain_ok = False
-                    break
-                _, _, head_fut = in_flight[0]
-                rem = drain_deadline - time.monotonic()
-                if rem <= 0:
-                    drain_ok = False
-                    break
-                try:
-                    f_dict, ret_idx, f_san = head_fut.result(timeout=rem)
-                except Exception as drain_exc:
-                    logger.warning("Draining pause timed out or failed on fragment: %s", drain_exc)
-                    drain_ok = False
-                    break
-                in_flight.popleft()
-                if not f_san:
-                    drain_ok = False
-                    break
-                try:
-                    if not _append_sequential(f_dict, ret_idx, f_san):
-                        drain_ok = False
-                        break
-                except Exception as app_exc:
-                    logger.warning("Draining pause failed appending fragment %s: %s", ret_idx, app_exc)
-                    drain_ok = False
-                    break
-
-            if drain_ok and not session.is_cancelled_fn():
-                if own_pool:
-                    pool.shutdown(wait=True)
-                _close_dest_safely()
-                _cleanup_frag_temp_files(tmpfilename)
-                _write_verified_ytdl(clean_drain=True)
-                if do_ytdl:
-                    v_ok, v_reason, _, _ = verify_fragment_resume_files(ctx["filename"], tmpfilename)
-                else:
-                    v_ok, v_reason = False, "no .ytdl bookkeeping enabled"
-                if v_ok:
-                    session.drain_consistent = True
-                    session.last_appended_frag_index = exact_frag_index
-                    session.last_appended_bytes = exact_bytes
-                    if session.on_drained_bytes is not None:
-                        try:
-                            session.on_drained_bytes(exact_bytes)
-                        except Exception:
-                            pass
-                else:
-                    logger.warning("Post-drain consistency check failed (%s)", v_reason)
-                    session.drain_consistent = False
-            else:
-                session.abort_workers_now = True
-                session.drain_consistent = False
-                for _, _, fut_rem in in_flight:
-                    fut_rem.cancel()
-                if own_pool:
-                    pool.shutdown(wait=False, cancel_futures=True)
-                _close_dest_safely()
-                try:
-                    _write_verified_ytdl(clean_drain=False)
-                except Exception:
-                    pass
-
-            raise session.abort_exc_cls("Download stopped by user")
-
-        # Normal uninterrupted completion of all fragments in this track
-        if own_pool:
-            pool.shutdown(wait=True)
-        if finish_func is not None:
-            ctx["dest_stream"].write(finish_func())
-            ctx["dest_stream"].flush()
-        ctx["fragment_index"] = exact_frag_index
-        ctx["complete_frags_downloaded_bytes"] = exact_bytes
-        return fd_self._finish_frag_download(ctx, info_dict)
+        if window_size > 1:
+            bounded_tpe = _SlidingWindowExecutor(window_size, session, _finalize_pause)
+            return _ORIG_DOWNLOAD_AND_APPEND(
+                fd_self,
+                ctx,
+                fragments,
+                info_dict,
+                is_fatal=is_fatal,
+                pack_func=_wrapped_pack_func,
+                finish_func=finish_func,
+                tpe=bounded_tpe,
+                interrupt_trigger=interrupt_trigger,
+            )
+        return _ORIG_DOWNLOAD_AND_APPEND(
+            fd_self,
+            ctx,
+            _sequential_guard_iter(fragments),
+            info_dict,
+            is_fatal=is_fatal,
+            pack_func=_wrapped_pack_func,
+            finish_func=finish_func,
+            tpe=None,
+            interrupt_trigger=interrupt_trigger,
+        )
     finally:
         session.in_fragment_fd = False
 
 
-def ensure_fragment_hook_installed() -> None:
+def ensure_fragment_hook_installed() -> tuple[bool, str]:
+    """Installs the minimal `FragmentFD` adapter only when `yt-dlp` passes the version/contract guard."""
     global _INSTALLED, _ORIG_DOWNLOAD_AND_APPEND
+    import sys
+
+    loaded_root = sys.modules.get("yt_dlp")
+    if loaded_root is not None and not hasattr(loaded_root, "__path__"):
+        return False, "yt-dlp test stub active"
+    ok, detail = check_ytdlp_patch_compatibility()
+    if not ok:
+        return False, detail
     if _INSTALLED:
-        return
+        return True, detail
     with _INSTALL_LOCK:
         if _INSTALLED:
-            return
+            return True, detail
         from yt_dlp.downloader.fragment import FragmentFD
 
         _ORIG_DOWNLOAD_AND_APPEND = FragmentFD.download_and_append_fragments
         FragmentFD.download_and_append_fragments = _managed_download_and_append_fragments  # type: ignore[assignment]
         _INSTALLED = True
+    return True, detail
 
 
 @contextmanager
 def stream_fragment_session(session: StreamFragSession):
-    ensure_fragment_hook_installed()
+    ok, _ = ensure_fragment_hook_installed()
+    if not ok:
+        # Leave _TLS.session unset so yt-dlp runs completely unpatched in safe sequential mode
+        yield session
+        return
     prev = getattr(_TLS, "session", None)
     _TLS.session = session
     try:

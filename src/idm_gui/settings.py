@@ -134,6 +134,7 @@ class SettingsManager:
         "monitor_clipboard": True,
         "reduced_motion": False,
         "opaque_mode": False,
+        "write_motw_zone_identifier": True,
     }
 
     _ALIAS_TO_CANONICAL = {
@@ -623,7 +624,7 @@ class SettingsManager:
                     return cat_paths[alias]
 
             base = default_base or os.path.join(os.path.expanduser("~"), "Downloads")
-            sub = self.DEFAULT_CATEGORIES.get(canon, category)
+            sub = self.DEFAULT_CATEGORIES.get(canon, self.DEFAULT_CATEGORIES["Umum"])
             return os.path.join(base, sub)
 
     def set_category_path(self, category: str, folder: str) -> None:
@@ -647,6 +648,15 @@ class SettingsManager:
         with self._lock:
             val = self.data.get(key, default)
             return val if isinstance(val, bool) else default
+
+    def get_write_motw(self) -> bool:
+        """Returns whether Mark of the Web (`Zone.Identifier` ADS) is enabled (default True)."""
+        return self._get_bool("write_motw_zone_identifier", True)
+
+    def set_write_motw(self, enabled: bool) -> None:
+        with self._lock:
+            self.data["write_motw_zone_identifier"] = bool(enabled)
+            self._save()
 
     def get_max_connections(self) -> int:
         with self._lock:

@@ -9,8 +9,10 @@ from idm_core.security import (
     InvalidDownloadUrlError,
     UnsafePathError,
     detect_download_category,
+    evaluate_filename_security,
     resolve_safe_output_path,
     sanitize_client_filename,
+    validate_client_category,
     validate_download_url,
 )
 from idm_scheduler.queue import DownloadQueue
@@ -113,10 +115,15 @@ class LocalServerHandler(BaseHTTPRequestHandler):
                 self.wfile.write(json.dumps({"status": "error", "message": str(exc)}).encode("utf-8"))
                 return
 
-            # Never trust client-supplied 'folder'; resolve strictly inside configured category folder
+            # Never trust client-supplied 'folder'; validate category to canonical keys only (unknown -> 'Umum')
             raw_title = payload.get("title")
-            category = detect_download_category(url, str(raw_title or ""))
+            raw_cat = payload.get("category")
+            if raw_cat is not None and str(raw_cat).strip() != "":
+                category = validate_client_category(raw_cat, default="Umum")
+            else:
+                category = detect_download_category(url, str(raw_title or ""))
             clean_title = sanitize_client_filename(raw_title, url=url, category=category)
+            is_susp, sec_code, sec_params = evaluate_filename_security(clean_title)
             try:
                 from idm_gui.settings import settings
 
@@ -133,7 +140,12 @@ class LocalServerHandler(BaseHTTPRequestHandler):
             clean_payload = dict(payload)
             clean_payload.pop("folder", None)
             clean_payload["url"] = url
+            clean_payload["category"] = category
             clean_payload["title"] = clean_title if raw_title else ""
+            if is_susp:
+                clean_payload["is_suspicious"] = True
+                clean_payload["security_reason_code"] = sec_code
+                clean_payload["security_reason_params"] = sec_params
 
             task_id = "unknown"
             if self.queue:

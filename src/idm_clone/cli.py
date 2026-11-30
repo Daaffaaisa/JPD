@@ -10,6 +10,7 @@ from idm_core.engine import DownloadEngine
 from idm_core.security import (
     InvalidDownloadUrlError,
     UnsafePathError,
+    apply_mark_of_the_web,
     resolve_safe_output_path,
     sanitize_client_filename,
     validate_cli_output_path,
@@ -120,6 +121,7 @@ def handle_stream(url: str, output: Optional[str]) -> int:
         
         print(f"[*] Muxing and concatenating {len(seg_files)} segments ...")
         muxer.concat_segments(seg_files, out_path)
+        apply_mark_of_the_web(out_path, host_url=clean_url)
         print(f"[+] Stream successfully assembled into {out_path}!")
     return 0
 
