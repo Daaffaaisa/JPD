@@ -881,7 +881,11 @@ def test_s3b_stream_hd_resume_shows_restart_notice(tmp_path, monkeypatch):
                 f.write(b"MP4-STREAM-DATA-" * 64)
             return {"id": "fake"}
 
-    monkeypatch.setitem(sys.modules, "yt_dlp", SimpleNamespace(YoutubeDL=FakeYDL))
+    import yt_dlp
+    from idm_core.stream_fragment import run_fragment_self_test_once
+
+    run_fragment_self_test_once()
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", FakeYDL)
     try:
         out_path = str(tmp_path / "stream_clip.mp4")
         tid = app.queue.add_task(url="https://www.youtube.com/watch?v=dQw4w9WgXcQ", output_path=out_path)

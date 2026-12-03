@@ -608,7 +608,11 @@ def test_f1a_stream_hd_direct_unknown_ext_opaque_reduced_motion_and_dpis(tk_root
         def prepare_filename(self, info):
             return info["_filename"]
 
-    monkeypatch.setitem(sys.modules, "yt_dlp", SimpleNamespace(YoutubeDL=FakeYDL))
+    import yt_dlp
+    from idm_core.stream_fragment import run_fragment_self_test_once
+
+    run_fragment_self_test_once()
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", FakeYDL)
     app_win = tk.Toplevel(tk_root)
     app_win.withdraw()
     app = IDMGUIApp(app_win)

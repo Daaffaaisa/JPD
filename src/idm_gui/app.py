@@ -7059,7 +7059,7 @@ class IDMGUIApp:
 
         if "fragmented stream cannot resume reliably" in low:
             return tr("resume_notice_fragment_track_restart", lang=lang)
-        if "yt-dlp version outside tested range" in low:
+        if "yt-dlp contract changed" in low or "yt-dlp version outside tested range" in low:
             return tr("resume_notice_ytdlp_fallback_seq", lang=lang)
         if "stream hd source cannot resume" in low:
             return "Stream HD source cannot resume, restarting" if is_en else "Sumber Stream HD tidak bisa dilanjutkan, mengulang dari awal"

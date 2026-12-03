@@ -1,0 +1,120 @@
+================================================================================
+JUST PRESS DOWNLOAD (JPD) — THIRD-PARTY SOFTWARE NOTICES AND LICENSES
+================================================================================
+
+This product incorporates or interacts with open-source components listed below.
+Thank you to all authors and contributors of these projects.
+
+--------------------------------------------------------------------------------
+1. yt-dlp
+   Version Tested : >= 2026.10.21
+   License        : The Unlicense (Public Domain)
+   Project URL    : https://github.com/yt-dlp/yt-dlp
+--------------------------------------------------------------------------------
+This is free and unencumbered software released into the public domain.
+Anyone is free to copy, modify, publish, use, compile, sell, or distribute this
+software, either in source code form or as a compiled binary, for any purpose,
+commercial or non-commercial, and by any means.
+
+--------------------------------------------------------------------------------
+2. Pillow (Python Imaging Library Fork)
+   License        : MIT-CMU License
+   Project URL    : https://python-pillow.org/
+--------------------------------------------------------------------------------
+The Python Imaging Library (PIL) is
+    Copyright © 1997-2011 by Secret Labs AB
+    Copyright © 1995-2011 by Fredrik Lundh and contributors
+Pillow is the friendly PIL fork. It is
+    Copyright © 2010-2026 by Jeffrey A. Clark and contributors.
+
+Permission to use, copy, modify, and distribute this software and its
+documentation for any purpose and without fee is hereby granted, provided that
+the above copyright notice appear in all copies and that both that copyright
+notice and this permission notice appear in supporting documentation.
+
+--------------------------------------------------------------------------------
+3. Requests
+   License        : Apache License, Version 2.0
+   Project URL    : https://requests.readthedocs.io/
+--------------------------------------------------------------------------------
+Copyright 2019 Kenneth Reitz and contributors.
+Licensed under the Apache License, Version 2.0 (the "License"); you may not use
+this file except in compliance with the License. You may obtain a copy of the
+License at: http://www.apache.org/licenses/LICENSE-2.0
+
+--------------------------------------------------------------------------------
+4. urllib3, charset-normalizer, six
+   License        : MIT License
+   Project URLs   : https://github.com/urllib3/urllib3
+                    https://github.com/jawah/charset_normalizer
+                    https://github.com/benjaminp/six
+--------------------------------------------------------------------------------
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the inclusion of the above copyright notice and this permission
+notice in all copies or substantial portions of the Software.
+
+--------------------------------------------------------------------------------
+5. idna
+   License        : BSD 3-Clause License
+   Project URL    : https://github.com/kjd/idna
+--------------------------------------------------------------------------------
+Copyright (c) 2013-2026, Kim Davies and contributors. All rights reserved.
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the BSD 3-Clause copyright notice, list of
+conditions, and disclaimer are retained.
+
+--------------------------------------------------------------------------------
+6. certifi
+   License        : Mozilla Public License 2.0 (MPL-2.0)
+   Project URL    : https://github.com/certifi/python-certifi
+--------------------------------------------------------------------------------
+The root certificate bundle in certifi is derived from Mozilla's CA Certificate
+Program and is licensed under the Mozilla Public License Version 2.0:
+https://mozilla.org/MPL/2.0/
+
+--------------------------------------------------------------------------------
+7. pystray (Currently Used for System Tray Integration — Pending Replacement)
+   Version        : 0.19.5
+   License        : GNU Lesser General Public License v3.0 (LGPL-3.0-or-later)
+   Project URL    : https://github.com/moses-palmer/pystray
+--------------------------------------------------------------------------------
+Copyright (C) 2016-2024 Moses Palmer.
+This library is free software; you can redistribute it and/or modify it under
+the terms of the GNU Lesser General Public License as published by the Free
+Software Foundation; either version 3 of the License, or (at your option) any
+later version. If distributed in binary form while retaining pystray, the full
+texts of the GNU GPLv3 and GNU LGPLv3 must accompany the distribution and the
+pystray module must remain user-replaceable in an unpacked directory layout
+(`--onedir`), in accordance with LGPLv3 Section 4.
+License text: https://www.gnu.org/licenses/lgpl-3.0.txt
+
+--------------------------------------------------------------------------------
+8. PyInstaller (Build & Bootloader Tooling)
+   License        : GPLv2+ with Special Bootloader Exception
+   Project URL    : https://pyinstaller.org/
+--------------------------------------------------------------------------------
+PyInstaller is distributed under the GPL License with an explicit exception that
+allows using PyInstaller to build and distribute commercial or non-open-source
+applications without applying the GPL to the bundled application code.
+
+--------------------------------------------------------------------------------
+9. FFmpeg / FFprobe (External Subprocess Utility — Optional / LGPL Build Only)
+   License        : GNU Lesser General Public License v2.1+ / v3.0+ (LGPL, without --enable-gpl)
+   Project URL    : https://ffmpeg.org/
+--------------------------------------------------------------------------------
+Just Press Download invokes `ffmpeg` and `ffprobe` strictly as separate external
+processes (`subprocess`) for Stream HD track muxing and media inspection.
+IMPORTANT DISTRIBUTION RULE: Never bundle an FFmpeg binary built with
+`--enable-gpl` inside a closed-source installer. Only an unpatched LGPL shared
+build (without `--enable-gpl` / `libx264` / `libx265`, e.g. BtbN
+`win64-lgpl-shared`, which is licensed under LGPLv3+ via `--enable-version3`
+with dynamically linked `avcodec`/`avformat`/`avutil` DLLs) may be distributed
+alongside the corresponding LGPL license text and matching source-code
+availability notice, or downloaded on demand from an official source with clear
+user consent.
+License texts: https://www.gnu.org/licenses/old-licenses/lgpl-2.1.txt
+               https://www.gnu.org/licenses/lgpl-3.0.txt

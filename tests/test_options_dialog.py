@@ -92,7 +92,7 @@ def test_options_dialog_has_idm_tabs():
             for c in w.winfo_children():
                 _walk(c)
         _walk(dlg._tab_frames["general"])
-        assert sum(1 for w in gen_widgets if isinstance(w, GlassBrowserChip)) == 5
+        assert sum(1 for w in gen_widgets if isinstance(w, GlassBrowserChip)) == 6
         assert any(isinstance(w, GlassSwitch) for w in gen_widgets)
     finally:
         dlg.top.destroy()
@@ -118,6 +118,7 @@ def test_options_dialog_saves_and_loads_browser_and_autorun_settings():
             )
         sm = SettingsManager(config_path=cfg)
         assert sm.data["browser_integration"]["brave"] is True
+        assert sm.data["browser_integration"]["other_chromium"] is True
         assert sm.data["browser_integration"]["custom_keep"] == 42
 
         root = tk.Tk()
@@ -125,10 +126,11 @@ def test_options_dialog_saves_and_loads_browser_and_autorun_settings():
 
         dlg = OptionsDialog(parent=root, settings_manager=sm)
         try:
-            # Disabling Chrome must not affect Brave; toggling Opera and Brave saves cleanly
+            # Disabling Chrome must not affect Brave or Other Chromium; toggling saves cleanly
             dlg.cb_chrome_var.set(False)
             dlg.cb_brave_var.set(True)
             dlg.cb_opera_var.set(True)
+            dlg.cb_other_chromium_var.set(False)
             dlg.cb_startup_var.set(False)
             dlg.cb_clipboard_var.set(False)
 
@@ -141,6 +143,7 @@ def test_options_dialog_saves_and_loads_browser_and_autorun_settings():
         assert sm.data["browser_integration"]["chrome"] is False
         assert sm.data["browser_integration"]["brave"] is True
         assert sm.data["browser_integration"]["opera"] is True
+        assert sm.data["browser_integration"]["other_chromium"] is False
         assert sm.data["browser_integration"]["custom_keep"] == 42
         assert sm.data["autorun_startup"] is False
         assert sm.data["monitor_clipboard"] is False
@@ -151,6 +154,7 @@ def test_options_dialog_saves_and_loads_browser_and_autorun_settings():
             assert dlg2.cb_chrome_var.get() is False
             assert dlg2.cb_brave_var.get() is True
             assert dlg2.cb_opera_var.get() is True
+            assert dlg2.cb_other_chromium_var.get() is False
             assert dlg2.cb_startup_var.get() is False
             assert dlg2.cb_clipboard_var.get() is False
         finally:

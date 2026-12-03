@@ -183,6 +183,7 @@ def isolate_test_settings(monkeypatch, tmp_path):
             "firefox": True,
             "opera": False,
             "brave": True,
+            "other_chromium": True,
         },
         "autorun_startup": False,
         "close_to_tray": True,
@@ -202,6 +203,12 @@ def isolate_test_settings(monkeypatch, tmp_path):
         yield
     finally:
         _cleanup_orphan_tk_toplevels(pre_existing)
+        try:
+            from idm_core.stream_fragment import reset_fragment_self_test_cache
+
+            reset_fragment_self_test_cache()
+        except Exception:
+            pass
         try:
             AmbientMeshEngine.get_shared().stop_animation()
             AmbientMeshEngine.get_shared().invalidate_caches()

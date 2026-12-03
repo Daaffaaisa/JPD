@@ -50,7 +50,7 @@ class LocalServerHandler(BaseHTTPRequestHandler):
                 pass
             data = {
                 "status": "ok",
-                "app": "Just Press Download (IDM Integration)",
+                "app": "Just Press Download",
                 "version": "2.0.0",
                 "language": lang,
             }

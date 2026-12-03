@@ -1,4 +1,4 @@
-// Popup script for JPD Integration Module (Dual Language ID & EN)
+// Popup script for JPD Integration Module (Dual Language ID & EN, Minimal Permissions)
 document.addEventListener("DOMContentLoaded", () => {
   const statusDiv = document.getElementById("status");
   const statusText = document.getElementById("status-text") || statusDiv;
@@ -24,6 +24,11 @@ document.addEventListener("DOMContentLoaded", () => {
   const exclusionEmptyText = document.getElementById("exclusionEmptyText");
   const exclusionItems = document.getElementById("exclusionItems");
 
+  // Optional Per-Origin Cookie Authorization Elements
+  const includeLoginBtn = document.getElementById("includeLoginBtn");
+  const includeLoginBtnText = document.getElementById("includeLoginBtnText") || includeLoginBtn;
+  const cookieAuthHint = document.getElementById("cookieAuthHint");
+
   let currentLang = "id";
   try {
     const cached = localStorage.getItem("jpd_language");
@@ -32,7 +37,9 @@ document.addEventListener("DOMContentLoaded", () => {
 
   let activeTab = null;
   let activeDomain = "";
+  let activeOriginPattern = "";
   let activeCleanUrl = "";
+  let cookiePermissionGranted = false;
   let blockedDomains = [];
   let blockedPages = [];
 
@@ -45,19 +52,24 @@ document.addEventListener("DOMContentLoaded", () => {
       label_url: "Unduh Tautan Langsung:",
       btn_send: "+ Kirim ke Just Press Download",
       btn_sending: "Mengirim...",
-      hint: "Otomatis mencegat unduhan dari Chromium & Firefox",
+      hint: "Otomatis mencegat unduhan berkas dari Chromium & Firefox",
       alert_empty: "Masukkan tautan URL unduhan terlebih dahulu",
       alert_success: "Tugas unduhan berhasil dikirim ke Just Press Download (JPD)!",
       alert_fail: "Gagal mengirim tugas: Pastikan Just Press Download (JPD) aktif.",
       lang_btn: "ID 🇮🇩",
-      site_toggle_active: "Tombol di ",
+      site_toggle_active: "Cegat di ",
       site_toggle_unsupported: "Halaman Sistem Browser",
+      cookie_btn_grant: "Include login for this site (Sertakan login)",
+      cookie_btn_granted: "✓ Login situs disertakan (Klik untuk cabut)",
+      cookie_btn_unsupported: "Login situs tidak berlaku di halaman sistem",
+      cookie_hint_default: "Izin cookie opsional hanya untuk situs ini; unduhan publik tetap berjalan tanpa cookie.",
+      cookie_hint_granted: "Cookie sesi untuk origin ini diizinkan dikirim ke aplikasi lokal JPD saat mengunduh.",
       exclusion_title: "Daftar Pengecualian",
       exclusion_empty: "Belum ada situs yang dinonaktifkan.",
       exclusion_badge_site: "Situs",
       exclusion_badge_page: "Halaman",
-      exclusion_delete_tip: "Hapus dan aktifkan kembali tombol",
-      label_language: "Bahasa / Language:",
+      exclusion_delete_tip: "Hapus dari daftar pengecualian",
+      label_language: "Bahasa / Language:"
     },
     en: {
       status_checking: "Checking host connection...",
@@ -67,25 +79,76 @@ document.addEventListener("DOMContentLoaded", () => {
       label_url: "Direct Download URL:",
       btn_send: "+ Send to Just Press Download",
       btn_sending: "Sending...",
-      hint: "Automatically intercepts downloads from Chromium & Firefox",
+      hint: "Automatically intercepts file downloads from Chromium & Firefox",
       alert_empty: "Please enter a download URL first",
       alert_success: "Download task dispatched to Just Press Download (JPD) successfully!",
       alert_fail: "Failed to dispatch: Ensure Just Press Download (JPD) is running.",
       lang_btn: "EN 🇬🇧",
-      site_toggle_active: "Button on ",
+      site_toggle_active: "Intercept on ",
       site_toggle_unsupported: "Browser System Page",
+      cookie_btn_grant: "Include login for this site",
+      cookie_btn_granted: "✓ Site login included (Click to revoke)",
+      cookie_btn_unsupported: "Site login unavailable on system pages",
+      cookie_hint_default: "Optional per-site cookie permission; public downloads always proceed without cookies.",
+      cookie_hint_granted: "Session cookies for this origin are authorized for local JPD downloads.",
       exclusion_title: "Excluded Sites",
       exclusion_empty: "No disabled sites yet.",
       exclusion_badge_site: "Site",
       exclusion_badge_page: "Page",
-      exclusion_delete_tip: "Remove and re-enable button",
-      label_language: "Language / Bahasa:",
+      exclusion_delete_tip: "Remove from exclusion list",
+      label_language: "Language / Bahasa:"
     }
   };
 
   function tr(key) {
     const tbl = STRINGS[currentLang] || STRINGS.id;
     return tbl[key] || STRINGS.id[key] || key;
+  }
+
+  function updateCookieAuthUI() {
+    if (!includeLoginBtn || !includeLoginBtnText) return;
+    if (!activeOriginPattern) {
+      includeLoginBtn.disabled = true;
+      includeLoginBtn.classList.remove("granted");
+      includeLoginBtnText.textContent = tr("cookie_btn_unsupported");
+      if (cookieAuthHint) cookieAuthHint.textContent = tr("cookie_hint_default");
+      return;
+    }
+    includeLoginBtn.disabled = false;
+    includeLoginBtn.classList.toggle("granted", Boolean(cookiePermissionGranted));
+    includeLoginBtnText.textContent = cookiePermissionGranted
+      ? tr("cookie_btn_granted")
+      : tr("cookie_btn_grant");
+    if (cookieAuthHint) {
+      cookieAuthHint.textContent = cookiePermissionGranted
+        ? tr("cookie_hint_granted")
+        : tr("cookie_hint_default");
+    }
+  }
+
+  function refreshCookiePermissionState() {
+    if (
+      !activeOriginPattern ||
+      typeof chrome === "undefined" ||
+      !chrome.permissions ||
+      typeof chrome.permissions.contains !== "function"
+    ) {
+      cookiePermissionGranted = false;
+      updateCookieAuthUI();
+      return;
+    }
+    try {
+      chrome.permissions.contains(
+        { permissions: ["cookies"], origins: [activeOriginPattern] },
+        (granted) => {
+          cookiePermissionGranted = Boolean(granted && !(chrome.runtime && chrome.runtime.lastError));
+          updateCookieAuthUI();
+        }
+      );
+    } catch (e) {
+      cookiePermissionGranted = false;
+      updateCookieAuthUI();
+    }
   }
 
   function applyLanguage() {
@@ -99,6 +162,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (exclusionAccordionTitle) exclusionAccordionTitle.textContent = tr("exclusion_title");
     if (exclusionEmptyText) exclusionEmptyText.textContent = tr("exclusion_empty");
     updateSiteToggleUI();
+    updateCookieAuthUI();
     renderExclusionList();
   }
 
@@ -117,18 +181,6 @@ document.addEventListener("DOMContentLoaded", () => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ language: currentLang }),
       }).catch(() => {});
-    }
-
-    if (typeof chrome !== "undefined" && chrome.tabs && chrome.tabs.query) {
-      chrome.tabs.query({}, (tabs) => {
-        if (tabs) {
-          tabs.forEach((t) => {
-            if (t && t.id) {
-              chrome.tabs.sendMessage(t.id, { action: "jpd_set_language", language: currentLang }).catch(() => {});
-            }
-          });
-        }
-      });
     }
 
     applyLanguage();
@@ -180,11 +232,41 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
+  function createExclusionRow(badgeClass, badgeLabel, valueText, onDeleteClick) {
+    const item = document.createElement("div");
+    item.className = "exclusion-item";
+
+    const meta = document.createElement("div");
+    meta.className = "exclusion-meta";
+
+    const badge = document.createElement("span");
+    badge.className = `badge-type ${badgeClass}`;
+    badge.textContent = badgeLabel;
+
+    const textSpan = document.createElement("span");
+    textSpan.className = "exclusion-text";
+    textSpan.setAttribute("title", valueText);
+    textSpan.textContent = valueText;
+
+    meta.appendChild(badge);
+    meta.appendChild(textSpan);
+
+    const btnDel = document.createElement("button");
+    btnDel.className = "btn-delete-exclusion";
+    btnDel.setAttribute("title", tr("exclusion_delete_tip"));
+    btnDel.textContent = "✕";
+    btnDel.addEventListener("click", onDeleteClick);
+
+    item.appendChild(meta);
+    item.appendChild(btnDel);
+    return item;
+  }
+
   function renderExclusionList() {
     if (!exclusionItems || !exclusionCount || !exclusionEmptyText) return;
     const total = blockedDomains.length + blockedPages.length;
-    exclusionCount.textContent = total;
-    exclusionItems.innerHTML = "";
+    exclusionCount.textContent = String(total);
+    exclusionItems.replaceChildren();
 
     if (total === 0) {
       exclusionEmptyText.style.display = "block";
@@ -192,58 +274,23 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     exclusionEmptyText.style.display = "none";
 
-    // 1. Render domain blacklist
     blockedDomains.forEach((dom) => {
-      const item = document.createElement("div");
-      item.className = "exclusion-item";
-      item.innerHTML = `
-        <div class="exclusion-meta">
-          <span class="badge-type site">${tr("exclusion_badge_site")}</span>
-          <span class="exclusion-text" title="${dom}">${dom}</span>
-        </div>
-        <button class="btn-delete-exclusion" title="${tr("exclusion_delete_tip")}">✕</button>
-      `;
-      const btnDel = item.querySelector(".btn-delete-exclusion");
-      btnDel.addEventListener("click", () => {
+      const item = createExclusionRow("site", tr("exclusion_badge_site"), dom, () => {
         blockedDomains = blockedDomains.filter((d) => d !== dom);
-        saveExclusions(() => {
-          if (activeDomain && (activeDomain === dom || activeDomain.endsWith("." + dom))) {
-            if (activeTab && activeTab.id && chrome.tabs && chrome.tabs.sendMessage) {
-              chrome.tabs.sendMessage(activeTab.id, { action: "jpd_unblock_and_show" });
-            }
-          }
-        });
+        saveExclusions();
       });
       exclusionItems.appendChild(item);
     });
 
-    // 2. Render page blacklist
     blockedPages.forEach((pageUrl) => {
-      const item = document.createElement("div");
-      item.className = "exclusion-item";
-      item.innerHTML = `
-        <div class="exclusion-meta">
-          <span class="badge-type page">${tr("exclusion_badge_page")}</span>
-          <span class="exclusion-text" title="${pageUrl}">${pageUrl}</span>
-        </div>
-        <button class="btn-delete-exclusion" title="${tr("exclusion_delete_tip")}">✕</button>
-      `;
-      const btnDel = item.querySelector(".btn-delete-exclusion");
-      btnDel.addEventListener("click", () => {
+      const item = createExclusionRow("page", tr("exclusion_badge_page"), pageUrl, () => {
         blockedPages = blockedPages.filter((p) => p !== pageUrl);
-        saveExclusions(() => {
-          if (activeCleanUrl && activeCleanUrl.toLowerCase() === pageUrl.toLowerCase()) {
-            if (activeTab && activeTab.id && chrome.tabs && chrome.tabs.sendMessage) {
-              chrome.tabs.sendMessage(activeTab.id, { action: "jpd_unblock_and_show" });
-            }
-          }
-        });
+        saveExclusions();
       });
       exclusionItems.appendChild(item);
     });
   }
 
-  // Accordion Expand/Collapse
   if (exclusionAccordionHeader && exclusionList) {
     exclusionAccordionHeader.addEventListener("click", () => {
       const isClosed = exclusionList.style.display === "none";
@@ -252,24 +299,17 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  // Toggle Switch Event
   if (siteToggleSwitch) {
     siteToggleSwitch.addEventListener("change", () => {
       if (!activeDomain) return;
       const isNowEnabled = siteToggleSwitch.checked;
       if (isNowEnabled) {
-        // Unblock: remove domain from blockedDomains and activeCleanUrl from blockedPages
         blockedDomains = blockedDomains.filter((d) => d !== activeDomain && !activeDomain.endsWith("." + d));
         if (activeCleanUrl) {
           blockedPages = blockedPages.filter((p) => p.toLowerCase() !== activeCleanUrl.toLowerCase());
         }
-        saveExclusions(() => {
-          if (activeTab && activeTab.id && chrome.tabs && chrome.tabs.sendMessage) {
-            chrome.tabs.sendMessage(activeTab.id, { action: "jpd_unblock_and_show" });
-          }
-        });
+        saveExclusions();
       } else {
-        // Block: add domain to blockedDomains
         if (!blockedDomains.includes(activeDomain)) {
           blockedDomains.push(activeDomain);
           saveExclusions();
@@ -278,7 +318,32 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  // Load exclusions from storage
+  // Synchronous user-gesture handler for optional per-origin cookie permission
+  if (includeLoginBtn) {
+    includeLoginBtn.addEventListener("click", () => {
+      if (!activeOriginPattern || typeof chrome === "undefined" || !chrome.permissions) {
+        return;
+      }
+      if (!cookiePermissionGranted) {
+        chrome.permissions.request(
+          { permissions: ["cookies"], origins: [activeOriginPattern] },
+          (granted) => {
+            cookiePermissionGranted = Boolean(granted && !(chrome.runtime && chrome.runtime.lastError));
+            updateCookieAuthUI();
+          }
+        );
+      } else if (typeof chrome.permissions.remove === "function") {
+        chrome.permissions.remove(
+          { origins: [activeOriginPattern] },
+          (removed) => {
+            if (removed) cookiePermissionGranted = false;
+            refreshCookiePermissionState();
+          }
+        );
+      }
+    });
+  }
+
   try {
     const cd = localStorage.getItem("jpd_blacklist_domains");
     if (cd) blockedDomains = JSON.parse(cd);
@@ -301,7 +366,6 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  // Query active tab URL & domain
   if (typeof chrome !== "undefined" && chrome.tabs && chrome.tabs.query) {
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
       if (tabs && tabs[0] && tabs[0].url) {
@@ -310,15 +374,19 @@ document.addEventListener("DOMContentLoaded", () => {
           const u = new URL(activeTab.url);
           if (u.protocol === "http:" || u.protocol === "https:") {
             activeDomain = u.hostname.toLowerCase();
+            activeOriginPattern = `${u.protocol}//${u.hostname}/*`;
             activeCleanUrl = u.origin + u.pathname;
           } else {
             activeDomain = "";
+            activeOriginPattern = "";
           }
         } catch (e) {
           activeDomain = "";
+          activeOriginPattern = "";
         }
       }
       updateSiteToggleUI();
+      refreshCookiePermissionState();
     });
   }
 
@@ -360,7 +428,6 @@ document.addEventListener("DOMContentLoaded", () => {
       .then((data) => {
         if (data && data.status === "ok") {
           setStatus(true, tr("status_connected_http"));
-          // Only adopt server language if user hasn't manually set a language in extension
           let hasManual = false;
           try { hasManual = localStorage.getItem("jpd_language_manual") === "true"; } catch (e) {}
           if (!hasManual && data.language && data.language !== currentLang) {
@@ -381,13 +448,7 @@ document.addEventListener("DOMContentLoaded", () => {
             if (!chrome.runtime.lastError && response && response.status === "ok") {
               setStatus(true, tr("status_connected_native"));
             } else {
-              chrome.runtime.sendNativeMessage("com.idmclone.host", { action: "ping" }, (resp2) => {
-                if (!chrome.runtime.lastError && resp2 && resp2.status === "ok") {
-                  setStatus(true, tr("status_connected_native"));
-                } else {
-                  setStatus(false, tr("status_disconnected"));
-                }
-              });
+              setStatus(false, tr("status_disconnected"));
             }
           });
         } else {
@@ -407,29 +468,15 @@ document.addEventListener("DOMContentLoaded", () => {
     downloadBtnText.textContent = tr("btn_sending");
     downloadBtn.disabled = true;
 
-    // Send task via native messaging or loopback server
-    if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.sendNativeMessage) {
-      chrome.runtime.sendNativeMessage(
-        "com.justpressdownload.host",
-        { action: "download", url: url },
+    const referer = activeTab && activeTab.url ? activeTab.url : "";
+    if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.sendMessage) {
+      chrome.runtime.sendMessage(
+        { action: "download", url: url, referer: referer },
         (response) => {
           downloadBtn.disabled = false;
           downloadBtnText.textContent = tr("btn_send");
           if (chrome.runtime.lastError || (response && response.status === "error")) {
-            // Fallback to local HTTP loopback server
-            fetch("http://127.0.0.1:19900/api/download", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ url: url }),
-            })
-              .then((r) => r.json())
-              .then((data) => {
-                urlInput.value = "";
-                alert(tr("alert_success"));
-              })
-              .catch((err) => {
-                alert(tr("alert_fail"));
-              });
+            alert(tr("alert_fail"));
           } else {
             urlInput.value = "";
             alert(tr("alert_success"));
@@ -443,13 +490,13 @@ document.addEventListener("DOMContentLoaded", () => {
         body: JSON.stringify({ url: url }),
       })
         .then((r) => r.json())
-        .then((data) => {
+        .then(() => {
           downloadBtn.disabled = false;
           downloadBtnText.textContent = tr("btn_send");
           urlInput.value = "";
           alert(tr("alert_success"));
         })
-        .catch((err) => {
+        .catch(() => {
           downloadBtn.disabled = false;
           downloadBtnText.textContent = tr("btn_send");
           alert(tr("alert_fail"));
@@ -458,4 +505,5 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   applyLanguage();
+  checkStatus();
 });

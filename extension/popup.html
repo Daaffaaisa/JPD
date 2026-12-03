@@ -513,6 +513,44 @@
       color: #ffffff !important;
       box-shadow: 0 1px 4px rgba(37, 99, 235, 0.4) !important;
     }
+
+    /* Optional Per-Origin Cookie Authorization Card */
+    .cookie-auth-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      margin-bottom: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .btn-cookie-auth {
+      background: rgba(37, 99, 235, 0.14);
+      border: 1px solid rgba(37, 99, 235, 0.45);
+      color: #93c5fd;
+      padding: 6px 10px;
+      font-size: 11px;
+      font-weight: 600;
+      box-shadow: none;
+    }
+
+    .btn-cookie-auth:hover {
+      background: rgba(37, 99, 235, 0.25);
+    }
+
+    .btn-cookie-auth.granted {
+      background: rgba(16, 185, 129, 0.14);
+      border-color: rgba(16, 185, 129, 0.45);
+      color: #a7f3d0;
+    }
+
+    .cookie-auth-hint {
+      font-size: 10px;
+      color: var(--text-tertiary);
+      line-height: 1.35;
+    }
   </style>
 </head>
 <body>
@@ -551,6 +589,14 @@
       <input type="checkbox" id="siteToggleSwitch" checked>
       <span class="slider"></span>
     </label>
+  </div>
+
+  <!-- Optional Per-Origin Cookie Authorization (User Gesture Flow) -->
+  <div id="cookieAuthSection" class="cookie-auth-card">
+    <button type="button" id="includeLoginBtn" class="btn-cookie-auth">
+      <span id="includeLoginBtnText">Include login for this site</span>
+    </button>
+    <p id="cookieAuthHint" class="cookie-auth-hint">Izin cookie opsional hanya untuk situs ini; unduhan publik tetap berjalan tanpa cookie.</p>
   </div>
 
   <div class="form-group">

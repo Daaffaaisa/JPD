@@ -17,7 +17,7 @@ Daftar fitur/kontrol UI yang teridentifikasi selama audit Tahap F-1 dan sengaja 
   - Saat ini `_on_download_complete` menutup dialog progres tanpa memeriksa preferensi `cb_auto_close_var` / `autoclose_progress`.
 
 ## 3. Dialog `Settings` (`OptionsDialog` — S2/S3 vs dijadwalkan S4)
-- **Tab General — Integrasi Browser (`chrome`, `edge`, `firefox`, `opera`, `brave` → `settings.data["browser_integration"]`)**: **Tersimpan di `Settings`, aktivasi HKCU penuh dijadwalkan S4**.
+- **Tab General — Integrasi Browser (`chrome`, `edge`, `firefox`, `opera`, `brave`, `other_chromium` → `settings.data["browser_integration"]`)**: **Tersimpan di `Settings` dan ditegakkan di Native Messaging Host + Server IPC (S3c Butir 2)**.
 - **Tab General — Pantau Clipboard (`cb_clipboard_var` → `settings.data["monitor_clipboard"]`)**: **Tersimpan di `Settings`, background watcher otomatis dijadwalkan S4** (`open_add_url_dialog` saat ini membaca clipboard satu kali saat dibuka).
 - **Tab File Types — Ekstensi Berkas Otomatis (`exts_entry` → `settings.data["file_types"]`)**: **Tersimpan & tervalidasi inline di `Settings`, pencocokan `fnmatch` runtime dijadwalkan S4**.
 - **Tab File Types — Pengecualian Situs (`exceptions_entry` → `settings.data["exceptions"]`)**: **Tersimpan & tervalidasi inline di `Settings`, penyaringan domain `fnmatch` runtime dijadwalkan S4**.
@@ -41,3 +41,25 @@ Daftar fitur/kontrol UI yang teridentifikasi selama audit Tahap F-1 dan sengaja 
   - Pengamanan endpoint HTTP lokal `127.0.0.1:19900` dengan validasi token/origin untuk mencegah injeksi unduhan lintas proses lokal tanpa izin.
 - **Opsi Tersembunyi Mark of the Web (`settings.data["write_motw_zone_identifier"]`)** — Status: **Aktif di backend (bawaan `true`), tanpa kontrol UI**
   - Setiap berkas hasil unduhan (multi-bagian, satu koneksi, dan Stream HD) otomatis diberi aliran NTFS `:Zone.Identifier` (`ZoneId=3`, `HostUrl`/`ReferrerUrl` tanpa query string maupun userinfo). Penonaktifan hanya tersedia lewat kunci `write_motw_zone_identifier: false` di `settings.json`; sakelar UI di `OptionsDialog` sengaja tidak ditampilkan agar perlindungan SmartScreen/Attachment Manager tetap aktif secara bawaan.
+
+## 5. Sanitasi Riwayat Git Sebelum Publikasi Repositori & Dialog `About`
+- **Pembersihan Riwayat Git dari Aset Pihak Ketiga & Tangkapan Layar Pribadi** — Status: **MENUNGGU PERSETUJUAN PENGGUNA (JANGAN dieksekusi tanpa OK eksplisit)**
+  - Ke-9 aset gambar lama milik Tonec (`extension/images/{logoTonec.gif,headTitle.gif,headBkgd.gif,logo16.png,logo16x.png,logo32.png,logo32x.png,logo48.png,logo128.png}`) telah dihapus dari *working tree* pada Langkah 0b, namun objek blob-nya masih tersimpan di commit historis Git lokal. Selain itu, folder `screenshots/` memuat tangkapan layar penuh desktop `1920x1080` (`screenshots/exe_running_verification.png`, `screenshots/jpd_exe_running.png`) yang menampilkan taskbar/lingkungan pribadi pengguna.
+  - **Opsi 1 (Direkomendasikan bila riwayat commit internal tidak perlu dipublikasikan):** Buat repositori publik baru yang bersih (*clean-slate initial commit*) dari *snapshot* kode yang sudah lulus audit branding & nama produk final, sementara repositori kerja ini tetap disimpan privat sebagai arsip rekayasa. Risiko kehilangan riwayat audit lokal = **0**.
+  - **Opsi 2 (Bila riwayat commit ingin dipertahankan di repositori publik):** Jalankan `git filter-repo` pada salinan klon baru (setelah mencadangkan bundel penuh `git bundle create backup_pre_filter.bundle --all`):
+    ```powershell
+    git filter-repo --invert-paths `
+      --path extension/images/logoTonec.gif `
+      --path extension/images/headTitle.gif `
+      --path extension/images/headBkgd.gif `
+      --path extension/images/logo16.png `
+      --path extension/images/logo16x.png `
+      --path extension/images/logo32.png `
+      --path extension/images/logo32x.png `
+      --path extension/images/logo48.png `
+      --path extension/images/logo128.png `
+      --path screenshots/exe_running_verification.png `
+      --path screenshots/jpd_exe_running.png
+    ```
+- **Dialog `About` — Penampil Lisensi Pihak Ketiga (`THIRD_PARTY_NOTICES.txt`)** — Status: **Terjadwal bersama finalisasi nama produk**
+  - Tambahkan tombol/tab *"Third-Party Notices / Lisensi Pihak Ketiga"* pada dialog `About` (`IDMGUIApp._show_about`) yang membuka penampil teks `THIRD_PARTY_NOTICES.txt` secara *read-only* beserta versi aplikasi, versi `yt-dlp`, dan status `ffmpeg`.

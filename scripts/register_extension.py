@@ -1,42 +1,129 @@
 """JustPressDownload (JPD) - Browser Integration & Native Messaging Registrant."""
 
-import os
+from __future__ import annotations
+
 import json
+import os
+import subprocess
+from typing import Any, Callable, Optional
 import winreg
 
+BROWSER_HOST_PARENTS: tuple[str, ...] = (
+    r"Software\Google\Chrome\NativeMessagingHosts",
+    r"Software\Microsoft\Edge\NativeMessagingHosts",
+    r"Software\BraveSoftware\Brave-Browser\NativeMessagingHosts",
+    r"Software\BraveSoftware\Brave\NativeMessagingHosts",
+    r"Software\Vivaldi\NativeMessagingHosts",
+    r"Software\Mozilla\NativeMessagingHosts",
+)
 
-def update_manifest_target_path(manifest_path: str, target_binary: str, ext_dir: str = ""):
-    """Updates the binary path inside the manifest to an absolute verified path and auto-computes extension ID."""
+OWNED_LEGACY_HOST = "com.idmclone.host"
+ACTIVE_HOST = "com.justpressdownload.host"
+STALE_PATH_MARKERS: tuple[str, ...] = (
+    r"f:\hermes project\rea\idm_clone",
+    r"f:/hermes project/rea/idm_clone",
+)
+
+
+def _is_owned_legacy_or_stale_entry(subkey_name: str, default_value: str) -> bool:
+    """Returns True ONLY for keys belonging to this app (`com.idmclone.host` or stale `F:\\Hermes Project`).
+
+    NEVER matches third-party keys (`com.tonec.idm`, `org.keepassxc.*`, `com.google.*`, etc.).
+    """
+    low_name = (subkey_name or "").strip().lower()
+    low_val = (default_value or "").strip().lower()
+    if low_name == OWNED_LEGACY_HOST:
+        return (
+            "idm_clone" in low_val
+            or "idmclone" in low_val
+            or "justpressdownload" in low_val
+            or any(m in low_val for m in STALE_PATH_MARKERS)
+        )
+    if low_name == ACTIVE_HOST:
+        return any(m in low_val for m in STALE_PATH_MARKERS)
+    return False
+
+
+def _default_export_reg_key(full_hkcu_subkey: str, out_reg_path: str) -> bool:
+    os.makedirs(os.path.dirname(os.path.abspath(out_reg_path)), exist_ok=True)
+    proc = subprocess.run(
+        ["reg", "export", f"HKCU\\{full_hkcu_subkey}", os.path.abspath(out_reg_path), "/y"],
+        capture_output=True,
+        text=True,
+    )
+    return proc.returncode == 0 and os.path.isfile(out_reg_path)
+
+
+def cleanup_legacy_registry(
+    backup_dir: str,
+    *,
+    export_fn: Optional[Callable[[str, str], bool]] = None,
+) -> dict[str, Any]:
+    """Exports `.reg` backups first, then removes ONLY `com.idmclone.host` and stale `F:\\Hermes Project` keys."""
+    exporter = export_fn or _default_export_reg_key
+    os.makedirs(backup_dir, exist_ok=True)
+    backed_up: list[str] = []
+    removed: list[str] = []
+    skipped_foreign: list[str] = []
+
+    for parent_rel in BROWSER_HOST_PARENTS:
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, parent_rel, 0, winreg.KEY_READ) as pk:
+                subkeys: list[tuple[str, str]] = []
+                idx = 0
+                while True:
+                    try:
+                        sub = winreg.EnumKey(pk, idx)
+                        idx += 1
+                        with winreg.OpenKey(pk, sub, 0, winreg.KEY_READ) as sk:
+                            val, _ = winreg.QueryValueEx(sk, "")
+                            subkeys.append((sub, str(val or "")))
+                    except OSError:
+                        break
+        except OSError:
+            continue
+
+        for sub, val in subkeys:
+            full_sub = f"{parent_rel}\\{sub}"
+            if not _is_owned_legacy_or_stale_entry(sub, val):
+                skipped_foreign.append(full_sub)
+                continue
+
+            safe_slug = full_sub.replace("\\", "__")
+            reg_file = os.path.join(backup_dir, f"{safe_slug}.reg")
+            if not exporter(full_sub, reg_file):
+                raise RuntimeError(f"Refusing to delete HKCU\\{full_sub}: backup export failed")
+            backed_up.append(reg_file)
+
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER, parent_rel, 0, winreg.KEY_WRITE
+            ) as pk_write:
+                winreg.DeleteKey(pk_write, sub)
+            removed.append(f"HKCU\\{full_sub}")
+
+    return {
+        "backed_up": backed_up,
+        "removed": removed,
+        "skipped_foreign": skipped_foreign,
+    }
+
+
+def update_manifest_target_path(manifest_path: str, target_binary: str, ext_dir: str = "") -> None:
+    """Updates ONLY the binary `path` inside the manifest without adding ad-hoc path-hash origins."""
+    _ = ext_dir
     abs_manifest = os.path.abspath(manifest_path)
     if not os.path.exists(abs_manifest):
         return
-    try:
-        with open(abs_manifest, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        data["path"] = os.path.abspath(target_binary)
-        if "allowed_origins" in data and ext_dir:
-            import hashlib
-            norm = os.path.abspath(ext_dir)
-            for p in [
-                norm,
-                norm.lower(),
-                norm.upper(),
-                norm.replace(os.sep, "/"),
-                norm.lower().replace(os.sep, "/"),
-            ]:
-                h = hashlib.sha256(p.encode("utf-8")).hexdigest()[:32]
-                computed_id = "".join(chr(ord("a") + int(c, 16)) for c in h)
-                origin = f"chrome-extension://{computed_id}/"
-                if origin not in data["allowed_origins"]:
-                    data["allowed_origins"].append(origin)
-        with open(abs_manifest, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=4)
-    except Exception as e:
-        print(f"[-] Gagal memperbarui target path di {abs_manifest}: {e}")
+    with open(abs_manifest, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    data["path"] = os.path.abspath(target_binary)
+    with open(abs_manifest, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+        f.write("\n")
 
 
-def register_host(browser: str, host_name: str, manifest_path: str):
-    """Registers the native messaging host manifest in Windows Registry."""
+def register_host(browser: str, host_name: str, manifest_path: str) -> bool:
+    """Registers the native messaging host manifest in Windows HKCU Registry."""
     abs_manifest = os.path.abspath(manifest_path)
     if not os.path.exists(abs_manifest):
         print(f"[-] Error: Berkas manifest tidak ditemukan di {abs_manifest}")
@@ -47,6 +134,7 @@ def register_host(browser: str, host_name: str, manifest_path: str):
         "edge": rf"Software\Microsoft\Edge\NativeMessagingHosts\{host_name}",
         "brave": rf"Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\{host_name}",
         "brave_alt": rf"Software\BraveSoftware\Brave\NativeMessagingHosts\{host_name}",
+        "vivaldi": rf"Software\Vivaldi\NativeMessagingHosts\{host_name}",
         "firefox": rf"Software\Mozilla\NativeMessagingHosts\{host_name}",
     }
 
@@ -66,74 +154,74 @@ def register_host(browser: str, host_name: str, manifest_path: str):
         return False
 
 
-def register_protocol(exe_path: str):
-    """Registers justpressdownload:// custom URI scheme in HKCU."""
+def register_protocol(exe_path: str) -> bool:
+    """Registers `justpressdownload://` custom URI scheme in HKCU strictly when `.exe` exists."""
+    abs_exe = os.path.abspath(exe_path)
+    if not abs_exe.lower().endswith(".exe") or not os.path.isfile(abs_exe):
+        print(f"[!] Melewati pendaftaran protokol (memerlukan berkas .exe yang ada): {abs_exe}")
+        return False
     try:
         key_path = r"Software\Classes\justpressdownload"
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key_path) as k:
             winreg.SetValue(k, "", winreg.REG_SZ, "URL:JustPressDownload Protocol")
             winreg.SetValueEx(k, "URL Protocol", 0, winreg.REG_SZ, "")
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key_path + r"\shell\open\command") as k:
-            winreg.SetValue(k, "", winreg.REG_SZ, f'"{exe_path}" "%1"')
-        print(f"[✔] Berhasil mendaftarkan protokol justpressdownload:// -> {exe_path}")
+            winreg.SetValue(k, "", winreg.REG_SZ, f'"{abs_exe}" "%1"')
+        print(f"[✔] Berhasil mendaftarkan protokol justpressdownload:// -> {abs_exe}")
         return True
     except Exception as e:
         print(f"[-] Gagal mendaftarkan protokol: {e}")
         return False
 
 
-def main():
+def verify_registration_status() -> int:
+    """Read-only diagnostic helper for manual Chrome/Edge/Brave/Opera/Vivaldi/Firefox checks."""
+    print("=== Native Messaging Host Registry Diagnostic (HKCU) ===")
+    for parent_rel in BROWSER_HOST_PARENTS:
+        full_sub = f"{parent_rel}\\{ACTIVE_HOST}"
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, full_sub, 0, winreg.KEY_READ) as sk:
+                val, _ = winreg.QueryValueEx(sk, "")
+                exists = os.path.isfile(str(val or ""))
+                print(f"[{'OK' if exists else 'MISSING_FILE'}] HKCU\\{full_sub} -> {val}")
+        except OSError:
+            print(f"[NOT_SET]      HKCU\\{full_sub}")
+    return 0
+
+
+def main() -> None:
+    import sys
+
+    if "--verify" in sys.argv:
+        raise SystemExit(verify_registration_status())
+
     base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     gui_exe = os.path.join(base_dir, "JustPressDownload.exe")
     host_exe = os.path.join(base_dir, "JustPressDownloadHost.exe")
     if not os.path.exists(host_exe):
         host_exe = gui_exe
-    if not os.path.exists(gui_exe):
-        gui_exe = os.path.join(base_dir, "run_gui.bat")
 
-    manifests = [
-        os.path.join(base_dir, "manifests", "com.justpressdownload.host.json"),
-        os.path.join(base_dir, "manifests", "com.justpressdownload.host.moz.json"),
-        os.path.join(base_dir, "manifests", "com.idmclone.host.json"),
-        os.path.join(base_dir, "manifests", "com.idmclone.host.moz.json"),
-    ]
+    backup_dir = os.path.join(
+        os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"),
+        "JustPressDownload",
+        "registry_backups",
+    )
+    mig = cleanup_legacy_registry(backup_dir)
+    if mig["removed"]:
+        print(f"[✔] Membersihkan {len(mig['removed'])} kunci registri lama (cadangan di {backup_dir})")
 
-    print("==================================================================")
-    print("  JustPressDownload (JPD) - Registrasi Integrasi Browser Otomatis")
-    print("==================================================================")
-    print(f"Target Host Binary: {host_exe}")
-    print(f"Target GUI Binary:  {gui_exe}")
+    chromium_manifest = os.path.join(base_dir, "manifests", "com.justpressdownload.host.json")
+    firefox_manifest = os.path.join(base_dir, "manifests", "com.justpressdownload.host.moz.json")
 
-    ext_dir = os.path.join(base_dir, "extension")
-    for m in manifests:
-        if os.path.exists(m):
-            update_manifest_target_path(m, host_exe, ext_dir)
+    for m in (chromium_manifest, firefox_manifest):
+        if os.path.exists(m) and os.path.isfile(host_exe):
+            update_manifest_target_path(m, host_exe)
 
-    # Register hosts
-    for browser in ["chrome", "edge", "brave", "brave_alt"]:
-        register_host(browser, "com.justpressdownload.host", os.path.join(base_dir, "manifests", "com.justpressdownload.host.json"))
-        register_host(browser, "com.idmclone.host", os.path.join(base_dir, "manifests", "com.idmclone.host.json"))
+    for browser in ("chrome", "edge", "brave", "vivaldi"):
+        register_host(browser, ACTIVE_HOST, chromium_manifest)
 
-    register_host("firefox", "com.justpressdownload.host", os.path.join(base_dir, "manifests", "com.justpressdownload.host.moz.json"))
-    register_host("firefox", "com.idmclone.host", os.path.join(base_dir, "manifests", "com.idmclone.host.moz.json"))
-
-    # Register custom protocol justpressdownload:// for instant desktop app launching from browser
+    register_host("firefox", ACTIVE_HOST, firefox_manifest)
     register_protocol(gui_exe)
-
-    ext_dir = os.path.join(base_dir, "extension")
-    print("\n==================================================================")
-    print("  CARA MEMASANG EKSTENSI KE CHROME / EDGE / BRAVE:")
-    print("==================================================================")
-    print("1. Buka browser Anda dan kunjungi halaman ekstensi:")
-    print("   - Chrome : chrome://extensions")
-    print("   - Edge   : edge://extensions")
-    print("   - Brave  : brave://extensions")
-    print("2. Aktifkan toggle 'Developer mode' (Mode Pengembang) di kanan atas.")
-    print("3. Klik tombol 'Load unpacked' (Muat yang belum dibongkar).")
-    print("4. Pilih folder ekstensi berikut:")
-    print(f"   --> {ext_dir}")
-    print("\n[✔] Selesai! Ekstensi JustPressDownload (JPD) langsung aktif & siap!")
-    print("==================================================================")
 
 
 if __name__ == "__main__":

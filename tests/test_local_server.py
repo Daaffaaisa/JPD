@@ -25,7 +25,7 @@ def test_server_ping_endpoint_with_cors(local_server):
     assert resp.headers.get("Access-Control-Allow-Origin") == "*"
     data = resp.json()
     assert data.get("status") == "ok"
-    assert "idm" in data.get("app", "").lower()
+    assert "just press download" in data.get("app", "").lower()
 
 
 def test_server_download_endpoint_adds_task_to_queue(local_server):

@@ -3450,6 +3450,7 @@ class OptionsDialog:
         self.cb_firefox_var = tk.BooleanVar(value=bool(bi.get("firefox", True)))
         self.cb_opera_var = tk.BooleanVar(value=bool(bi.get("opera", False)))
         self.cb_brave_var = tk.BooleanVar(value=bool(bi.get("brave", True)))
+        self.cb_other_chromium_var = tk.BooleanVar(value=bool(bi.get("other_chromium", True)))
 
         chips_grid = tk.Frame(card_browser.body, bg=card_bg)
         chips_grid.pack(fill=tk.X, padx=scale_px(10, scale=s), pady=(scale_px(6, scale=s), scale_px(7, scale=s)))
@@ -3459,13 +3460,14 @@ class OptionsDialog:
         chip_gap_half = scale_px(4, scale=s)
         chip_row_gap = scale_px(6, scale=s)
         browser_items = [
-            ("Google Chrome", self.cb_chrome_var),
-            ("Microsoft Edge", self.cb_edge_var),
-            ("Mozilla Firefox", self.cb_firefox_var),
-            ("Opera Browser", self.cb_opera_var),
-            ("Brave", self.cb_brave_var),
+            ("Google Chrome", self.cb_chrome_var, None),
+            ("Microsoft Edge", self.cb_edge_var, None),
+            ("Mozilla Firefox", self.cb_firefox_var, None),
+            ("Opera Browser", self.cb_opera_var, None),
+            ("Brave", self.cb_brave_var, None),
+            (tr("opt_chip_other_chromium"), self.cb_other_chromium_var, tr("opt_tip_other_chromium")),
         ]
-        for idx, (bname, bvar) in enumerate(browser_items):
+        for idx, (bname, bvar, btip) in enumerate(browser_items):
             r_idx, c_idx = idx // 2, idx % 2
             chip = GlassBrowserChip(
                 chips_grid,
@@ -3483,6 +3485,8 @@ class OptionsDialog:
                 padx=(0, chip_gap_half) if c_idx == 0 else (chip_gap_half, 0),
                 pady=(0, chip_row_gap) if r_idx < 2 else (0, 0),
             )
+            if btip:
+                Tooltip(chip, btip)
 
         self._add_card_divider(card_browser.body, divider)
         self.cb_clipboard_var = tk.BooleanVar(value=bool(self.sm.data.get("monitor_clipboard", True)))
@@ -4039,6 +4043,7 @@ class OptionsDialog:
                     "firefox": bool(self.cb_firefox_var.get()),
                     "opera": bool(self.cb_opera_var.get()),
                     "brave": bool(self.cb_brave_var.get()),
+                    "other_chromium": bool(self.cb_other_chromium_var.get()),
                 })
                 self.sm.data["browser_integration"] = bi_out
                 self.sm.set_autorun_startup(bool(self.cb_startup_var.get()))

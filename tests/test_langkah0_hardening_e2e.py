@@ -76,19 +76,30 @@ def _read_zone_identifier_powershell(file_path: str) -> str:
 
 @pytest.mark.timeout(90)
 def test_l0_item1_ytdlp_contract_guard_and_out_of_range_fallback_to_sequential(tmp_path, monkeypatch):
-    """Item 1: Hard-failing contract check on pinned yt-dlp + safe fallback to concurrent=1 when version out of range."""
-    # 1. Verify pyproject.toml pins yt-dlp within tested range
+    """Item 1 (updated in Langkah 0b): Non-expiring contract + self-test guard + safe fallback to concurrent=1 on contract change."""
+    import idm_core.stream_fragment as sf_mod
+
+    # 1. Verify pyproject.toml pins yt-dlp>=2026.10.21 WITHOUT an expiring calendar upper cap
     root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     pyproject_txt = open(os.path.join(root_dir, "pyproject.toml"), encoding="utf-8").read()
-    assert "yt-dlp>=2026.10.21,<2027.0.0" in pyproject_txt
+    assert "yt-dlp>=2026.10.21" in pyproject_txt
+    assert "<2027" not in pyproject_txt
 
-    # 2. Hard contract check against installed yt-dlp internals (must pass on supported build)
+    # 2. Hard contract + self-test check against installed yt-dlp internals (must pass on supported build)
     ok_compat, detail_compat = check_ytdlp_patch_compatibility()
     assert ok_compat is True, f"Installed yt-dlp broke FragmentFD patch contract: {detail_compat}"
     conc_ok, reason_ok = resolve_fragment_concurrency(desired=4)
     assert conc_ok == 4 and reason_ok is None
 
-    # 3. Simulate future untested yt-dlp version -> must NOT crash; must fall back to concurrent=1 with notice
+    # 2b. Future calendar version (e.g. 2099.01.01) MUST NOT expire or downgrade when contract still holds!
+    import yt_dlp.version
+
+    monkeypatch.setattr(yt_dlp.version, "__version__", "2099.01.01")
+    sf_mod.reset_fragment_self_test_cache()
+    conc_future, reason_future = resolve_fragment_concurrency(desired=4)
+    assert conc_future == 4 and reason_future is None
+
+    # 3. Simulate future yt-dlp internal contract change -> must NOT crash; must fall back to concurrent=1 with notice
     hls_dir = tmp_path / "hls_fallback"
     hls_dir.mkdir()
     subprocess.run(
@@ -158,11 +169,14 @@ def test_l0_item1_ytdlp_contract_guard_and_out_of_range_fallback_to_sequential(t
     srv = _ThreadedServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
 
-    import yt_dlp.version
-
-    monkeypatch.setattr(yt_dlp.version, "__version__", "2099.01.01")
+    monkeypatch.setattr(
+        sf_mod,
+        "REQUIRED_FRAGMENTFD_PARAMS",
+        sf_mod.REQUIRED_FRAGMENTFD_PARAMS + ("future_breaking_param",),
+    )
+    sf_mod.reset_fragment_self_test_cache()
     conc_fb, reason_fb = resolve_fragment_concurrency(desired=4)
-    assert conc_fb == 1 and reason_fb is not None
+    assert conc_fb == 1 and reason_fb is not None and "future_breaking_param" in reason_fb
 
     settings.config_path = str(tmp_path / "settings.json")
     settings.data["language"] = "en"

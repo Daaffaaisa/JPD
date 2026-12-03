@@ -1,25 +1,19 @@
-"""Minimal, version-guarded fragment concurrency adapter for yt-dlp Stream HD downloads.
+"""Minimal, contract-guarded fragment concurrency adapter for yt-dlp Stream HD downloads.
 
-Architecture Note (Public API vs Internal Patch):
-- `yt-dlp`'s public `YoutubeDL(params)` API exposes `concurrent_fragment_downloads` and
-  `progress_hooks`, but its internal `FragmentFD.download_and_append_fragments` submits the
-  entire fragment list eagerly into `ThreadPoolExecutor.map(...)` and updates `ctx['fragment_index']`
-  from concurrent worker `frag_progress_hook` callbacks.
-- To achieve bounded 4-worker concurrency + Draining Pause without duplicating `yt-dlp`'s HTTP,
-  retry, or AES decryption internals, this module patches **only one entry point**:
-  `FragmentFD.download_and_append_fragments`, delegating back to the original method while
-  injecting:
-  1. `_SlidingWindowExecutor` via `yt-dlp`'s own `tpe=` parameter (limiting in-flight fragments
-     to `<= max_workers` and draining in-flight futures up to `drain_timeout_s` on Pause), and
-  2. a thin `pack_func` wrapper that tracks exact sequential appended bytes and writes verified
-     `.ytdl` state (`jpd_verified_frag_index`, `jpd_verified_bytes`, `jpd_clean_drain`) once all
-     workers have stopped.
-- Version & Contract Guard (`check_ytdlp_patch_compatibility`):
-  Verified against `yt-dlp 2026.10.21` (accepted range `2026.01.01`..`2026.12.31` + live signature
-  inspection of `FragmentFD.download_and_append_fragments`, `_write_ytdl_file`, `ytdl_filename`).
-  If `yt-dlp` is outside the tested range or its internal contract changes, this module NEVER
-  crashes and NEVER installs the patch: `resolve_fragment_concurrency()` cleanly falls back to
-  `concurrent_fragment_downloads = 1` with a user-visible notice.
+Architecture & Update Strategy:
+- Patches only `FragmentFD.download_and_append_fragments`, delegating HTTP/retry/decrypt/append
+  back to `yt-dlp` via `tpe=_SlidingWindowExecutor` and a thin `pack_func` wrapper.
+- NO calendar/date upper bound: `TESTED_YTDLP_VERSIONS` is purely informational.
+- Guarded by TWO non-expiring contract checks:
+  1. Static Contract (`check_ytdlp_patch_compatibility`): verifies `FragmentFD` method presence and
+     exact `download_and_append_fragments` parameter signature (`ctx, fragments, info_dict, is_fatal,
+     pack_func, finish_func, tpe, interrupt_trigger`).
+  2. First-Use Synthetic Self-Test (`run_fragment_self_test_once`): runs once per process against an
+     in-memory 3-segment loopback HLS playlist (`fixup='never'`, `<50 ms`), proving 2x concurrent
+     download + Draining Pause `.ytdl`/`.part` on-disk consistency + `continuedl=True` lossless resume.
+- If either contract check fails on a future `yt-dlp` release, the adapter NEVER crashes and NEVER
+  installs the patch: `resolve_fragment_concurrency()` cleanly falls back to `concurrent=1` with
+  a clear user-visible notice (`YTDLP_FALLBACK_SEQUENTIAL_NOTICE`).
 """
 
 from __future__ import annotations
@@ -28,12 +22,14 @@ import concurrent.futures
 from collections import deque
 from contextlib import contextmanager
 from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import inspect
 import json
 import logging
 import math
 import os
-import re
+import socketserver
+import tempfile
 import threading
 import time
 from typing import Any, Callable, Iterator, Optional
@@ -41,61 +37,66 @@ from typing import Any, Callable, Iterator, Optional
 logger = logging.getLogger(__name__)
 
 HONEST_FRAGMENT_RESTART_NOTICE = "Fragmented stream cannot resume reliably, restarting this track"
-YTDLP_FALLBACK_SEQUENTIAL_NOTICE = "yt-dlp version outside tested range, using safe single-fragment mode"
+YTDLP_FALLBACK_SEQUENTIAL_NOTICE = "yt-dlp contract changed, using safe single-fragment mode"
 UNRELIABLE_FRAGMENT_REASON = "fragmented_stream_unreliable"
 
-TESTED_YTDLP_VERSION = "2026.10.21"
-TESTED_YTDLP_MIN_TUPLE = (2026, 1, 1)
-TESTED_YTDLP_MAX_TUPLE = (2026, 12, 31)
+# Informational list of verified yt-dlp releases (never used as a rejection filter).
+TESTED_YTDLP_VERSIONS: tuple[str, ...] = ("2026.10.21",)
+
+REQUIRED_FRAGMENTFD_PARAMS: tuple[str, ...] = (
+    "ctx",
+    "fragments",
+    "info_dict",
+    "is_fatal",
+    "pack_func",
+    "finish_func",
+    "tpe",
+    "interrupt_trigger",
+)
+REQUIRED_FRAGMENTFD_HELPERS: tuple[str, ...] = (
+    "_write_ytdl_file",
+    "_read_ytdl_file",
+    "_append_fragment",
+    "_finish_frag_download",
+    "ytdl_filename",
+)
 
 _TLS = threading.local()
 _INSTALL_LOCK = threading.Lock()
 _INSTALLED = False
 _ORIG_DOWNLOAD_AND_APPEND: Optional[Callable[..., Any]] = None
 
+_SELFTEST_LOCK = threading.Lock()
+_SELFTEST_CACHE: dict[tuple[int, str], tuple[bool, str]] = {}
 
-def parse_ytdlp_version_tuple(ver_str: str) -> Optional[tuple[int, int, int]]:
-    """Parses `yt-dlp` `YYYY.MM.DD[.postN]` version string into a 3-int `(year, month, day)` tuple."""
-    if not isinstance(ver_str, str) or not ver_str.strip():
-        return None
-    m = re.match(r"^\s*(\d{4})\.(\d{1,2})\.(\d{1,2})\b", ver_str)
-    if not m:
-        return None
-    return (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+
+def get_installed_ytdlp_version() -> str:
+    try:
+        import yt_dlp.version
+
+        return str(getattr(yt_dlp.version, "__version__", "unknown"))
+    except Exception:
+        return "unknown"
 
 
 def check_ytdlp_patch_compatibility(
     *,
-    version_override: Optional[str] = None,
+    fragment_fd_cls: Optional[Any] = None,
 ) -> tuple[bool, str]:
-    """Verifies that installed `yt-dlp` matches both the tested version range and `FragmentFD` contract."""
-    import importlib
-    import sys
-
-    loaded_root = sys.modules.get("yt_dlp")
-    if loaded_root is not None and not hasattr(loaded_root, "__path__") and version_override is None:
-        # Lightweight test double (e.g. SimpleNamespace(YoutubeDL=FakeYDL)): compatible without monkey-patching
-        return True, "yt-dlp test stub active"
-
+    """Checks the structural `FragmentFD` method and signature contract (no calendar expiration)."""
     try:
-        ver_mod = importlib.import_module("yt_dlp.version")
-        frag_mod = importlib.import_module("yt_dlp.downloader.fragment")
-        FragmentFD = getattr(frag_mod, "FragmentFD", None)
-        raw_ver = version_override if version_override is not None else getattr(ver_mod, "__version__", "")
+        if fragment_fd_cls is None:
+            from yt_dlp.downloader.fragment import FragmentFD as target_cls
+        else:
+            target_cls = fragment_fd_cls
     except Exception as exc:
-        return False, f"yt-dlp import failed: {exc}"
-    ver_tuple = parse_ytdlp_version_tuple(str(raw_ver))
-    if ver_tuple is None:
-        return False, f"unrecognized yt-dlp version format {raw_ver!r}"
-    if not (TESTED_YTDLP_MIN_TUPLE <= ver_tuple <= TESTED_YTDLP_MAX_TUPLE):
-        return (
-            False,
-            f"yt-dlp {raw_ver} outside tested range "
-            f"{TESTED_YTDLP_MIN_TUPLE[0]:04d}.{TESTED_YTDLP_MIN_TUPLE[1]:02d}.{TESTED_YTDLP_MIN_TUPLE[2]:02d}.."
-            f"{TESTED_YTDLP_MAX_TUPLE[0]:04d}.{TESTED_YTDLP_MAX_TUPLE[1]:02d}.{TESTED_YTDLP_MAX_TUPLE[2]:02d}",
-        )
+        return False, f"yt-dlp FragmentFD import failed: {exc}"
 
-    target_fn = _ORIG_DOWNLOAD_AND_APPEND or getattr(FragmentFD, "download_and_append_fragments", None)
+    target_fn = (
+        _ORIG_DOWNLOAD_AND_APPEND
+        if (fragment_fd_cls is None and _ORIG_DOWNLOAD_AND_APPEND is not None)
+        else getattr(target_cls, "download_and_append_fragments", None)
+    )
     if not callable(target_fn):
         return False, "FragmentFD.download_and_append_fragments is missing"
 
@@ -105,20 +106,192 @@ def check_ytdlp_patch_compatibility(
         return False, f"cannot inspect FragmentFD.download_and_append_fragments signature: {exc}"
 
     params = sig.parameters
-    for req_param in ("ctx", "fragments", "info_dict", "pack_func", "tpe"):
+    for req_param in REQUIRED_FRAGMENTFD_PARAMS:
         if req_param not in params:
             return False, f"FragmentFD.download_and_append_fragments missing parameter {req_param!r}"
 
-    for req_helper in ("_write_ytdl_file", "ytdl_filename"):
-        if not callable(getattr(FragmentFD, req_helper, None)):
+    for req_helper in REQUIRED_FRAGMENTFD_HELPERS:
+        if not callable(getattr(target_cls, req_helper, None)):
             return False, f"FragmentFD.{req_helper} helper is missing"
 
-    return True, f"compatible (yt-dlp {raw_ver})"
+    ver = get_installed_ytdlp_version()
+    tested_note = "tested" if ver in TESTED_YTDLP_VERSIONS else f"unlisted-version (tested={TESTED_YTDLP_VERSIONS})"
+    return True, f"contract ok (yt-dlp {ver}, {tested_note})"
+
+
+def reset_fragment_self_test_cache() -> None:
+    with _SELFTEST_LOCK:
+        _SELFTEST_CACHE.clear()
+
+
+def run_fragment_self_test_once(*, force: bool = False) -> tuple[bool, str]:
+    """Runs a fast (<60ms) one-time loopback HLS self-test of patched `FragmentFD` pause + resume."""
+    ok_static, detail_static = check_ytdlp_patch_compatibility()
+    if not ok_static:
+        return False, detail_static
+
+    try:
+        import yt_dlp
+        from yt_dlp.downloader.fragment import FragmentFD
+    except Exception as exc:
+        return False, f"yt-dlp import failed during self-test: {exc}"
+
+    cache_key = (id(FragmentFD), get_installed_ytdlp_version())
+    if not force:
+        with _SELFTEST_LOCK:
+            cached = _SELFTEST_CACHE.get(cache_key)
+            if cached is not None:
+                return cached
+
+    with _SELFTEST_LOCK:
+        if not force and cache_key in _SELFTEST_CACHE:
+            return _SELFTEST_CACHE[cache_key]
+
+        ok_inst, detail_inst = _install_patch_if_needed_locked()
+        if not ok_inst:
+            _SELFTEST_CACHE[cache_key] = (False, detail_inst)
+            return False, detail_inst
+
+        result = _execute_loopback_fragment_self_test(yt_dlp)
+        _SELFTEST_CACHE[cache_key] = result
+        return result
+
+
+def _execute_loopback_fragment_self_test(yt_dlp_mod: Any) -> tuple[bool, str]:
+    segs = {
+        "s0.ts": b"G" + b"0" * 187 * 6,
+        "s1.ts": b"G" + b"1" * 187 * 6,
+        "s2.ts": b"G" + b"2" * 187 * 6,
+    }
+    expected_full = segs["s0.ts"] + segs["s1.ts"] + segs["s2.ts"]
+    stop_ev = threading.Event()
+    phase_pause = {"trigger_on_seg": True}
+
+    class _MiniHLSServer(socketserver.ThreadingMixIn, HTTPServer):
+        daemon_threads = True
+        allow_reuse_address = True
+
+        def handle_error(self, request: Any, client_address: Any) -> None:
+            pass
+
+    class _Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, fmt: str, *args: Any) -> None:
+            pass
+
+        def do_GET(self) -> None:
+            rel = self.path.lstrip("/").split("?", 1)[0]
+            if rel == "index.m3u8":
+                m3u8 = (
+                    "#EXTM3U\n"
+                    "#EXT-X-VERSION:3\n"
+                    "#EXT-X-TARGETDURATION:1\n"
+                    "#EXTINF:1.0,\ns0.ts\n"
+                    "#EXTINF:1.0,\ns1.ts\n"
+                    "#EXTINF:1.0,\ns2.ts\n"
+                    "#EXT-X-ENDLIST\n"
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/vnd.apple.mpegurl")
+                self.send_header("Content-Length", str(len(m3u8)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(m3u8)
+                return
+            body = segs.get(rel)
+            if body is None:
+                self.send_response(404)
+                self.send_header("Connection", "close")
+                self.end_headers()
+                return
+            if phase_pause["trigger_on_seg"] and rel == "s0.ts":
+                stop_ev.set()
+            self.send_response(200)
+            self.send_header("Content-Type", "video/MP2T")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(body)
+
+    class _SelfTestPaused(Exception):
+        pass
+
+    srv = _MiniHLSServer(("127.0.0.1", 0), _Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{srv.server_address[1]}/index.m3u8"
+    try:
+        with tempfile.TemporaryDirectory(prefix="jpd_ytdlp_selftest_") as td:
+            out_file = os.path.join(td, "probe.ts")
+            sess1 = StreamFragSession(
+                stop_event=stop_ev,
+                is_cancelled_fn=lambda: False,
+                drain_timeout_s=3.0,
+                abort_exc_cls=_SelfTestPaused,
+            )
+            opts = {
+                "outtmpl": out_file,
+                "continuedl": True,
+                "overwrites": False,
+                "concurrent_fragment_downloads": 2,
+                "fixup": "never",
+                "quiet": True,
+                "no_warnings": True,
+                "noprogress": True,
+            }
+            paused_cleanly = False
+            prev_tls = getattr(_TLS, "session", None)
+            _TLS.session = sess1
+            try:
+                with yt_dlp_mod.YoutubeDL(opts) as ydl:
+                    ydl.extract_info(url, download=True)
+            except _SelfTestPaused:
+                paused_cleanly = True
+            except Exception as exc:
+                return False, f"self-test pause failed: {exc}"
+            finally:
+                _TLS.session = prev_tls
+
+            if not paused_cleanly or sess1.drain_consistent is not True:
+                return False, "self-test draining pause did not verify .ytdl/.part consistency"
+
+            ok_v, reason_v, v_idx, v_bytes = verify_fragment_resume_files(out_file, f"{out_file}.part")
+            if not ok_v or v_idx < 1 or v_bytes <= 0:
+                return False, f"self-test on-disk verification failed: {reason_v}"
+
+            # Phase 2: resume remaining fragment(s) and verify exact byte assembly
+            phase_pause["trigger_on_seg"] = False
+            stop_ev2 = threading.Event()
+            sess2 = StreamFragSession(
+                stop_event=stop_ev2,
+                is_cancelled_fn=lambda: False,
+                drain_timeout_s=3.0,
+                abort_exc_cls=_SelfTestPaused,
+            )
+            _TLS.session = sess2
+            try:
+                with yt_dlp_mod.YoutubeDL(opts) as ydl2:
+                    ydl2.extract_info(url, download=True)
+            except Exception as exc:
+                return False, f"self-test resume failed: {exc}"
+            finally:
+                _TLS.session = prev_tls
+
+            if not os.path.isfile(out_file):
+                return False, "self-test output file missing after resume"
+            with open(out_file, "rb") as fh:
+                assembled = fh.read()
+            if assembled != expected_full:
+                return False, f"self-test byte mismatch ({len(assembled)} != {len(expected_full)})"
+            return True, "self-test passed"
+    finally:
+        srv.shutdown()
+        srv.server_close()
 
 
 def resolve_fragment_concurrency(desired: int = 4) -> tuple[int, Optional[str]]:
-    """Returns `(effective_concurrency, fallback_reason_or_none)` using the version/contract guard."""
-    ok, detail = check_ytdlp_patch_compatibility()
+    """Returns `(effective_concurrency, fallback_reason_or_none)` using static + runtime self-test contract."""
+    ok, detail = run_fragment_self_test_once()
     if not ok:
         logger.warning("Falling back to concurrent_fragment_downloads=1: %s", detail)
         return 1, detail
@@ -295,11 +468,7 @@ def inspect_and_prepare_stream_resume(
 
 
 class _SlidingWindowExecutor:
-    """Context-managed executor passed as `tpe=` to `FragmentFD.download_and_append_fragments`.
-
-    Bounds concurrent fragment submissions to `max_workers` and implements Draining Pause
-    directly inside `.map(...)`, letting `yt-dlp`'s own download/decrypt/append loop run unmodified.
-    """
+    """Context-managed executor passed as `tpe=` to `FragmentFD.download_and_append_fragments`."""
 
     def __init__(
         self,
@@ -374,7 +543,6 @@ class _SlidingWindowExecutor:
 
             yield in_flight.popleft().result()
 
-        # Draining Pause: stop submitting new fragments, wait up to drain_timeout_s for in-flight
         session.draining_pause = True
         if session.on_draining_start is not None:
             try:
@@ -401,11 +569,9 @@ class _SlidingWindowExecutor:
                 drain_ok = False
                 break
             in_flight.popleft()
-            # res_tuple is (fragment, frag_index, frag_filename) from yt-dlp's _download_fragment
             if not isinstance(res_tuple, tuple) or len(res_tuple) < 3 or not res_tuple[2]:
                 drain_ok = False
                 break
-            # Yield back to yt-dlp's loop body so yt-dlp decrypts, packs, writes to dest_stream & removes -Frag*
             yield res_tuple
 
         if drain_ok and not session.is_cancelled_fn():
@@ -496,7 +662,6 @@ def _managed_download_and_append_fragments(
         packed = pack_func(content, f_idx)
         exact_bytes += len(packed)
         exact_frag_index = int(f_idx)
-        # Ensure ctx['extra_state'] reflects in-flight dirty state during yt-dlp's _append_fragment
         extra = dict(ctx.get("extra_state") or {})
         extra["jpd_verified_frag_index"] = exact_frag_index
         extra["jpd_verified_bytes"] = exact_bytes
@@ -533,7 +698,6 @@ def _managed_download_and_append_fragments(
                 pass
 
     def _sequential_guard_iter(src: Any) -> Iterator[Any]:
-        """Handles Pause cleanly even when `max_workers == 1` (yt-dlp's sequential branch)."""
         for item in src:
             if session.is_cancelled_fn():
                 session.abort_workers_now = True
@@ -584,35 +748,34 @@ def _managed_download_and_append_fragments(
         session.in_fragment_fd = False
 
 
-def ensure_fragment_hook_installed() -> tuple[bool, str]:
-    """Installs the minimal `FragmentFD` adapter only when `yt-dlp` passes the version/contract guard."""
+def _install_patch_if_needed_locked() -> tuple[bool, str]:
     global _INSTALLED, _ORIG_DOWNLOAD_AND_APPEND
-    import sys
-
-    loaded_root = sys.modules.get("yt_dlp")
-    if loaded_root is not None and not hasattr(loaded_root, "__path__"):
-        return False, "yt-dlp test stub active"
     ok, detail = check_ytdlp_patch_compatibility()
     if not ok:
         return False, detail
     if _INSTALLED:
         return True, detail
-    with _INSTALL_LOCK:
-        if _INSTALLED:
-            return True, detail
-        from yt_dlp.downloader.fragment import FragmentFD
+    from yt_dlp.downloader.fragment import FragmentFD
 
-        _ORIG_DOWNLOAD_AND_APPEND = FragmentFD.download_and_append_fragments
-        FragmentFD.download_and_append_fragments = _managed_download_and_append_fragments  # type: ignore[assignment]
-        _INSTALLED = True
+    _ORIG_DOWNLOAD_AND_APPEND = FragmentFD.download_and_append_fragments
+    FragmentFD.download_and_append_fragments = _managed_download_and_append_fragments  # type: ignore[assignment]
+    _INSTALLED = True
     return True, detail
+
+
+def ensure_fragment_hook_installed() -> tuple[bool, str]:
+    """Installs the minimal `FragmentFD` adapter only when both static and self-test contracts pass."""
+    ok_self, detail_self = run_fragment_self_test_once()
+    if not ok_self:
+        return False, detail_self
+    with _INSTALL_LOCK:
+        return _install_patch_if_needed_locked()
 
 
 @contextmanager
 def stream_fragment_session(session: StreamFragSession):
     ok, _ = ensure_fragment_hook_installed()
     if not ok:
-        # Leave _TLS.session unset so yt-dlp runs completely unpatched in safe sequential mode
         yield session
         return
     prev = getattr(_TLS, "session", None)

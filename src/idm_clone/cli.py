@@ -24,8 +24,8 @@ from idm_scheduler.queue import DownloadQueue
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="idm-clone",
-        description="High-performance multipart download manager mirroring IDM architecture",
+        prog="jpd-cli",
+        description="High-performance multipart and stream download manager CLI for Just Press Download (JPD)",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 

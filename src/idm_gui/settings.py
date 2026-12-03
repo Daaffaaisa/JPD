@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 import threading
 import time
 from typing import Any, Optional
@@ -32,6 +33,94 @@ except ImportError:
 
 REG_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 APP_RUN_NAME = "Just Press Download"
+APP_DATA_FOLDER_NAME = "JustPressDownload"
+LEGACY_MIGRATION_MARKER = ".migrated_from_legacy.json"
+
+
+def get_legacy_config_dir() -> str:
+    """Returns the legacy pre-S3c config directory (`~/.idm_clone`)."""
+    return os.path.abspath(os.path.join(os.path.expanduser("~"), ".idm_clone"))
+
+
+def get_default_app_data_dir() -> str:
+    """Returns `%LOCALAPPDATA%\\JustPressDownload` on Windows (or XDG equivalent elsewhere)."""
+    if sys.platform == "win32":
+        local_appdata = os.environ.get("LOCALAPPDATA") or os.path.join(
+            os.path.expanduser("~"), "AppData", "Local"
+        )
+        return os.path.abspath(os.path.join(local_appdata, APP_DATA_FOLDER_NAME))
+    xdg = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    return os.path.abspath(os.path.join(xdg, APP_DATA_FOLDER_NAME))
+
+
+def _atomic_write_bytes(dst_path: str, payload: bytes) -> None:
+    parent = os.path.dirname(os.path.abspath(dst_path))
+    os.makedirs(parent, exist_ok=True)
+    tmp_path = f"{dst_path}.mig_{os.getpid()}_{threading.get_ident()}.tmp"
+    try:
+        with open(tmp_path, "wb") as fh:
+            fh.write(payload)
+            fh.flush()
+            try:
+                os.fsync(fh.fileno())
+            except OSError:
+                pass
+        os.replace(tmp_path, dst_path)
+    finally:
+        if os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+
+
+def migrate_legacy_config_dir(legacy_dir: str, new_dir: str) -> dict[str, Any]:
+    """One-time atomic migration of `settings.json` and `tasks.json` from `~/.idm_clone` to `%LOCALAPPDATA%\\JustPressDownload`.
+
+    Guarantees:
+    - Never overwrites an already-initialized `new_dir` (`settings.json` or `.migrated_from_legacy.json` exists).
+    - Copies each file via `.tmp` + `fsync` + `os.replace` so partial/corrupt writes cannot occur.
+    - Leaves `legacy_dir` intact on disk so zero data is ever lost even on power interruption.
+    """
+    abs_legacy = os.path.abspath(legacy_dir)
+    abs_new = os.path.abspath(new_dir)
+    if os.path.normcase(abs_legacy) == os.path.normcase(abs_new):
+        return {"migrated": False, "reason": "same_dir", "files": []}
+
+    marker_path = os.path.join(abs_new, LEGACY_MIGRATION_MARKER)
+    new_settings = os.path.join(abs_new, "settings.json")
+    new_tasks = os.path.join(abs_new, "tasks.json")
+    if os.path.exists(marker_path) or os.path.exists(new_settings) or os.path.exists(new_tasks):
+        return {"migrated": False, "reason": "already_initialized", "files": []}
+
+    if not os.path.isdir(abs_legacy):
+        return {"migrated": False, "reason": "no_legacy_dir", "files": []}
+
+    migrated_files: list[str] = []
+    for fname in ("settings.json", "tasks.json"):
+        src_file = os.path.join(abs_legacy, fname)
+        if not os.path.isfile(src_file):
+            continue
+        dst_file = os.path.join(abs_new, fname)
+        with open(src_file, "rb") as sfh:
+            raw_bytes = sfh.read()
+        _atomic_write_bytes(dst_file, raw_bytes)
+        migrated_files.append(fname)
+
+    if not migrated_files:
+        return {"migrated": False, "reason": "legacy_empty", "files": []}
+
+    marker_payload = json.dumps(
+        {
+            "migrated_from": abs_legacy,
+            "migrated_at_epoch": time.time(),
+            "files": migrated_files,
+        },
+        indent=2,
+    ).encode("utf-8")
+    _atomic_write_bytes(marker_path, marker_payload)
+    logger.info("Migrated legacy config %s -> %s (%s)", abs_legacy, abs_new, migrated_files)
+    return {"migrated": True, "reason": "ok", "files": migrated_files}
 
 
 def set_windows_startup(enabled: bool) -> bool:
@@ -103,6 +192,7 @@ class SettingsManager:
         "firefox": True,
         "opera": False,
         "brave": True,
+        "other_chromium": True,
     }
 
     DEFAULT_CATEGORIES = {
@@ -189,12 +279,33 @@ class SettingsManager:
         "general": ("Umum", "General"),
     }
 
-    def __init__(self, config_path: Optional[str] = None):
+    def __init__(self, config_path: Optional[str] = None, *, legacy_dir: Optional[str] = None):
+        self.legacy_dir_migration_info: Optional[dict[str, Any]] = None
         if config_path:
             self.config_path = os.path.abspath(config_path)
+            if legacy_dir is not None:
+                base_dir = os.path.dirname(self.config_path)
+                self.legacy_dir_migration_info = migrate_legacy_config_dir(legacy_dir, base_dir)
         else:
-            base_dir = os.path.join(os.path.expanduser("~"), ".idm_clone")
-            os.makedirs(base_dir, exist_ok=True)
+            in_isolated_test = (
+                legacy_dir is None
+                and (
+                    "pytest" in sys.modules
+                    or bool(os.environ.get("PYTEST_CURRENT_TEST"))
+                    or os.environ.get("JPD_ISOLATED_BOOT") == "1"
+                )
+            )
+            if in_isolated_test:
+                base_dir = os.path.join(
+                    tempfile.gettempdir(), f"jpd_isolated_boot_{os.getpid()}"
+                )
+                os.makedirs(base_dir, exist_ok=True)
+            else:
+                base_dir = get_default_app_data_dir()
+                self.legacy_dir_migration_info = migrate_legacy_config_dir(
+                    legacy_dir or get_legacy_config_dir(), base_dir
+                )
+                os.makedirs(base_dir, exist_ok=True)
             self.config_path = os.path.join(base_dir, "settings.json")
 
         self._lock = threading.RLock()

@@ -36,10 +36,12 @@ SRC_DIR = os.path.join(REPO_DIR, "src")
 if SRC_DIR not in sys.path:
     sys.path.insert(0, SRC_DIR)
 
+os.environ.setdefault("JPD_ISOLATED_BOOT", "1")
+
 from idm_gui.app import IDMGUIApp
 from idm_gui.details_panel import build_details_snapshot
 from idm_gui.dialogs import AddUrlDialog, DownloadInfoDialog, DownloadProgressDialog
-from idm_gui.settings import settings
+from idm_gui.settings import get_default_app_data_dir, settings
 from idm_gui.theme import AmbientMeshEngine, drain_deferred_tk_gc
 from idm_scheduler.queue import TaskStatus
 
@@ -269,10 +271,15 @@ def _start_local_server(throttle_state: dict[str, Any]):
 
 def run_repro(offline_only: bool = False) -> int:
     real_cfg_dir = os.path.join(os.path.expanduser("~"), ".idm_clone")
+    real_appdata_dir = get_default_app_data_dir()
     real_settings_path = os.path.join(real_cfg_dir, "settings.json")
     real_tasks_path = os.path.join(real_cfg_dir, "tasks.json")
+    appdata_settings_path = os.path.join(real_appdata_dir, "settings.json")
+    appdata_tasks_path = os.path.join(real_appdata_dir, "tasks.json")
     before_settings_fp = _file_fingerprint(real_settings_path)
     before_tasks_fp = _file_fingerprint(real_tasks_path)
+    before_appdata_settings_fp = _file_fingerprint(appdata_settings_path)
+    before_appdata_tasks_fp = _file_fingerprint(appdata_tasks_path)
 
     results: list[tuple[str, bool, str]] = []
     public_bytes_downloaded = {"total": 0}
@@ -636,11 +643,18 @@ def run_repro(offline_only: bool = False) -> int:
 
     after_settings_fp = _file_fingerprint(real_settings_path)
     after_tasks_fp = _file_fingerprint(real_tasks_path)
-    settings_untouched = (before_settings_fp == after_settings_fp) and (before_tasks_fp == after_tasks_fp)
+    after_appdata_settings_fp = _file_fingerprint(appdata_settings_path)
+    after_appdata_tasks_fp = _file_fingerprint(appdata_tasks_path)
+    settings_untouched = (
+        (before_settings_fp == after_settings_fp)
+        and (before_tasks_fp == after_tasks_fp)
+        and (before_appdata_settings_fp == after_appdata_settings_fp)
+        and (before_appdata_tasks_fp == after_appdata_tasks_fp)
+    )
     _record(
-        "6. User ~/.idm_clone/settings.json & tasks.json untouched",
+        "6. User real settings.json & tasks.json untouched",
         settings_untouched,
-        f"settings_unchanged={before_settings_fp == after_settings_fp} tasks_unchanged={before_tasks_fp == after_tasks_fp}",
+        f"legacy_unchanged={before_settings_fp == after_settings_fp and before_tasks_fp == after_tasks_fp} appdata_unchanged={before_appdata_settings_fp == after_appdata_settings_fp and before_appdata_tasks_fp == after_appdata_tasks_fp}",
     )
 
     pub_mib = public_bytes_downloaded["total"] / (1024 * 1024)
