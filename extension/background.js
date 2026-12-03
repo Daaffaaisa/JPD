@@ -2,6 +2,52 @@
 const LOCAL_SERVER_URL = "http://127.0.0.1:19900";
 const NATIVE_HOST = "com.justpressdownload.host";
 
+// Cached per-browser HMAC IPC token obtained via Native Messaging handshake
+let cachedIpcToken = "";
+
+function requestNativeToken(timeoutMs = 200) {
+  return new Promise((resolve) => {
+    if (
+      typeof chrome === "undefined" ||
+      !chrome.runtime ||
+      typeof chrome.runtime.sendNativeMessage !== "function"
+    ) {
+      resolve({ token: "", disabled: false });
+      return;
+    }
+    let settled = false;
+    const finish = (val) => {
+      if (!settled) {
+        settled = true;
+        resolve(val);
+      }
+    };
+    const t = setTimeout(() => finish({ token: "", disabled: false }), timeoutMs);
+    try {
+      chrome.runtime.sendNativeMessage(NATIVE_HOST, { action: "get_token" }, (resp) => {
+        clearTimeout(t);
+        if (chrome.runtime && chrome.runtime.lastError) {
+          finish({ token: "", disabled: false });
+          return;
+        }
+        if (resp && resp.code === "browser_disabled") {
+          finish({ token: "", disabled: true, error: resp.error || "Browser disabled in Settings" });
+          return;
+        }
+        if (resp && resp.status === "ok" && typeof resp.token === "string" && resp.token) {
+          cachedIpcToken = resp.token;
+          finish({ token: resp.token, disabled: false });
+          return;
+        }
+        finish({ token: "", disabled: false });
+      });
+    } catch (e) {
+      clearTimeout(t);
+      finish({ token: "", disabled: false });
+    }
+  });
+}
+
 // Cached per-site / per-page download interception exclusions (synced via chrome.storage)
 let blockedDomains = [];
 let blockedPages = [];
@@ -286,26 +332,60 @@ async function sendDownloadToHost(url, title, autoStart = false, referer = "", c
     reply({ status: "error", error: "Connection to Desktop App timed out. Pastikan JustPressDownload.exe terbuka!" });
   }, 3500);
 
-  try {
-    const controller = new AbortController();
-    const abortTimeout = setTimeout(() => controller.abort(), 120);
-
-    const resp = await fetch(`${LOCAL_SERVER_URL}/api/download`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-      signal: controller.signal
-    });
-    clearTimeout(abortTimeout);
-    clearTimeout(timer);
-
-    if (resp.ok) {
-      const data = await resp.json();
-      showNotification("Just Press Download (JPD)", `Unduhan dimulai: ${title || url.slice(0, 40)}`);
-      reply({ status: "ok", taskId: data.taskId });
+  if (!cachedIpcToken) {
+    const tokRes = await requestNativeToken(180);
+    if (tokRes.disabled) {
+      clearTimeout(timer);
+      showNotification("Just Press Download (JPD)", "Integrasi untuk browser ini dinonaktifkan di Pengaturan JPD.");
+      reply({ status: "error", code: "browser_disabled", error: tokRes.error });
       return;
     }
-  } catch (err) {}
+  }
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const controller = new AbortController();
+      const abortTimeout = setTimeout(() => controller.abort(), 200);
+      const reqHeaders = { "Content-Type": "application/json" };
+      if (cachedIpcToken) {
+        reqHeaders["X-JPD-Token"] = cachedIpcToken;
+      }
+
+      const resp = await fetch(`${LOCAL_SERVER_URL}/api/download`, {
+        method: "POST",
+        headers: reqHeaders,
+        body: JSON.stringify(payload),
+        signal: controller.signal
+      });
+      clearTimeout(abortTimeout);
+
+      if (resp.ok) {
+        clearTimeout(timer);
+        const data = await resp.json();
+        showNotification("Just Press Download (JPD)", `Unduhan dimulai: ${title || url.slice(0, 40)}`);
+        reply({ status: "ok", taskId: data.taskId });
+        return;
+      }
+      if (resp.status === 401 && attempt === 0) {
+        cachedIpcToken = "";
+        const refreshed = await requestNativeToken(250);
+        if (refreshed.token) continue;
+        clearTimeout(timer);
+        showNotification("Just Press Download (JPD)", "Token IPC ditolak — muat ulang atau perbarui ekstensi JPD.");
+        reply({ status: "error", code: "unauthorized", error: "Update or reload the browser extension" });
+        return;
+      }
+      if (resp.status === 403) {
+        clearTimeout(timer);
+        showNotification("Just Press Download (JPD)", "Permintaan ditolak (browser dinonaktifkan di Pengaturan atau ID ekstensi tidak diizinkan).");
+        reply({ status: "error", code: "forbidden", error: "Forbidden by desktop app policy" });
+        return;
+      }
+      break;
+    } catch (err) {
+      break;
+    }
+  }
 
   const pUrl = encodeURIComponent(url);
   const pTitle = encodeURIComponent(title || "");

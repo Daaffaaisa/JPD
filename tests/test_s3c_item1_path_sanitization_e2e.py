@@ -146,12 +146,16 @@ def test_s3c1_api_download_startup_traversal_client_folder_and_bad_schemes_block
     try:
         # 1. Attack via title traversal ('..\SimulatedStartup\autorun_evil.exe') + client 'folder' override
         # Run with real root.mainloop() active just like the live desktop application!
+        from idm_core.browser_ident import issue_ipc_token
+
+        ipc_tok = issue_ipc_token("chrome")
         post_res: dict = {}
 
         def _send_attack():
             try:
                 post_res["resp"] = requests.post(
                     f"{ipc_url}/api/download",
+                    headers={"X-JPD-Token": ipc_tok},
                     json={
                         "url": f"http://127.0.0.1:{p_port}/payload.exe",
                         "title": "..\\SimulatedStartup\\autorun_evil.exe",
@@ -222,6 +226,7 @@ def test_s3c1_api_download_startup_traversal_client_folder_and_bad_schemes_block
         ):
             r_bad = requests.post(
                 f"{ipc_url}/api/download",
+                headers={"X-JPD-Token": ipc_tok},
                 json={"url": bad_url, "title": "stolen.txt"},
                 timeout=3,
             )

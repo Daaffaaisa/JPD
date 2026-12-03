@@ -1,8 +1,16 @@
+from __future__ import annotations
+
 import json
 import struct
 import sys
 from typing import Any, BinaryIO, Optional
 
+from idm_core.browser_ident import (
+    detect_caller_browser,
+    is_browser_enabled_in_settings,
+    issue_ipc_token,
+)
+from idm_core.extension_allowlist import verify_native_caller_args
 from idm_core.security import (
     InvalidDownloadUrlError,
     UnsafePathError,
@@ -14,9 +22,11 @@ from idm_core.security import (
     validate_download_url,
 )
 
+MAX_NATIVE_MESSAGE_BYTES = 1_048_576  # 1 MB hard cap
+
 
 class NativeMessageBroker:
-    """Handles Chrome/Firefox Native Messaging protocol (length-prefixed JSON stdio)."""
+    """Handles Chrome/Firefox Native Messaging protocol (length-prefixed JSON stdio) with 1 MB limit & allowlist."""
 
     def read_message(self, stream: Optional[BinaryIO] = None) -> Optional[dict[str, Any]]:
         source = stream or sys.stdin.buffer
@@ -26,16 +36,25 @@ class NativeMessageBroker:
         message_length = struct.unpack("<I", raw_length)[0]
         if message_length == 0:
             return None
-        
+        if message_length > MAX_NATIVE_MESSAGE_BYTES:
+            raise ValueError(
+                f"Native message length {message_length} exceeds {MAX_NATIVE_MESSAGE_BYTES} bytes (1 MB) limit"
+            )
+
         raw_payload = source.read(message_length)
         if len(raw_payload) < message_length:
             return None
-            
-        return json.loads(raw_payload.decode("utf-8"))
+
+        parsed = json.loads(raw_payload.decode("utf-8"))
+        if not isinstance(parsed, dict):
+            raise ValueError("Native message root must be a JSON object")
+        return parsed
 
     def write_message(self, stream: Optional[BinaryIO] = None, msg: Optional[dict[str, Any]] = None) -> None:
         target = stream or sys.stdout.buffer
         payload = json.dumps(msg or {}).encode("utf-8")
+        if len(payload) > MAX_NATIVE_MESSAGE_BYTES:
+            raise ValueError("Outgoing native message exceeds 1 MB limit")
         target.write(struct.pack("<I", len(payload)))
         target.write(payload)
         target.flush()
@@ -45,13 +64,45 @@ class NativeMessageBroker:
         cmd: dict[str, Any],
         queue: Any = None,
         engine: Any = None,
+        *,
+        caller_origin: Optional[str] = None,
+        caller_browser: Optional[str] = None,
     ) -> dict[str, Any]:
+        _ = engine
+        if not isinstance(cmd, dict):
+            return {"status": "error", "error": "Invalid command object"}
+
+        # If caller_origin is supplied, validate against single-source allowlist
+        caller_family = ""
+        if caller_origin is not None:
+            ok_caller, caller_family, reason = verify_native_caller_args(["broker", caller_origin])
+            if not ok_caller:
+                return {"status": "error", "code": "forbidden_caller", "error": reason}
+
+        resolved_browser = caller_browser or detect_caller_browser(caller_family)
+        if not is_browser_enabled_in_settings(resolved_browser):
+            return {
+                "status": "error",
+                "code": "browser_disabled",
+                "browser": resolved_browser,
+                "error": f"Browser integration for '{resolved_browser}' is disabled in Just Press Download Settings",
+            }
+
         action = cmd.get("action")
-        if not action:
+        if not action or not isinstance(action, str):
             return {"status": "error", "error": "Missing action in command"}
 
         if action == "ping":
             return {"status": "ok", "message": "pong"}
+
+        if action == "get_token":
+            tok = issue_ipc_token(resolved_browser)
+            return {
+                "status": "ok",
+                "token": tok,
+                "browser": resolved_browser,
+                "port": 19900,
+            }
 
         if action == "download":
             try:
@@ -59,7 +110,6 @@ class NativeMessageBroker:
             except InvalidDownloadUrlError as exc:
                 return {"status": "error", "error": str(exc)}
 
-            # Never accept client directory paths; validate category strictly to canonical keys
             raw_name = cmd.get("title") or cmd.get("output") or ""
             raw_cat = cmd.get("category")
             if raw_cat is not None and str(raw_cat).strip() != "":

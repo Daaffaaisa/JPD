@@ -1,10 +1,12 @@
 """JustPressDownload (JPD) - Standalone Desktop Application Entry Point."""
 
-import sys
+from __future__ import annotations
+
+import json
 import os
 import struct
-import json
 import subprocess
+import sys
 import urllib.request
 
 # Guarantee working directory is always the application folder (vital when started at boot or by browser)
@@ -23,11 +25,11 @@ src_dir = os.path.join(app_dir, "src")
 if os.path.exists(src_dir) and src_dir not in sys.path:
     sys.path.insert(0, src_dir)
 
-# Enable Per-Monitor V2 High-DPI Awareness on Windows so fonts, icons, and borders render razor-sharp in HD (no blur)
+# Enable Per-Monitor V2 High-DPI Awareness on Windows
 if sys.platform == "win32":
     import ctypes
+
     try:
-        # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
         ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
     except Exception:
         try:
@@ -38,6 +40,12 @@ if sys.platform == "win32":
             except Exception:
                 pass
 
+from idm_core.browser_ident import (
+    detect_caller_browser,
+    is_browser_enabled_in_settings,
+    issue_ipc_token,
+)
+from idm_core.extension_allowlist import verify_native_caller_args
 from idm_core.security import (
     InvalidDownloadUrlError,
     UnsafePathError,
@@ -47,30 +55,87 @@ from idm_core.security import (
 )
 from idm_gui.app import main
 
+MAX_NATIVE_MESSAGE_BYTES = 1_048_576
 
-def handle_native_messaging():
-    """Handles Chrome/Edge/Firefox Native Messaging host invocations."""
+
+def _write_native_reply(msg: dict) -> None:
+    try:
+        resp = json.dumps(msg).encode("utf-8")
+        sys.stdout.buffer.write(struct.pack("<I", len(resp)))
+        sys.stdout.buffer.write(resp)
+        sys.stdout.buffer.flush()
+    except Exception:
+        pass
+
+
+def handle_native_messaging() -> None:
+    """Handles Chromium/Firefox Native Messaging invocations with 1 MB cap, allowlist, and browser chip checks."""
+    ok_caller, caller_family, caller_reason = verify_native_caller_args(sys.argv)
+    if not ok_caller:
+        _write_native_reply({"status": "error", "code": "forbidden_caller", "error": caller_reason})
+        sys.exit(0)
+
     try:
         raw_len = sys.stdin.buffer.read(4)
         if len(raw_len) < 4:
             return
         msg_len = struct.unpack("<I", raw_len)[0]
-        payload = json.loads(sys.stdin.buffer.read(msg_len).decode("utf-8"))
+        if msg_len == 0 or msg_len > MAX_NATIVE_MESSAGE_BYTES:
+            _write_native_reply(
+                {
+                    "status": "error",
+                    "code": "message_too_large",
+                    "error": f"Native message exceeds {MAX_NATIVE_MESSAGE_BYTES} bytes",
+                }
+            )
+            sys.exit(0)
+        raw_body = sys.stdin.buffer.read(msg_len)
+        if len(raw_body) < msg_len:
+            return
+        payload = json.loads(raw_body.decode("utf-8"))
     except Exception:
-        return
+        _write_native_reply({"status": "error", "code": "invalid_json", "error": "Malformed native message"})
+        sys.exit(0)
 
     if not isinstance(payload, dict):
+        _write_native_reply({"status": "error", "code": "invalid_json", "error": "Payload must be an object"})
         sys.exit(0)
+
+    browser_key = detect_caller_browser(caller_family)
+    if not is_browser_enabled_in_settings(browser_key):
+        _write_native_reply(
+            {
+                "status": "error",
+                "code": "browser_disabled",
+                "browser": browser_key,
+                "error": f"Browser integration for '{browser_key}' is disabled in Just Press Download Settings",
+            }
+        )
+        sys.exit(0)
+
+    ipc_token = issue_ipc_token(browser_key)
+    action = str(payload.get("action") or "download").strip().lower()
+
+    if action in ("ping", "get_token"):
+        _write_native_reply(
+            {
+                "status": "ok",
+                "message": "pong",
+                "token": ipc_token,
+                "browser": browser_key,
+                "port": 19900,
+            }
+        )
+        sys.exit(0)
+
+    if action != "download":
+        _write_native_reply({"status": "error", "code": "unknown_action", "error": f"Unknown action: {action}"})
+        sys.exit(0)
+
     try:
         clean_url = validate_download_url(payload.get("url"))
     except InvalidDownloadUrlError as exc:
-        try:
-            err_resp = json.dumps({"status": "error", "error": str(exc)}).encode("utf-8")
-            sys.stdout.buffer.write(struct.pack("<I", len(err_resp)))
-            sys.stdout.buffer.write(err_resp)
-            sys.stdout.buffer.flush()
-        except Exception:
-            pass
+        _write_native_reply({"status": "error", "error": str(exc)})
         sys.exit(0)
 
     raw_title = payload.get("title")
@@ -88,22 +153,24 @@ def handle_native_messaging():
     clean_payload["url"] = clean_url
     clean_payload["title"] = clean_title
 
-    # Immediately write success response to browser
-    try:
-        resp = json.dumps({"status": "ok", "message": "Dispatched to JPD"}).encode("utf-8")
-        sys.stdout.buffer.write(struct.pack("<I", len(resp)))
-        sys.stdout.buffer.write(resp)
-        sys.stdout.buffer.flush()
-    except Exception:
-        pass
+    _write_native_reply(
+        {
+            "status": "ok",
+            "message": "Dispatched to JPD",
+            "token": ipc_token,
+            "browser": browser_key,
+        }
+    )
 
-    # Forward to running JPD instance or launch it
     dispatched = False
     try:
         req = urllib.request.Request(
             "http://127.0.0.1:19900/api/download",
             data=json.dumps(clean_payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers={
+                "Content-Type": "application/json",
+                "X-JPD-Token": ipc_token,
+            },
         )
         with urllib.request.urlopen(req, timeout=1.0) as r:
             if r.status == 200:
@@ -112,7 +179,6 @@ def handle_native_messaging():
         dispatched = False
 
     if not dispatched:
-        # App is closed: launch JustPressDownload desktop GUI with the download URL
         exe_path = sys.executable if getattr(sys, "frozen", False) else os.path.join(app_dir, "JustPressDownload.exe")
         if not os.path.exists(exe_path):
             cmd = [sys.executable, os.path.abspath(__file__)]
@@ -125,9 +191,9 @@ def handle_native_messaging():
         if clean_ref:
             cmd.extend(["--referer", clean_ref])
 
-        DETACHED = 0x00000008 if sys.platform == "win32" else 0
+        detached = 0x00000008 if sys.platform == "win32" else 0
         try:
-            subprocess.Popen(cmd, cwd=app_dir, creationflags=DETACHED)
+            subprocess.Popen(cmd, cwd=app_dir, creationflags=detached)
         except Exception:
             pass
 
@@ -135,7 +201,6 @@ def handle_native_messaging():
 
 
 if __name__ == "__main__":
-    # Check if launched via custom protocol scheme: justpressdownload://download?url=...
     if len(sys.argv) > 1 and sys.argv[1].startswith("justpressdownload://"):
         try:
             target_url, target_title, target_referer = parse_protocol_invocation(sys.argv[1])
@@ -143,17 +208,16 @@ if __name__ == "__main__":
         except (InvalidDownloadUrlError, UnsafePathError):
             sys.exit(1)
 
-    # Check if launched by browser Native Messaging (e.g. chrome-extension://...)
     if len(sys.argv) > 1 and ("chrome-extension://" in sys.argv[1] or sys.argv[1].endswith(".json")):
         handle_native_messaging()
 
     if sys.platform == "win32" and not os.environ.get("PYTEST_CURRENT_TEST"):
         import ctypes
+
         kernel32 = ctypes.windll.kernel32
         mutex_name = "Local\\JustPressDownload_SingleInstance_Mutex_98712"
         mutex = kernel32.CreateMutexW(None, False, mutex_name)
         if kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
-            # If another instance is running and we were passed a download URL, forward it
             if "--url" in sys.argv:
                 try:
                     u_idx = sys.argv.index("--url")
@@ -172,18 +236,20 @@ if __name__ == "__main__":
                                 r_val = validate_download_url(raw_rv)
                             except InvalidDownloadUrlError:
                                 r_val = ""
+                    cli_token = issue_ipc_token("local_cli")
                     req = urllib.request.Request(
                         "http://127.0.0.1:19900/api/download",
                         data=json.dumps({"url": u_val, "title": t_val, "referer": r_val}).encode("utf-8"),
-                        headers={"Content-Type": "application/json"},
+                        headers={
+                            "Content-Type": "application/json",
+                            "X-JPD-Token": cli_token,
+                        },
                     )
                     urllib.request.urlopen(req, timeout=1.0)
                 except Exception:
                     pass
-                # Kept minimized in tray, only the download dialog is opened by the running instance
                 sys.exit(0)
 
-            # Manual double-click launch: restore main dashboard window
             user32 = ctypes.windll.user32
             hwnd = user32.FindWindowW(None, "Just Press Download")
             if not hwnd:

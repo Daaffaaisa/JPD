@@ -3476,7 +3476,7 @@ class OptionsDialog:
                 parent_bg=card_bg,
                 height_px=32,
                 radius=10,
-                dimmed=True,
+                dimmed=False,
             )
             chip.grid(
                 row=r_idx,

@@ -73,6 +73,9 @@ def test_main_app_native_messaging_handling(monkeypatch):
         def __init__(self, stream):
             self.buffer = FakeBuffer(stream)
 
+    from idm_core.extension_allowlist import get_allowed_chromium_origins
+
+    monkeypatch.setattr(sys, "argv", ["main_app.py", get_allowed_chromium_origins(trailing_slash=True)[0]])
     monkeypatch.setattr(sys, "stdin", FakeStream(fake_stdin))
     monkeypatch.setattr(sys, "stdout", FakeStream(fake_stdout))
 
@@ -128,6 +131,9 @@ def test_host_app_native_messaging_handling(monkeypatch):
         def __init__(self, stream):
             self.buffer = FakeBuffer(stream)
 
+    from idm_core.extension_allowlist import get_allowed_chromium_origins
+
+    monkeypatch.setattr(sys, "argv", ["host_app.py", get_allowed_chromium_origins(trailing_slash=True)[0]])
     monkeypatch.setattr(sys, "stdin", FakeStream(fake_stdin))
     monkeypatch.setattr(sys, "stdout", FakeStream(fake_stdout))
 
@@ -183,7 +189,7 @@ def test_brave_browser_native_messaging_registration(tmp_path):
         with open(tmp_manifest, "r", encoding="utf-8") as f:
             data = json.load(f)
         assert "allowed_origins" in data
-        assert any("pbhnaclienkiinppjnpfdhohagnpkjoj" in orig for orig in data["allowed_origins"])
+        assert data["allowed_origins"] == ["chrome-extension://kajaphghkilckiohejdgmogjkhamomnb/"]
 
         ok_brave = register_host("brave", "com.justpressdownload.host", tmp_manifest)
         assert ok_brave is True

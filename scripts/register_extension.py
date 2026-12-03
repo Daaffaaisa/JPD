@@ -109,14 +109,27 @@ def cleanup_legacy_registry(
 
 
 def update_manifest_target_path(manifest_path: str, target_binary: str, ext_dir: str = "") -> None:
-    """Updates ONLY the binary `path` inside the manifest without adding ad-hoc path-hash origins."""
+    """Updates the binary `path` and syncs allowlist strictly from `extension_allowlist.json`."""
     _ = ext_dir
     abs_manifest = os.path.abspath(manifest_path)
     if not os.path.exists(abs_manifest):
         return
+    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    src_dir = os.path.join(base_dir, "src")
+    if os.path.isdir(src_dir) and src_dir not in __import__("sys").path:
+        __import__("sys").path.insert(0, src_dir)
+    from idm_core.extension_allowlist import (
+        get_allowed_chromium_origins,
+        get_allowed_firefox_extension_ids,
+    )
+
     with open(abs_manifest, "r", encoding="utf-8") as f:
         data = json.load(f)
     data["path"] = os.path.abspath(target_binary)
+    if "allowed_origins" in data:
+        data["allowed_origins"] = get_allowed_chromium_origins(trailing_slash=True)
+    if "allowed_extensions" in data:
+        data["allowed_extensions"] = sorted(get_allowed_firefox_extension_ids())
     with open(abs_manifest, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
         f.write("\n")

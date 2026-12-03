@@ -258,8 +258,11 @@ def test_l0_item2_client_category_validation_canonical_and_unknown_fallback(tmp_
     srv_ipc = LocalDownloadServer(host="127.0.0.1", port=0, queue=q)
     srv_ipc.start()
     try:
+        from idm_core.browser_ident import issue_ipc_token
+
         resp = requests.post(
             f"http://127.0.0.1:{srv_ipc.port}/api/download",
+            headers={"X-JPD-Token": issue_ipc_token("chrome")},
             json={
                 "url": "https://example.org/item.dat",
                 "title": "item.dat",

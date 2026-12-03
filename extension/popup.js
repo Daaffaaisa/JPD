@@ -166,21 +166,13 @@ document.addEventListener("DOMContentLoaded", () => {
     renderExclusionList();
   }
 
-  function setLanguage(lang, syncServer = true) {
+  function setLanguage(lang) {
     currentLang = (lang === "en") ? "en" : "id";
     try { localStorage.setItem("jpd_language", currentLang); } catch (e) {}
     try { localStorage.setItem("jpd_language_manual", "true"); } catch (e) {}
 
     if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
       chrome.storage.local.set({ jpd_language: currentLang });
-    }
-
-    if (syncServer) {
-      fetch("http://127.0.0.1:19900/api/settings", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ language: currentLang }),
-      }).catch(() => {});
     }
 
     applyLanguage();

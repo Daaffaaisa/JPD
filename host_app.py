@@ -1,9 +1,13 @@
 """JustPressDownload (JPD) - Dedicated Browser Native Messaging Host.
 
-Console subsystem executable connected to Chrome/Edge/Firefox stdio pipe.
-Reads length-prefixed JSON from browser and forwards to JustPressDownload GUI,
-launching the GUI process automatically if the app is closed.
+Console subsystem executable connected to Chromium/Firefox stdio pipe:
+- Enforces 1 MB max frame length before reading payload.
+- Verifies caller extension ID strictly against single-source `extension_allowlist.json`.
+- Identifies invoking browser from OS parent-process image chain (never User-Agent).
+- Enforces per-browser Settings chips (`OptionsDialog`) and issues per-browser HMAC tokens.
 """
+
+from __future__ import annotations
 
 import json
 import os
@@ -12,32 +16,20 @@ import subprocess
 import sys
 import urllib.request
 
+MAX_NATIVE_MESSAGE_BYTES = 1_048_576
 
-def main():
-    # Read length-prefixed JSON from browser
-    payload = None
-    try:
-        raw_len = sys.stdin.buffer.read(4)
-        if len(raw_len) == 4:
-            msg_len = struct.unpack("<I", raw_len)[0]
-            raw_body = sys.stdin.buffer.read(msg_len)
-            payload = json.loads(raw_body.decode("utf-8"))
-    except Exception:
-        pass
 
-    # Immediately reply to browser so Chrome/Edge closes pipe happily
+def _write_native_reply(msg: dict) -> None:
     try:
-        resp = json.dumps({"status": "ok", "message": "Host received payload"}).encode("utf-8")
+        resp = json.dumps(msg).encode("utf-8")
         sys.stdout.buffer.write(struct.pack("<I", len(resp)))
         sys.stdout.buffer.write(resp)
         sys.stdout.buffer.flush()
     except Exception:
         pass
 
-    if not payload:
-        sys.exit(0)
 
-    # Resolve application directory and target GUI binary
+def main() -> None:
     if getattr(sys, "frozen", False):
         base_dir = os.path.dirname(os.path.abspath(sys.executable))
     else:
@@ -47,17 +39,87 @@ def main():
     if os.path.exists(src_dir) and src_dir not in sys.path:
         sys.path.insert(0, src_dir)
 
+    from idm_core.browser_ident import (
+        detect_caller_browser,
+        is_browser_enabled_in_settings,
+        issue_ipc_token,
+    )
+    from idm_core.extension_allowlist import verify_native_caller_args
     from idm_core.security import (
         InvalidDownloadUrlError,
         sanitize_client_filename,
         validate_download_url,
     )
 
-    if not isinstance(payload, dict):
+    # 1. Verify caller extension ID against single-source allowlist
+    ok_caller, caller_family, caller_reason = verify_native_caller_args(sys.argv)
+    if not ok_caller:
+        _write_native_reply({"status": "error", "code": "forbidden_caller", "error": caller_reason})
         sys.exit(0)
+
+    # 2. Enforce 1 MB message cap BEFORE reading body
+    try:
+        raw_len = sys.stdin.buffer.read(4)
+        if len(raw_len) < 4:
+            sys.exit(0)
+        msg_len = struct.unpack("<I", raw_len)[0]
+        if msg_len == 0 or msg_len > MAX_NATIVE_MESSAGE_BYTES:
+            _write_native_reply(
+                {
+                    "status": "error",
+                    "code": "message_too_large",
+                    "error": f"Native message exceeds {MAX_NATIVE_MESSAGE_BYTES} bytes",
+                }
+            )
+            sys.exit(0)
+        raw_body = sys.stdin.buffer.read(msg_len)
+        if len(raw_body) < msg_len:
+            sys.exit(0)
+        payload = json.loads(raw_body.decode("utf-8"))
+    except Exception:
+        _write_native_reply({"status": "error", "code": "invalid_json", "error": "Malformed native message"})
+        sys.exit(0)
+
+    if not isinstance(payload, dict):
+        _write_native_reply({"status": "error", "code": "invalid_json", "error": "Payload must be an object"})
+        sys.exit(0)
+
+    # 3. Identify invoking browser via parent process image & enforce Settings chip
+    browser_key = detect_caller_browser(caller_family)
+    if not is_browser_enabled_in_settings(browser_key):
+        _write_native_reply(
+            {
+                "status": "error",
+                "code": "browser_disabled",
+                "browser": browser_key,
+                "error": f"Browser integration for '{browser_key}' is disabled in Just Press Download Settings",
+            }
+        )
+        sys.exit(0)
+
+    ipc_token = issue_ipc_token(browser_key)
+    action = str(payload.get("action") or "download").strip().lower()
+
+    if action in ("ping", "get_token"):
+        _write_native_reply(
+            {
+                "status": "ok",
+                "message": "pong",
+                "token": ipc_token,
+                "browser": browser_key,
+                "port": 19900,
+            }
+        )
+        sys.exit(0)
+
+    if action != "download":
+        _write_native_reply({"status": "error", "code": "unknown_action", "error": f"Unknown action: {action}"})
+        sys.exit(0)
+
     try:
         clean_url = validate_download_url(payload.get("url"))
-    except InvalidDownloadUrlError:
+    except InvalidDownloadUrlError as exc:
+        _write_native_reply({"status": "error", "code": "invalid_url", "error": str(exc)})
         sys.exit(0)
 
     raw_title = payload.get("title")
@@ -75,43 +137,47 @@ def main():
     clean_payload["url"] = clean_url
     clean_payload["title"] = clean_title
 
+    _write_native_reply(
+        {
+            "status": "ok",
+            "message": "Host received payload",
+            "token": ipc_token,
+            "browser": browser_key,
+        }
+    )
+
     gui_exe = os.path.join(base_dir, "JustPressDownload.exe")
 
-    # 1. Fast socket check: if JustPressDownload is already running, port 19900 will answer in 1ms
     dispatched = False
     try:
-        import socket
-        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        s.settimeout(0.04)
-        s.connect(("127.0.0.1", 19900))
-        # Port is open! Send HTTP request
-        s.settimeout(1.0)
-        body = json.dumps(clean_payload).encode("utf-8")
-        http_data = (
-            f"POST /api/download HTTP/1.1\r\n"
-            f"Host: 127.0.0.1:19900\r\n"
-            f"Content-Type: application/json\r\n"
-            f"Content-Length: {len(body)}\r\n"
-            f"Connection: close\r\n\r\n"
-        ).encode("utf-8") + body
-        s.sendall(http_data)
-        s.close()
-        dispatched = True
+        req = urllib.request.Request(
+            "http://127.0.0.1:19900/api/download",
+            data=json.dumps(clean_payload).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "X-JPD-Token": ipc_token,
+            },
+        )
+        with urllib.request.urlopen(req, timeout=1.0) as resp:
+            if resp.status == 200:
+                dispatched = True
     except Exception:
         dispatched = False
 
-    # 2. If app is completely closed: launch JustPressDownload.exe directly!
     if not dispatched:
-        cmd = [gui_exe, "--url", clean_url]
+        if os.path.isfile(gui_exe):
+            cmd = [gui_exe, "--url", clean_url]
+        else:
+            cmd = [sys.executable, os.path.join(base_dir, "main_app.py"), "--url", clean_url]
         if clean_title:
             cmd.extend(["--title", clean_title])
         if clean_ref:
             cmd.extend(["--referer", clean_ref])
 
-        DETACHED = 0x00000008 if sys.platform == "win32" else 0
+        detached = 0x00000008 if sys.platform == "win32" else 0
         try:
-            subprocess.Popen(cmd, cwd=base_dir, creationflags=DETACHED)
-        except Exception as e:
+            subprocess.Popen(cmd, cwd=base_dir, creationflags=detached)
+        except Exception:
             pass
 
     sys.exit(0)

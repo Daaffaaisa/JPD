@@ -1,10 +1,20 @@
+from __future__ import annotations
+
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
+import re
+import socketserver
 import threading
-from http.server import HTTPServer, BaseHTTPRequestHandler
+import time
 from typing import Any, Callable, Optional
 import urllib.parse
 
+from idm_core.browser_ident import is_browser_enabled_in_settings, verify_ipc_token
+from idm_core.extension_allowlist import (
+    get_allowed_chromium_extension_ids,
+    is_valid_moz_extension_origin,
+)
 from idm_core.security import (
     InvalidDownloadUrlError,
     UnsafePathError,
@@ -12,189 +22,423 @@ from idm_core.security import (
     evaluate_filename_security,
     resolve_safe_output_path,
     sanitize_client_filename,
+    strip_url_for_motw,
     validate_client_category,
     validate_download_url,
 )
 from idm_scheduler.queue import DownloadQueue
 
+MAX_IPC_BODY_BYTES = 65536  # 64 KB
+IPC_SOCKET_TIMEOUT_S = 10.0
+MAX_CONCURRENT_IPC_CONNS = 32
+
+_URL_IN_TEXT_RE = re.compile(r"https?://[^\s\"'<>]+", re.IGNORECASE)
+_WIN_PATH_IN_TEXT_RE = re.compile(r"(?:\\\\\?\\)?[A-Za-z]:\\[^\r\n\"'<>]*")
+_POSIX_ABS_PATH_RE = re.compile(r"(?<=\s)/(?:home|Users|tmp|var|etc)/[^\s\"'<>]+")
+
+
+def sanitize_status_url(raw_url: Optional[str]) -> str:
+    """Strips query parameters, fragments, and userinfo credentials from a task URL."""
+    if not raw_url:
+        return ""
+    stripped = strip_url_for_motw(str(raw_url))
+    if stripped:
+        return stripped
+    try:
+        p = urllib.parse.urlsplit(str(raw_url))
+        host = p.hostname or ""
+        port_sfx = f":{p.port}" if p.port else ""
+        return urllib.parse.urlunsplit((p.scheme, f"{host}{port_sfx}", p.path, "", ""))
+    except Exception:
+        return ""
+
+
+def sanitize_status_error(raw_error: Optional[str]) -> Optional[str]:
+    """Strips URL query secrets and local filesystem paths from error strings exposed on `/api/status`."""
+    if raw_error is None:
+        return None
+    txt = str(raw_error)
+    txt = _URL_IN_TEXT_RE.sub(lambda m: sanitize_status_url(m.group(0)), txt)
+    txt = _WIN_PATH_IN_TEXT_RE.sub("<local-path>", txt)
+    txt = _POSIX_ABS_PATH_RE.sub("<local-path>", txt)
+    return txt
+
+
+class _TokenBucketLimiter:
+    """Thread-safe token bucket rate limiter for loopback IPC endpoints."""
+
+    def __init__(self, rate_per_sec: float = 20.0, burst: int = 30):
+        self._rate = float(rate_per_sec)
+        self._burst = float(burst)
+        self._tokens = float(burst)
+        self._last = time.monotonic()
+        self._lock = threading.Lock()
+
+    def allow(self) -> bool:
+        now = time.monotonic()
+        with self._lock:
+            elapsed = max(0.0, now - self._last)
+            self._last = now
+            self._tokens = min(self._burst, self._tokens + elapsed * self._rate)
+            if self._tokens >= 1.0:
+                self._tokens -= 1.0
+                return True
+            return False
+
+
+class _BoundedThreadingHTTPServer(socketserver.ThreadingMixIn, HTTPServer):
+    """Multi-threaded loopback HTTP server with socket timeout and max concurrent connection cap."""
+
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        RequestHandlerClass: type[BaseHTTPRequestHandler],
+        *,
+        rate_limiter: Optional[_TokenBucketLimiter] = None,
+        max_connections: int = MAX_CONCURRENT_IPC_CONNS,
+        request_timeout_s: float = IPC_SOCKET_TIMEOUT_S,
+    ):
+        self.rate_limiter = rate_limiter or _TokenBucketLimiter()
+        self._conn_sem = threading.BoundedSemaphore(max(1, int(max_connections)))
+        self._request_timeout_s = float(request_timeout_s)
+        super().__init__(server_address, RequestHandlerClass)
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        if not self._conn_sem.acquire(blocking=False):
+            try:
+                self.close_request(request)
+            except Exception:
+                pass
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._conn_sem.release()
+            raise
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        try:
+            try:
+                request.settimeout(self._request_timeout_s)
+            except Exception:
+                pass
+            super().process_request_thread(request, client_address)
+        finally:
+            self._conn_sem.release()
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        # Suppress normal client disconnect / socket timeout noise on loopback
+        pass
+
 
 class LocalServerHandler(BaseHTTPRequestHandler):
+    """Hardened loopback IPC request handler (zero CORS/PNA, Host/Origin/Token/Rate guards)."""
+
     queue: Optional[DownloadQueue] = None
     on_task_added: Optional[Callable[[str, dict], None]] = None
 
-    def _send_cors_headers(self):
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, Access-Control-Request-Private-Network")
-        self.send_header("Access-Control-Allow-Private-Network", "true")
+    def _write_json(self, status_code: int, body: dict[str, Any], extra_headers: Optional[dict[str, str]] = None) -> None:
+        raw = json.dumps(body).encode("utf-8")
+        try:
+            self.send_response(status_code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            if extra_headers:
+                for hk, hv in extra_headers.items():
+                    self.send_header(hk, hv)
+            self.end_headers()
+            self.wfile.write(raw)
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError, TimeoutError, OSError):
+            pass
 
-    def do_OPTIONS(self):
-        self.send_response(200)
-        self._send_cors_headers()
-        self.end_headers()
+    def _validate_host_header(self) -> bool:
+        host_hdr = (self.headers.get("Host") or "").strip().lower()
+        if not host_hdr:
+            return False
+        port = getattr(self.server, "server_port", 19900)
+        allowed_hosts = {
+            f"127.0.0.1:{port}",
+            f"localhost:{port}",
+            "127.0.0.1",
+            "localhost",
+        }
+        return host_hdr in allowed_hosts
 
-    def do_GET(self):
+    def _validate_origin_header(self) -> tuple[bool, str, str]:
+        """Validates `Origin`.
+
+        Returns `(allowed, origin_kind, detail)`:
+        - `origin_kind` in `{'none', 'chromium', 'firefox'}` when `allowed` is True.
+        - `http://`, `https://`, `file://`, and `null` are ALWAYS rejected (`403`).
+        """
+        raw_origin = (self.headers.get("Origin") or "").strip()
+        if not raw_origin:
+            return True, "none", ""
+
+        low = raw_origin.lower()
+        if low == "null" or low.startswith(("http://", "https://", "file://", "ftp://", "ws://", "wss://")):
+            return False, "web", "Web page origins are strictly forbidden"
+
+        if low.startswith("chrome-extension://"):
+            ext_id = low.split("chrome-extension://", 1)[1].rstrip("/").strip()
+            if ext_id in get_allowed_chromium_extension_ids():
+                return True, "chromium", ext_id
+            return False, "chromium", "Unallowlisted Chromium extension origin"
+
+        if low.startswith("moz-extension://"):
+            if is_valid_moz_extension_origin(low):
+                return True, "firefox", low
+            return False, "firefox", "Malformed moz-extension origin"
+
+        return False, "unknown", "Unsupported Origin scheme"
+
+    def _check_common_guards(self) -> Optional[str]:
+        """Runs Host, Origin, and Rate-Limit checks; writes error response and returns None if blocked."""
+        if not self._validate_host_header():
+            self._write_json(403, {"status": "error", "code": "invalid_host", "message": "Forbidden Host header"})
+            return None
+
+        ok_orig, orig_kind, orig_msg = self._validate_origin_header()
+        if not ok_orig:
+            self._write_json(403, {"status": "error", "code": "forbidden_origin", "message": orig_msg})
+            return None
+
+        limiter = getattr(self.server, "rate_limiter", None)
+        if limiter is not None and not limiter.allow():
+            self._write_json(
+                429,
+                {"status": "error", "code": "rate_limited", "message": "Too many requests"},
+                extra_headers={"Retry-After": "1"},
+            )
+            return None
+
+        return orig_kind
+
+    def _authenticate_ipc_caller(self, orig_kind: str) -> Optional[str]:
+        """Verifies `X-JPD-Token`, Origin/browser family consistency, and live Settings browser chip."""
+        raw_tok = (self.headers.get("X-JPD-Token") or "").strip()
+        ok_tok, tok_browser, _ = verify_ipc_token(raw_tok)
+        if not ok_tok:
+            self._write_json(
+                401,
+                {
+                    "status": "error",
+                    "code": "unauthorized",
+                    "message": "Invalid or missing IPC token. Please update or reload the browser extension.",
+                },
+            )
+            return None
+
+        # Cross-bind Origin scheme <-> token browser family
+        if orig_kind == "firefox" and tok_browser != "firefox":
+            self._write_json(
+                403,
+                {"status": "error", "code": "origin_token_mismatch", "message": "moz-extension requires Firefox token"},
+            )
+            return None
+        if orig_kind == "chromium" and tok_browser == "firefox":
+            self._write_json(
+                403,
+                {"status": "error", "code": "origin_token_mismatch", "message": "chrome-extension rejects Firefox token"},
+            )
+            return None
+
+        # Live enforcement of Settings per-browser chip
+        if not is_browser_enabled_in_settings(tok_browser):
+            self._write_json(
+                403,
+                {
+                    "status": "error",
+                    "code": "browser_disabled",
+                    "message": f"Browser integration for '{tok_browser}' is disabled in Just Press Download Settings.",
+                },
+            )
+            return None
+
+        return tok_browser
+
+    def do_OPTIONS(self) -> None:
+        # Never emit CORS or Access-Control-Allow-Private-Network headers; reject all preflights with 403.
+        self._write_json(
+            403,
+            {"status": "error", "code": "cors_forbidden", "message": "Cross-origin preflight is forbidden"},
+        )
+
+    def do_GET(self) -> None:
+        orig_kind = self._check_common_guards()
+        if orig_kind is None:
+            return
+
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
 
         if path == "/api/ping":
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self._send_cors_headers()
-            self.end_headers()
             lang = "id"
             try:
                 from idm_gui.settings import settings
+
                 lang = settings.get_language()
             except Exception:
                 pass
-            data = {
-                "status": "ok",
-                "app": "Just Press Download",
-                "version": "2.0.0",
-                "language": lang,
-            }
-            self.wfile.write(json.dumps(data).encode("utf-8"))
+            self._write_json(
+                200,
+                {
+                    "status": "ok",
+                    "app": "Just Press Download",
+                    "version": "2.0.0",
+                    "language": lang,
+                },
+            )
             return
 
         if path == "/api/status":
+            if self._authenticate_ipc_caller(orig_kind) is None:
+                return
             query = urllib.parse.parse_qs(parsed.query)
-            task_id = query.get("taskId", [""])[0]
+            task_id = (query.get("taskId") or [""])[0]
             if self.queue and task_id:
                 task = self.queue.get_task(task_id)
                 if task:
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/json")
-                    self._send_cors_headers()
-                    self.end_headers()
-                    data = {
-                        "status": "ok",
-                        "task": {
-                            "id": task.task_id,
-                            "url": task.url,
-                            "status": task.status.value,
-                            "bytesDownloaded": task.bytes_downloaded,
-                            "totalBytes": task.total_bytes,
-                            "error": task.error,
+                    self._write_json(
+                        200,
+                        {
+                            "status": "ok",
+                            "task": {
+                                "id": task.task_id,
+                                "url": sanitize_status_url(task.url),
+                                "status": task.status.value,
+                                "bytesDownloaded": task.bytes_downloaded,
+                                "totalBytes": task.total_bytes,
+                                "error": sanitize_status_error(task.error),
+                            },
                         },
-                    }
-                    self.wfile.write(json.dumps(data).encode("utf-8"))
+                    )
                     return
 
-            self.send_response(404)
-            self._send_cors_headers()
-            self.end_headers()
-            self.wfile.write(json.dumps({"status": "error", "message": "Task not found"}).encode("utf-8"))
+            self._write_json(404, {"status": "error", "message": "Task not found"})
             return
 
-        self.send_response(404)
-        self._send_cors_headers()
-        self.end_headers()
+        self._write_json(404, {"status": "error", "message": "Not found"})
 
-    def do_POST(self):
+    def do_POST(self) -> None:
+        orig_kind = self._check_common_guards()
+        if orig_kind is None:
+            return
+
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
 
-        if path == "/api/download":
-            content_len = int(self.headers.get("Content-Length", 0))
-            body = self.rfile.read(content_len).decode("utf-8", errors="replace")
-            try:
-                payload = json.loads(body)
-            except Exception:
-                payload = {}
-            if not isinstance(payload, dict):
-                payload = {}
-
-            try:
-                url = validate_download_url(payload.get("url"))
-            except InvalidDownloadUrlError as exc:
-                self.send_response(400)
-                self.send_header("Content-Type", "application/json")
-                self._send_cors_headers()
-                self.end_headers()
-                self.wfile.write(json.dumps({"status": "error", "message": str(exc)}).encode("utf-8"))
-                return
-
-            # Never trust client-supplied 'folder'; validate category to canonical keys only (unknown -> 'Umum')
-            raw_title = payload.get("title")
-            raw_cat = payload.get("category")
-            if raw_cat is not None and str(raw_cat).strip() != "":
-                category = validate_client_category(raw_cat, default="Umum")
-            else:
-                category = detect_download_category(url, str(raw_title or ""))
-            clean_title = sanitize_client_filename(raw_title, url=url, category=category)
-            is_susp, sec_code, sec_params = evaluate_filename_security(clean_title)
-            try:
-                from idm_gui.settings import settings
-
-                cat_dir = settings.get_category_path(category)
-                out_path = resolve_safe_output_path(cat_dir, clean_title)
-            except UnsafePathError as exc:
-                self.send_response(400)
-                self.send_header("Content-Type", "application/json")
-                self._send_cors_headers()
-                self.end_headers()
-                self.wfile.write(json.dumps({"status": "error", "message": str(exc)}).encode("utf-8"))
-                return
-
-            clean_payload = dict(payload)
-            clean_payload.pop("folder", None)
-            clean_payload["url"] = url
-            clean_payload["category"] = category
-            clean_payload["title"] = clean_title if raw_title else ""
-            if is_susp:
-                clean_payload["is_suspicious"] = True
-                clean_payload["security_reason_code"] = sec_code
-                clean_payload["security_reason_params"] = sec_params
-
-            task_id = "unknown"
-            if self.queue:
-                task_id = self.queue.add_task(url=url, output_path=out_path)
-
-            if self.on_task_added:
-                try:
-                    self.on_task_added(task_id, clean_payload)
-                except Exception:
-                    pass
-
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self._send_cors_headers()
-            self.end_headers()
-            self.wfile.write(json.dumps({"status": "ok", "taskId": task_id}).encode("utf-8"))
+        if path != "/api/download":
+            self._write_json(404, {"status": "error", "message": "Not found"})
             return
 
-        if path == "/api/settings":
-            content_len = int(self.headers.get("Content-Length", 0))
-            body = self.rfile.read(content_len).decode("utf-8")
-            try:
-                payload = json.loads(body)
-            except Exception:
-                payload = {}
-            if "language" in payload:
-                new_lang = payload["language"]
-                try:
-                    from idm_gui.settings import settings
-                    settings.set_language(new_lang)
-                except Exception:
-                    pass
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self._send_cors_headers()
-            self.end_headers()
-            self.wfile.write(json.dumps({"status": "ok"}).encode("utf-8"))
+        # Strict Content-Type check before body parsing (blocks HTML form / text/plain Simple-Request CSRF)
+        raw_ctype = self.headers.get("Content-Type") or ""
+        media_type = raw_ctype.split(";", 1)[0].strip().lower()
+        if media_type != "application/json":
+            self._write_json(
+                415,
+                {"status": "error", "code": "unsupported_media_type", "message": "Content-Type must be application/json"},
+            )
             return
 
-        self.send_response(404)
-        self._send_cors_headers()
-        self.end_headers()
+        # Strict numeric Content-Length cap (<= 64 KB) before reading socket stream
+        raw_clen = self.headers.get("Content-Length")
+        if raw_clen is None:
+            self._write_json(411, {"status": "error", "code": "length_required", "message": "Content-Length required"})
+            return
+        try:
+            content_len = int(raw_clen.strip())
+        except ValueError:
+            self._write_json(400, {"status": "error", "code": "bad_length", "message": "Invalid Content-Length"})
+            return
+        if content_len <= 0:
+            self._write_json(400, {"status": "error", "code": "empty_body", "message": "Request body cannot be empty"})
+            return
+        if content_len > MAX_IPC_BODY_BYTES:
+            self._write_json(
+                413,
+                {"status": "error", "code": "payload_too_large", "message": f"Payload exceeds {MAX_IPC_BODY_BYTES} bytes"},
+            )
+            return
 
-    def log_message(self, format, *args):
+        # Authenticate token & enforce live per-browser Settings chip
+        caller_browser = self._authenticate_ipc_caller(orig_kind)
+        if caller_browser is None:
+            return
+
+        try:
+            raw_bytes = self.rfile.read(content_len)
+        except (TimeoutError, OSError):
+            self._write_json(408, {"status": "error", "code": "timeout", "message": "Request body read timed out"})
+            return
+
+        try:
+            payload = json.loads(raw_bytes.decode("utf-8"))
+        except Exception:
+            self._write_json(400, {"status": "error", "code": "invalid_json", "message": "Malformed JSON payload"})
+            return
+        if not isinstance(payload, dict):
+            self._write_json(400, {"status": "error", "code": "invalid_json_type", "message": "JSON root must be an object"})
+            return
+
+        try:
+            url = validate_download_url(payload.get("url"))
+        except InvalidDownloadUrlError as exc:
+            self._write_json(400, {"status": "error", "message": str(exc)})
+            return
+
+        raw_title = payload.get("title")
+        raw_cat = payload.get("category")
+        if raw_cat is not None and str(raw_cat).strip() != "":
+            category = validate_client_category(raw_cat, default="Umum")
+        else:
+            category = detect_download_category(url, str(raw_title or ""))
+        clean_title = sanitize_client_filename(raw_title, url=url, category=category)
+        is_susp, sec_code, sec_params = evaluate_filename_security(clean_title)
+        try:
+            from idm_gui.settings import settings
+
+            cat_dir = settings.get_category_path(category)
+            out_path = resolve_safe_output_path(cat_dir, clean_title)
+        except UnsafePathError as exc:
+            self._write_json(400, {"status": "error", "message": str(exc)})
+            return
+
+        clean_payload = dict(payload)
+        clean_payload.pop("folder", None)
+        clean_payload["url"] = url
+        clean_payload["category"] = category
+        clean_payload["title"] = clean_title if raw_title else ""
+        clean_payload["caller_browser"] = caller_browser
+        if is_susp:
+            clean_payload["is_suspicious"] = True
+            clean_payload["security_reason_code"] = sec_code
+            clean_payload["security_reason_params"] = sec_params
+
+        task_id = "unknown"
+        if self.queue:
+            task_id = self.queue.add_task(url=url, output_path=out_path)
+
+        if self.on_task_added:
+            try:
+                self.on_task_added(task_id, clean_payload)
+            except Exception:
+                pass
+
+        self._write_json(200, {"status": "ok", "taskId": task_id})
+
+    def log_message(self, format: str, *args: Any) -> None:
         pass
 
 
 class LocalDownloadServer:
-    """Lightweight loopback server on 127.0.0.1 for browser extension IPC."""
+    """Hardened multi-threaded loopback IPC server on `127.0.0.1`."""
 
     def __init__(
         self,
@@ -207,26 +451,33 @@ class LocalDownloadServer:
         self.port = port
         self.queue = queue
         self.on_task_added = on_task_added
-        self.server: Optional[HTTPServer] = None
+        self.server: Optional[_BoundedThreadingHTTPServer] = None
         self.thread: Optional[threading.Thread] = None
 
-    def start(self):
+    def start(self) -> None:
         class Handler(LocalServerHandler):
             queue = self.queue
             on_task_added = self.on_task_added
 
-        # Try designated port, or if in use, pick an available port
+        limiter = _TokenBucketLimiter(rate_per_sec=20.0, burst=30)
         try:
-            self.server = HTTPServer((self.host, self.port), Handler)
+            self.server = _BoundedThreadingHTTPServer(
+                (self.host, self.port),
+                Handler,
+                rate_limiter=limiter,
+            )
         except OSError:
-            # Fallback to dynamic port if 1001 is busy
-            self.server = HTTPServer((self.host, 0), Handler)
-            
+            self.server = _BoundedThreadingHTTPServer(
+                (self.host, 0),
+                Handler,
+                rate_limiter=limiter,
+            )
+
         self.port = self.server.server_port
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
 
-    def stop(self):
+    def stop(self) -> None:
         srv = getattr(self, "server", None)
         th = getattr(self, "thread", None)
         self.server = None

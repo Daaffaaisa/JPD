@@ -1,7 +1,8 @@
 {
   "manifest_version": 3,
   "name": "JPD Integration Module",
-  "version": "1.1.0",
+  "version": "1.2.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAw5942vYpz6hvA5OiWsxP3Qk4hUqZyd62KzVCHKJUrn55IE2IzbqwQHOuTUEIEEj+UKYAeO4z2EJXC/fApbU37x3wp2sV2r72iKbNU8Rl9O4bCejqhvcpSO8PGHq4qJExjFmvMjSP+NUD5fwUumlObN4bUdfFYVNUiZfCcoHJKgDD2aczeDmPj2ebtYXWJtZ9rDJX8r5j4gKnQQ+Wb4DRH4F28loBVmFsRsdE1rKJZjdVCYczuPcDCtDVphzMDVCQp1dFNCI7WkcSmQ9Ml+rnynRp68TyNXl/bFj3wF6Azi1P7Eu60TBaXoBA4bR9NqaenU6klLwKvw+dxZfiPcN5fwIDAQAB",
   "description": "Companion browser extension for the Just Press Download (JPD) desktop app — sends file download links to your local app.",
   "permissions": [
     "downloads",

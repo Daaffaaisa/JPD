@@ -165,6 +165,10 @@ def isolate_test_settings(monkeypatch, tmp_path):
 
     from idm_gui.theme import AmbientMeshEngine, drain_deferred_tk_gc
 
+    test_appdata = tmp_path / "_isolated_localappdata"
+    test_appdata.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("LOCALAPPDATA", str(test_appdata))
+
     test_cfg_path = str(tmp_path / "test_settings.json")
     monkeypatch.setattr(settings, "config_path", test_cfg_path)
     monkeypatch.setattr(settings, "last_corrupt_backup", None)

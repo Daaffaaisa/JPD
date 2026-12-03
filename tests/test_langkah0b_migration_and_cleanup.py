@@ -218,7 +218,7 @@ def test_l0b_optional_cookie_user_gesture_and_cookieless_download_node_vm():
           lastError: null,
           onInstalled: { addListener: () => {} },
           onMessage: { addListener: () => {} },
-          sendNativeMessage: () => {}
+          sendNativeMessage: (host, msg, cb) => { if (cb) cb({ status: 'ok', token: 'v1.chrome.1.testmac' }); }
         },
         storage: {
           local: { get: (keys, cb) => cb(storageState) },
