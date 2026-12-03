@@ -11,7 +11,9 @@
 
 - **Local-Only Processing:** When you download a supported file or click **"Download with JPD"**, the extension transmits the download URL and minimal request metadata **exclusively to the Just Press Download desktop application installed on your own computer** (`127.0.0.1` loopback IPC or operating-system Native Messaging `stdio` pipe).
 - **Zero External Servers:** Neither the extension nor the desktop application collects telemetry, analytics, browsing history, crash dumps, or personal data on any developer-operated or third-party external server.
-- **No Global Page Scripts or Traffic Sniffing:** The extension does **not** inject global content scripts (`<all_urls>`) into web pages and does **not** monitor general web browsing traffic (`webRequest`).
+- **Two Distribution Editions (`Full` vs `Store-Safe`):**
+  - The **Store-Safe Edition** (`--build-store-package`) runs **zero** content scripts (`<all_urls>`) and **zero** `webRequest` listeners, using only `downloads`, `contextMenus`, `activeTab`, `storage`, `notifications`, `nativeMessaging`, and `http://127.0.0.1:19900/*`.
+  - The **Full Edition** (`extension/`, distributed directly / via GitHub) additionally runs a local in-page `<video>` button (`content.js`) and local tab media URL detector (`webRequest`) so users can click **"Download with JPD"** directly on video players; detected URLs stay strictly in local browser memory until you click download, and are never sent to any external server.
 - **Optional Per-Site Cookies Only With Your Explicit Consent:** Session cookies are **never** accessed by default. Cookies for a specific site are read **only** if you explicitly click **"Include login for this site"** in the extension popup and approve the browser's permission prompt for that origin.
 
 ---

@@ -208,6 +208,23 @@ def main() -> None:
     if "--verify" in sys.argv:
         raise SystemExit(verify_registration_status())
 
+    if "--build-store-package" in sys.argv:
+        idx = sys.argv.index("--build-store-package")
+        base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        src_dir = os.path.join(base_dir, "src")
+        if src_dir not in sys.path:
+            sys.path.insert(0, src_dir)
+        from idm_core.extension_packager import build_store_safe_extension_package
+
+        target_out = (
+            sys.argv[idx + 1]
+            if idx + 1 < len(sys.argv)
+            else os.path.join(base_dir, "dist", "extension-store")
+        )
+        built = build_store_safe_extension_package(target_out)
+        print(f"[✔] Store-Safe extension package built at: {built}")
+        raise SystemExit(0)
+
     base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     gui_exe = os.path.join(base_dir, "JustPressDownload.exe")
     host_exe = os.path.join(base_dir, "JustPressDownloadHost.exe")

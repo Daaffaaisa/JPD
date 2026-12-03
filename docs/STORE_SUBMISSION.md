@@ -1,9 +1,10 @@
 # Browser Extension Store Submission Guide & Manual Verification Checklist
 
 > [!IMPORTANT]
-> **Status Verifikasi Kebijakan & Peramban (`2026-12-03`):**
-> - **Terpasang & dapat diuji otomatis di mesin pengembangan saat ini:** Google Chrome, Brave, dan Microsoft Edge.
-> - **BELUM diverifikasi langsung oleh pengguna:** Baris kebijakan toko untuk **Microsoft Edge Add-ons**, **Mozilla Firefox Add-ons (AMO)**, dan **Opera Add-ons**, serta pemuatan runtime ekstensi di **Mozilla Firefox** dan **Opera** (kedua peramban ini belum terpasang di mesin pengembangan). **Jangan mengklaim dukungan terverifikasi untuk Firefox atau Opera sebelum daftar uji manual di Bagian 5 lulus seluruhnya.**
+> **Arsitektur Dua Varian Paket (`Full Edition` vs `Store-Safe Edition`):**
+> - **Folder `extension/` (Full Edition — Penggunaan Harian & Distribusi Langsung/GitHub):** Mempertahankan penuh tombol unduh video mengambang (`content.js` + deteksi aliran media) di YouTube (`/watch` & `/shorts`), TikTok, dan pemutar `<video>` situs web umum, ditambah pengamanan token HMAC S3c-2 dan izin cookie opsional per-origin.
+> - **Paket `dist/extension-store/` (Store-Safe Edition — Khusus Pengajuan Chrome Web Store / Edge Add-ons):** Dihasilkan otomatis lewat `python scripts/register_extension.py --build-store-package` tanpa `content.js`, tanpa `webRequest`, tanpa `<all_urls>`, dan tanpa kode khusus YouTube/streaming agar 100% patuh terhadap larangan YouTube di Chrome Web Store.
+> - **Status Verifikasi Peramban (`2026-12-03`):** Google Chrome, Brave, dan Microsoft Edge terpasang di mesin pengembangan. Baris kebijakan toko untuk **Microsoft Edge Add-ons**, **Mozilla Firefox Add-ons (AMO)**, dan **Opera Add-ons**, serta pemuatan runtime di **Firefox** dan **Opera**, **BELUM diverifikasi langsung oleh pengguna**. **Jangan mengklaim dukungan terverifikasi untuk Firefox atau Opera sebelum daftar uji manual di Bagian 5 lulus seluruhnya.**
 
 ---
 

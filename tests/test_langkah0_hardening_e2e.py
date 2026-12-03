@@ -204,6 +204,8 @@ def test_l0_item1_ytdlp_contract_guard_and_out_of_range_fallback_to_sequential(t
         assert t.resume_notice == YTDLP_FALLBACK_SEQUENTIAL_NOTICE
         assert os.path.isfile(t.output_path) and os.path.getsize(t.output_path) > 0
     finally:
+        monkeypatch.undo()
+        sf_mod.reset_fragment_self_test_cache()
         app.quit_app()
         srv.shutdown()
         srv.server_close()

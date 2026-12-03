@@ -175,6 +175,21 @@ document.addEventListener("DOMContentLoaded", () => {
       chrome.storage.local.set({ jpd_language: currentLang });
     }
 
+    if (typeof chrome !== "undefined" && chrome.tabs && chrome.tabs.query) {
+      chrome.tabs.query({}, (tabs) => {
+        if (tabs) {
+          tabs.forEach((t) => {
+            if (t && t.id && chrome.tabs.sendMessage) {
+              try {
+                const res = chrome.tabs.sendMessage(t.id, { action: "jpd_set_language", language: currentLang });
+                if (res && typeof res.catch === "function") res.catch(() => {});
+              } catch (e) {}
+            }
+          });
+        }
+      });
+    }
+
     applyLanguage();
   }
 
@@ -269,7 +284,13 @@ document.addEventListener("DOMContentLoaded", () => {
     blockedDomains.forEach((dom) => {
       const item = createExclusionRow("site", tr("exclusion_badge_site"), dom, () => {
         blockedDomains = blockedDomains.filter((d) => d !== dom);
-        saveExclusions();
+        saveExclusions(() => {
+          if (activeDomain && (activeDomain === dom || activeDomain.endsWith("." + dom))) {
+            if (activeTab && activeTab.id && chrome.tabs && chrome.tabs.sendMessage) {
+              try { chrome.tabs.sendMessage(activeTab.id, { action: "jpd_unblock_and_show" }); } catch (e) {}
+            }
+          }
+        });
       });
       exclusionItems.appendChild(item);
     });
@@ -277,7 +298,13 @@ document.addEventListener("DOMContentLoaded", () => {
     blockedPages.forEach((pageUrl) => {
       const item = createExclusionRow("page", tr("exclusion_badge_page"), pageUrl, () => {
         blockedPages = blockedPages.filter((p) => p !== pageUrl);
-        saveExclusions();
+        saveExclusions(() => {
+          if (activeCleanUrl && activeCleanUrl.toLowerCase() === pageUrl.toLowerCase()) {
+            if (activeTab && activeTab.id && chrome.tabs && chrome.tabs.sendMessage) {
+              try { chrome.tabs.sendMessage(activeTab.id, { action: "jpd_unblock_and_show" }); } catch (e) {}
+            }
+          }
+        });
       });
       exclusionItems.appendChild(item);
     });
@@ -300,7 +327,11 @@ document.addEventListener("DOMContentLoaded", () => {
         if (activeCleanUrl) {
           blockedPages = blockedPages.filter((p) => p.toLowerCase() !== activeCleanUrl.toLowerCase());
         }
-        saveExclusions();
+        saveExclusions(() => {
+          if (activeTab && activeTab.id && chrome.tabs && chrome.tabs.sendMessage) {
+            try { chrome.tabs.sendMessage(activeTab.id, { action: "jpd_unblock_and_show" }); } catch (e) {}
+          }
+        });
       } else {
         if (!blockedDomains.includes(activeDomain)) {
           blockedDomains.push(activeDomain);

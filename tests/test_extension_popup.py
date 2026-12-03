@@ -43,26 +43,37 @@ def test_popup_and_background_js_syntax():
     assert ".innerHTML" not in code
 
 
-def test_manifest_extension_name_and_minimal_permissions():
+def test_manifest_extension_name_and_editions(tmp_path):
+    from idm_core.extension_packager import build_store_safe_extension_package
+
     manifest_path = os.path.abspath("extension/manifest.json")
     with open(manifest_path, "r", encoding="utf-8") as f:
         data = json.load(f)
     assert data["name"] == "JPD Integration Module"
-    assert "content_scripts" not in data
-    assert "webRequest" not in data.get("permissions", [])
-    assert "<all_urls>" not in data.get("host_permissions", [])
+    assert "content_scripts" in data
     assert data.get("optional_permissions") == ["cookies"]
 
+    # Store-Safe Edition strips content_scripts, webRequest, and <all_urls>
+    store_dir = build_store_safe_extension_package(str(tmp_path / "ext_store"))
+    store_manifest = json.load(open(os.path.join(store_dir, "manifest.json"), encoding="utf-8"))
+    assert "content_scripts" not in store_manifest
+    assert "webRequest" not in store_manifest.get("permissions", [])
+    assert store_manifest["host_permissions"] == ["http://127.0.0.1:19900/*"]
+    assert store_manifest["optional_permissions"] == ["cookies"]
 
-def test_extension_dual_language_prominent_toggle_and_cookie_labels():
-    """Verify popup has dedicated language selector card and localized per-origin login strings."""
+
+def test_extension_dual_language_prominent_toggle_and_live_content_sync():
+    """Verify popup has dedicated language selector card, cookie auth label, and live content.js sync."""
     popup_html_path = os.path.abspath("extension/popup.html")
     popup_js_path = os.path.abspath("extension/popup.js")
+    content_js_path = os.path.abspath("extension/content.js")
 
     with open(popup_html_path, "r", encoding="utf-8") as f:
         html = f.read()
     with open(popup_js_path, "r", encoding="utf-8") as f:
         p_code = f.read()
+    with open(content_js_path, "r", encoding="utf-8") as f:
+        c_code = f.read()
 
     assert "lang-selector-card" in html
     assert "lblLanguage" in html
@@ -71,5 +82,10 @@ def test_extension_dual_language_prominent_toggle_and_cookie_labels():
 
     assert "langBtnId.addEventListener" in p_code
     assert "langBtnEn.addEventListener" in p_code
+    assert "jpd_set_language" in p_code
     assert "label_language" in p_code
     assert "Include login for this site" in p_code
+
+    assert "jpd_set_language" in c_code
+    assert "updatePanelTexts" in c_code
+    assert "changes.jpd_language" in c_code

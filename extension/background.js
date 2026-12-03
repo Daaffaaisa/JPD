@@ -164,6 +164,66 @@ if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onInstalle
   });
 }
 
+// === BEGIN_FULL_EDITION_SNIFFER ===
+// Per-tab detected media cache for floating video overlay (`content.js`)
+const tabMedia = {};
+
+if (typeof chrome !== "undefined" && chrome.tabs && chrome.tabs.onRemoved) {
+  chrome.tabs.onRemoved.addListener((tabId) => {
+    delete tabMedia[tabId];
+  });
+}
+
+const STREAM_EXTS = [".m3u8", ".mpd", ".mp4", ".webm"];
+const IGNORED_REQUEST_TYPES = new Set(["image", "stylesheet", "font", "script", "ping", "csp_report"]);
+
+if (typeof chrome !== "undefined" && chrome.webRequest && chrome.webRequest.onResponseStarted) {
+  chrome.webRequest.onResponseStarted.addListener(
+    (details) => {
+      if (details.tabId <= 0 || IGNORED_REQUEST_TYPES.has(details.type)) return;
+      const url = details.url;
+      const lowerUrl = url.toLowerCase();
+      if (
+        lowerUrl.includes("/analytics") ||
+        lowerUrl.includes("/telemetry") ||
+        lowerUrl.includes("segment") ||
+        lowerUrl.includes(".ts") ||
+        lowerUrl.includes(".m4s") ||
+        lowerUrl.includes("init.mp4") ||
+        lowerUrl.includes("range=")
+      ) {
+        return;
+      }
+
+      let pathname = "";
+      try {
+        pathname = new URL(url).pathname.toLowerCase();
+      } catch (e) {
+        pathname = lowerUrl.split("?")[0];
+      }
+
+      const isStreamManifest =
+        STREAM_EXTS.some((ext) => pathname.endsWith(ext)) ||
+        lowerUrl.includes("mime_type=video") ||
+        lowerUrl.includes("tiktokcdn.com") ||
+        lowerUrl.includes("byteoversea.com") ||
+        lowerUrl.includes("ibytedtos.com");
+      if (!isStreamManifest) return;
+
+      if (!tabMedia[details.tabId]) tabMedia[details.tabId] = [];
+      const list = tabMedia[details.tabId];
+      if (list.length < 5 && !list.some((item) => item.url === url)) {
+        list.push({ url, mediaType: lowerUrl.includes(".m3u8") ? "HLS" : "MP4", title: "Media Stream" });
+        if (chrome.tabs && chrome.tabs.sendMessage) {
+          chrome.tabs.sendMessage(details.tabId, { action: "media_detected", url }).catch(() => {});
+        }
+      }
+    },
+    { urls: ["<all_urls>"] }
+  );
+}
+// === END_FULL_EDITION_SNIFFER ===
+
 // Whitelist of downloadable file extensions to intercept automatically
 const INTERCEPT_EXTENSIONS = new Set([
   "zip", "rar", "7z", "tar", "gz", "bz2", "xz", "iso", "img", "bin",
@@ -275,7 +335,7 @@ if (typeof chrome !== "undefined" && chrome.contextMenus && chrome.contextMenus.
   });
 }
 
-// Handle messages from popup
+// Handle messages from content script or popup
 if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage) {
   chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     if (request && request.action === "download") {
@@ -295,6 +355,13 @@ if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage)
       });
       return true;
     }
+    // === BEGIN_FULL_EDITION_MEDIA_MSG ===
+    if (request && request.action === "get_media") {
+      const tabId = sender && sender.tab ? sender.tab.id : null;
+      sendResponse({ streams: tabId ? (tabMedia[tabId] || []) : [] });
+      return false;
+    }
+    // === END_FULL_EDITION_MEDIA_MSG ===
   });
 }
 

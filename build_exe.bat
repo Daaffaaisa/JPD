@@ -11,13 +11,18 @@ taskkill /F /IM "Just Press Download.exe" >nul 2>&1
 taskkill /F /IM "JustPressDownloadHost.exe" >nul 2>&1
 if exist "dist\*.exe" del /Q "dist\*.exe" >nul 2>&1
 
-uv run python -m PyInstaller -y --noupx --noconsole --onedir --manifest "app.manifest" --version-file "version_info.txt" --name "JustPressDownload" --icon "icon.ico" --add-data "icon.ico;." --add-data "icon.png;." --paths "src" --hidden-import "PIL" --hidden-import "PIL.ImageTk" --hidden-import "requests" --hidden-import "yt_dlp" --hidden-import "pystray" --hidden-import "pystray._win32" main_app.py
+set "PY_CMD=uv run python"
+if exist ".venv\Scripts\python.exe" set "PY_CMD=.venv\Scripts\python.exe"
+
+"%PY_CMD%" -m PyInstaller -y --noupx --noconsole --onedir --manifest "app.manifest" --version-file "version_info.txt" --name "JustPressDownload" --icon "icon.ico" --add-data "icon.ico;." --add-data "icon.png;." --add-data "manifests\extension_allowlist.json;manifests" --paths "src" --hidden-import "PIL" --hidden-import "PIL.ImageTk" --hidden-import "requests" --hidden-import "yt_dlp" --hidden-import "pystray" --hidden-import "pystray._win32" --hidden-import "idm_core.browser_ident" --hidden-import "idm_core.extension_allowlist" main_app.py
 if errorlevel 1 goto :build_failed
 
-uv run python -m PyInstaller -y --noupx --onedir --manifest "app.manifest" --version-file "version_info_host.txt" --name "JustPressDownloadHost" --icon "icon.ico" host_app.py
+"%PY_CMD%" -m PyInstaller -y --noupx --onedir --manifest "app.manifest" --version-file "version_info_host.txt" --name "JustPressDownloadHost" --icon "icon.ico" --add-data "manifests\extension_allowlist.json;manifests" --paths "src" --hidden-import "idm_core.browser_ident" --hidden-import "idm_core.extension_allowlist" --hidden-import "idm_core.security" --hidden-import "idm_gui.settings" host_app.py
 if errorlevel 1 goto :build_failed
 
 robocopy "dist\JustPressDownload\_internal" "_internal" /MIR /NFL /NDL /NJH /NJS /nc /ns /np >nul
+if errorlevel 8 goto :build_failed
+robocopy "dist\JustPressDownloadHost\_internal" "_internal" /E /NFL /NDL /NJH /NJS /nc /ns /np >nul
 if errorlevel 8 goto :build_failed
 
 copy /Y "dist\JustPressDownload\JustPressDownload.exe" "Just Press Download.exe" >nul

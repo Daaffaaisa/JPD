@@ -131,8 +131,13 @@ def test_l0b_atomic_migration_from_legacy_idm_clone_to_localappdata(tmp_path, mo
     assert sm2.get_max_connections() == 32
 
 
-def test_l0b_tonec_assets_removed_and_minimal_extension_contract():
-    """Langkah 0b #4, #5 & Audit B/C: Zero Tonec assets, zero streaming sniffer, minimal permissions."""
+def test_l0b_tonec_assets_removed_and_dual_edition_extension_contract(tmp_path):
+    """Langkah 0b #4, #5 & Dual-Edition Contract:
+    - Full Edition (`extension/`): keeps `content.js` floating video button, zero Tonec assets, optional cookies.
+    - Store-Safe Edition (`build_store_safe_extension_package`): strips `content.js`, `webRequest`, `<all_urls>`, and streaming sniffer.
+    """
+    from idm_core.extension_packager import build_store_safe_extension_package
+
     ext_dir = os.path.abspath("extension")
     img_dir = os.path.join(ext_dir, "images")
     deleted_tonec = {
@@ -151,12 +156,27 @@ def test_l0b_tonec_assets_removed_and_minimal_extension_contract():
     assert {"icon16.png", "icon32.png", "icon48.png", "icon128.png"}.issubset(present_imgs)
 
     assert not os.path.exists(os.path.join(ext_dir, "overlay.css"))
-    assert not os.path.exists(os.path.join(ext_dir, "content.js"))
+    assert os.path.isfile(os.path.join(ext_dir, "content.js"))
     assert not os.path.exists(os.path.abspath("manifests/com.idmclone.host.json"))
     assert not os.path.exists(os.path.abspath("manifests/com.idmclone.host.moz.json"))
 
-    manifest = json.load(open(os.path.join(ext_dir, "manifest.json"), encoding="utf-8"))
-    assert set(manifest["permissions"]) == {
+    full_manifest = json.load(open(os.path.join(ext_dir, "manifest.json"), encoding="utf-8"))
+    assert full_manifest["optional_permissions"] == ["cookies"]
+    assert "content_scripts" in full_manifest
+
+    bg_full = open(os.path.join(ext_dir, "background.js"), encoding="utf-8").read()
+    popup_code = open(os.path.join(ext_dir, "popup.js"), encoding="utf-8").read()
+    for forbidden in ("logo48.png", "idm_download_page", "com.idmclone.host"):
+        assert forbidden not in bg_full, f"Forbidden token {forbidden!r} in background.js"
+        assert forbidden not in popup_code, f"Forbidden token {forbidden!r} in popup.js"
+    assert "images/icon48.png" in bg_full
+    assert ".innerHTML" not in popup_code
+
+    # Verify Store-Safe Edition generated cleanly
+    store_dir = build_store_safe_extension_package(str(tmp_path / "extension_store"))
+    assert not os.path.exists(os.path.join(store_dir, "content.js"))
+    store_manifest = json.load(open(os.path.join(store_dir, "manifest.json"), encoding="utf-8"))
+    assert set(store_manifest["permissions"]) == {
         "downloads",
         "contextMenus",
         "nativeMessaging",
@@ -164,29 +184,16 @@ def test_l0b_tonec_assets_removed_and_minimal_extension_contract():
         "activeTab",
         "notifications",
     }
-    assert manifest["host_permissions"] == ["http://127.0.0.1:19900/*"]
-    assert manifest["optional_permissions"] == ["cookies"]
-    assert set(manifest["optional_host_permissions"]) == {"http://*/*", "https://*/*"}
-    assert "content_scripts" not in manifest
+    assert store_manifest["host_permissions"] == ["http://127.0.0.1:19900/*"]
+    assert store_manifest["optional_permissions"] == ["cookies"]
+    assert set(store_manifest["optional_host_permissions"]) == {"http://*/*", "https://*/*"}
+    assert "content_scripts" not in store_manifest
 
-    bg_code = open(os.path.join(ext_dir, "background.js"), encoding="utf-8").read()
-    popup_code = open(os.path.join(ext_dir, "popup.js"), encoding="utf-8").read()
-    for forbidden in (
-        "logo48.png",
-        "idm_download_page",
-        "com.idmclone.host",
-        "webRequest",
-        "tiktokcdn",
-        "byteoversea",
-        "ibytedtos",
-        ".m3u8",
-        ".mpd",
-        "youtube.com",
-    ):
-        assert forbidden not in bg_code, f"Forbidden token {forbidden!r} in background.js"
-        assert forbidden not in popup_code, f"Forbidden token {forbidden!r} in popup.js"
-    assert "images/icon48.png" in bg_code
-    assert ".innerHTML" not in popup_code
+    bg_store = open(os.path.join(store_dir, "background.js"), encoding="utf-8").read()
+    res_syntax = subprocess.run(["node", "-c", os.path.join(store_dir, "background.js")], capture_output=True, text=True)
+    assert res_syntax.returncode == 0, res_syntax.stderr
+    for forbidden_store in ("webRequest", "tiktokcdn", "byteoversea", "ibytedtos", ".m3u8", ".mpd", "youtube.com"):
+        assert forbidden_store not in bg_store, f"Forbidden store token {forbidden_store!r} in Store-Safe background.js"
 
 
 def test_l0b_optional_cookie_user_gesture_and_cookieless_download_node_vm():
