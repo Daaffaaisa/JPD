@@ -435,13 +435,15 @@ def test_s3d_extension_install_md_exists_and_keeps_honest_support_matrix():
     ):
         assert marker in text, f"docs/EXTENSION_INSTALL.md missing required marker: {marker}"
 
-    # Ensure Firefox & Opera are NOT falsely labeled as verified in the support matrix rows
+    # Ensure unverified browsers (Vivaldi/Arc) are honestly marked unverified while Safari/mobile are out of scope
     for line in text.splitlines():
         low = line.lower()
-        if line.strip().startswith("|") and ("firefox" in low or "opera" in low):
+        if line.strip().startswith("|") and ("vivaldi" in low or "arc" in low):
             assert "belum terverifikasi" in low or "tidak terverifikasi" in low, (
-                f"Firefox/Opera row must be honestly marked unverified until tested on real browser: {line}"
+                f"Unverified browser row must stay honestly marked unverified: {line}"
             )
+        if line.strip().startswith("|") and ("safari" in low):
+            assert "di luar lingkup" in low, f"Safari must be marked out of scope: {line}"
 
 
 def test_s3d_dist_chromium_loads_in_real_installed_edge_with_fixed_id(tmp_path):

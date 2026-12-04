@@ -11,8 +11,8 @@ Ekstensi **JPD Integration Module (`v1.3.0`)** dibangun dari satu basis kode (`e
 | **Google Chrome** | Chromium MV3 (`dist/extension-chromium`) | `kajaphghkilckiohejdgmogjkhamomnb` | **Terverifikasi** | Diuji pada Chrome 158; bertahan normal lintas restart; *Native Messaging* & IPC HMAC teruji. |
 | **Microsoft Edge** | Chromium MV3 (`dist/extension-chromium`) | `kajaphghkilckiohejdgmogjkhamomnb` | **Terverifikasi** | Diuji otomatis *headless* (`--load-extension`) & *Native Messaging* HKCU pada Edge 158. |
 | **Brave** | Chromium MV3 (`dist/extension-chromium`) | `kajaphghkilckiohejdgmogjkhamomnb` | **Terverifikasi** | Diuji pada Brave 158; muat dari `dist/extension-chromium/` agar bebas bentrok dengan profil lama. |
-| **Mozilla Firefox** | Firefox MV3 (`dist/extension-firefox`) | `justpressdownload@extensions.org` | **Belum Terverifikasi** | Kontrak `browser.*` Promise, `downloads.onCreated`, skema notifikasi tanpa `priority`, dan manifest Gecko teruji via simulasi Node VM; **belum diuji di instalasi Firefox nyata** (menunggu instalasi pengguna). |
-| **Opera / Opera GX** | Chromium MV3 (`dist/extension-chromium`) | `kajaphghkilckiohejdgmogjkhamomnb` | **Belum Terverifikasi** | Kompatibel arsitektur Chromium MV3 & pemetaan proses `opera.exe`/`opera_gx.exe`; **belum diuji di instalasi Opera nyata**. |
+| **Mozilla Firefox** | Firefox MV3 (`dist/extension-firefox`) | `justpressdownload@extensions.org` | **Terverifikasi** | Diuji nyata pada Firefox (`about:debugging` + izin situs MV3); `downloads.onCreated`, Native Messaging, popup, dan tombol video berjalan pada klik pertama. |
+| **Opera / Opera GX** | Chromium MV3 (`dist/extension-chromium`) | `kajaphghkilckiohejdgmogjkhamomnb` | **Terverifikasi** | Diuji nyata pada Opera; intersepsi, Native Messaging, dan klik pertama berjalan normal. |
 | **Vivaldi / Arc** | Chromium MV3 (`dist/extension-chromium`) | `kajaphghkilckiohejdgmogjkhamomnb` | **Belum Terverifikasi** | Kompatibel arsitektur Chromium MV3 (`other_chromium`); **belum diuji di instalasi nyata**. |
 | **Safari / Browser Mobile** | WebKit / iOS / Android | — | **Di Luar Lingkup** | Tidak mendukung Native Messaging Windows & loopback desktop JPD. |
 
@@ -59,7 +59,7 @@ Pastikan host Native Messaging Windows juga terdaftar (cukup sekali setelah inst
 2. Hapus kartu versi lama bila ID-nya berbeda, lalu klik **Load unpacked** -> pilih **`dist/extension-chromium`**.
 3. Pastikan ID `kajaphghkilckiohejdgmogjkhamomnb` dan status popup hijau.
 
-### D. Mozilla Firefox (`about:debugging` / `.xpi` AMO) — *Belum Terverifikasi di Browser Nyata*
+### D. Mozilla Firefox (`about:debugging` / `.xpi` AMO) — *Terverifikasi*
 Firefox **Release** mewajibkan ekstensi permanen ditandatangani oleh Mozilla Add-ons (AMO — baik jalur *listed* maupun *unlisted* self-distribution):
 - **Uji sementara (semua edisi Firefox):**
   1. Buka `about:debugging#/runtime/this-firefox`.
@@ -71,7 +71,7 @@ Firefox **Release** mewajibkan ekstensi permanen ditandatangani oleh Mozilla Add
   - Intersepsi berkas otomatis menggunakan `downloads.onCreated` (karena Firefox tidak menyediakan `downloads.onDeterminingFilename`).
   - Saat mengklik **Include login for this site** di popup, dialog izin Firefox dapat menutup popup sementara; buka kembali popup untuk melihat status `✓ Login situs disertakan`.
 
-### E. Opera / Vivaldi / Arc — *Belum Terverifikasi di Browser Nyata*
+### E. Opera (*Terverifikasi*) & Vivaldi / Arc (*Belum Terverifikasi di Browser Nyata*)
 1. Buka halaman ekstensi (`opera://extensions`, `vivaldi://extensions`, atau `arc://extensions`).
 2. Aktifkan **Developer mode**, klik **Load unpacked**, lalu pilih **`dist/extension-chromium`**.
 3. Pastikan chip browser terkait aktif di **Settings -> General -> Browser Integration** aplikasi desktop JPD.

@@ -173,6 +173,7 @@ class DownloadInfoDialog:
         on_action: Optional[Callable[[DialogAction, str, str, int], None]] = None,
         is_suspicious: bool = False,
         security_warning: Optional[str] = None,
+        security_severity: str = "danger",
         is_probing: bool = False,
         probe_meta: Optional[dict[str, Any]] = None,
     ):
@@ -186,6 +187,7 @@ class DownloadInfoDialog:
         self.on_action = on_action
         self.is_suspicious = is_suspicious
         self.security_warning = security_warning
+        self.security_severity = "caution" if security_severity == "caution" else "danger"
         self.is_probing = is_probing
 
         self._init_base, self._init_ext, self.extension_locked = _split_initial_name_and_ext(self.title, self.url)
@@ -255,13 +257,17 @@ class DownloadInfoDialog:
         pad_x = scale_px(22, scale=s)
         row_idx = 0
 
-        # Optional Adware / Double-Extension Alert Banner
+        # Optional Security Banner (warm amber for standard .exe/.msi installers; red danger for scripts/double-ext)
         if self.is_suspicious and self.security_warning:
+            is_caution = self.security_severity == "caution"
+            banner_bg = THEME["warning_surface"] if is_caution else THEME["danger_surface"]
+            banner_bd = THEME["warning_border"] if is_caution else THEME["danger_border"]
+            banner_fg = THEME["warning_text"] if is_caution else THEME["danger_text"]
             banner = tk.Frame(
                 self._root_panel,
-                bg=THEME["danger_surface"],
+                bg=banner_bg,
                 highlightthickness=1,
-                highlightbackground=THEME["danger_border"],
+                highlightbackground=banner_bd,
                 padx=scale_px(12, scale=s),
                 pady=scale_px(8, scale=s),
             )
@@ -269,8 +275,8 @@ class DownloadInfoDialog:
             self.lbl_security_warning = tk.Label(
                 banner,
                 text=f"⚠ {self.security_warning}",
-                bg=THEME["danger_surface"],
-                fg=THEME["danger_text"],
+                bg=banner_bg,
+                fg=banner_fg,
                 font=FONT_SMALL,
                 wraplength=scale_px(490, scale=s),
                 justify=tk.LEFT,

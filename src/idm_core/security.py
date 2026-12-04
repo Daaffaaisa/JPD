@@ -136,6 +136,10 @@ DANGEROUS_EXEC_EXTS = frozenset(
 # Backwards-compatible alias kept for callers importing RISKY_SCRIPT_OR_SHORTCUT_EXTS
 RISKY_SCRIPT_OR_SHORTCUT_EXTS = DANGEROUS_EXEC_EXTS
 
+# Standalone standard Windows program/installer formats shown with warm amber caution (never auto-started),
+# whereas scripts/shortcuts/control files and deceptive double-extensions use high-severity red danger banners.
+INSTALLER_CAUTION_EXTS = frozenset({"exe", "msi", "msp", "msix", "appx"})
+
 DOCUMENT_OR_MEDIA_DECOY_EXTS = frozenset(
     {
         "pdf",
@@ -324,6 +328,16 @@ def evaluate_filename_security(filename: str) -> tuple[bool, str, dict[str, str]
             return True, "double_ext", {"penultimate_ext": penultimate, "last_ext": last_ext}
 
     return True, "risky_ext", {"ext": last_ext}
+
+
+def get_filename_warning_severity(filename: str) -> str:
+    """Classifies UI banner severity: `'none'`, `'caution'` (amber installer), or `'danger'` (red script/double-ext)."""
+    is_susp, reason_code, params = evaluate_filename_security(filename)
+    if not is_susp:
+        return "none"
+    if reason_code == "risky_ext" and params.get("ext") in INSTALLER_CAUTION_EXTS:
+        return "caution"
+    return "danger"
 
 
 def validate_download_url(raw_url: Any, *, max_len: int = 4096) -> str:

@@ -57,3 +57,41 @@ def test_download_info_dialog_shows_security_warning(tk_root):
     assert dlg.lbl_security_warning is not None
     assert "Peringatan" in dlg.lbl_security_warning.cget("text")
     dlg.top.destroy()
+
+
+def test_download_info_dialog_uses_amber_caution_for_standalone_exe_and_red_for_double_ext_or_script(tk_root):
+    from idm_core.security import get_filename_warning_severity
+    from idm_gui.theme import THEME
+
+    assert get_filename_warning_severity("setup.exe") == "caution"
+    assert get_filename_warning_severity("installer.msi") == "caution"
+    assert get_filename_warning_severity("invoice.pdf.exe") == "danger"
+    assert get_filename_warning_severity("payload.vbs") == "danger"
+    assert get_filename_warning_severity("script.ps1") == "danger"
+    assert get_filename_warning_severity("archive.zip") == "none"
+
+    dlg_caution = DownloadInfoDialog(
+        parent=tk_root,
+        url="https://example.com/setup.exe",
+        title="setup.exe",
+        category="Program",
+        is_suspicious=True,
+        security_warning="Info keamanan: Berkas program/installer (.exe) — pastikan sumber tepercaya.",
+        security_severity="caution",
+    )
+    assert dlg_caution.lbl_security_warning.cget("bg") == THEME["warning_surface"]
+    assert dlg_caution.lbl_security_warning.cget("fg") == THEME["warning_text"]
+    dlg_caution.top.destroy()
+
+    dlg_danger = DownloadInfoDialog(
+        parent=tk_root,
+        url="https://example.com/invoice.pdf.exe",
+        title="invoice.pdf.exe",
+        category="Program",
+        is_suspicious=True,
+        security_warning="Peringatan: Berkas memiliki ekstensi ganda (.pdf.exe)!",
+        security_severity="danger",
+    )
+    assert dlg_danger.lbl_security_warning.cget("bg") == THEME["danger_surface"]
+    assert dlg_danger.lbl_security_warning.cget("fg") == THEME["danger_text"]
+    dlg_danger.top.destroy()

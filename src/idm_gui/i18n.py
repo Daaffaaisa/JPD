@@ -417,6 +417,7 @@ STRINGS = {
         # Security warnings
         "sec_warn_double_ext": "Peringatan: Berkas memiliki ekstensi ganda (.{penultimate_ext}.{last_ext}) yang umum digunakan adware/malware!",
         "sec_warn_risky_ext": "Peringatan: Berkas berekstensi .{ext} merupakan skrip berisiko tinggi!",
+        "sec_warn_installer_ext": "Info keamanan: Berkas program/installer (.{ext}) — pastikan berasal dari sumber tepercaya sebelum dijalankan.",
         "status_unknown": "Tidak diketahui",
     },
     "en": {
@@ -829,6 +830,7 @@ STRINGS = {
         # Security warnings
         "sec_warn_double_ext": "Warning: File has a double extension (.{penultimate_ext}.{last_ext}) commonly used by adware/malware!",
         "sec_warn_risky_ext": "Warning: File with .{ext} extension is a high-risk executable/script!",
+        "sec_warn_installer_ext": "Security notice: Program/installer file (.{ext}) — verify the source before running.",
         "status_unknown": "Unknown",
     }
 }

@@ -26,6 +26,7 @@ from idm_core.security import (
     apply_mark_of_the_web,
     detect_download_category,
     evaluate_filename_security,
+    get_filename_warning_severity,
     resolve_safe_output_path,
     sanitize_client_filename,
     validate_client_category,
@@ -5886,6 +5887,8 @@ class IDMGUIApp:
             return False, ""
         if reason_code == "double_ext":
             return True, tr("sec_warn_double_ext", **params)
+        if get_filename_warning_severity(filename) == "caution":
+            return True, tr("sec_warn_installer_ext", **params)
         return True, tr("sec_warn_risky_ext", **params)
 
     def _on_server_task_added(self, task_id: str, payload: dict):
@@ -5949,9 +5952,11 @@ class IDMGUIApp:
 
             # Check file safety
             is_suspicious, sec_warning = self._check_file_security(clean_title)
+            sec_severity = get_filename_warning_severity(clean_title)
             if payload.get("is_suspicious"):
                 is_suspicious = True
                 sec_warning = payload.get("security_warning") or sec_warning
+                sec_severity = "danger"
 
             # If fileSize is already known from browser payload, use it directly (PREVENTS BURNING ONE-TIME TOKENS!)
             payload_size = int(payload.get("file_size", 0))
@@ -6000,6 +6005,7 @@ class IDMGUIApp:
                 on_action=on_dialog_action,
                 is_suspicious=is_suspicious,
                 security_warning=sec_warning,
+                security_severity=sec_severity if sec_severity != "none" else "danger",
                 is_probing=probed_size <= 0,
             )
 
@@ -8675,6 +8681,7 @@ class IDMGUIApp:
                     self._notify_task_state_changed()
 
         is_susp_manual, warn_manual = self._check_file_security(title)
+        sev_manual = get_filename_warning_severity(title)
         dlg = DownloadInfoDialog(
             parent=self.root,
             url=url,
@@ -8684,6 +8691,7 @@ class IDMGUIApp:
             on_action=on_action,
             is_suspicious=is_susp_manual,
             security_warning=warn_manual,
+            security_severity=sev_manual if sev_manual != "none" else "danger",
             is_probing=not is_yt,
         )
         dlg_ref["dlg"] = dlg

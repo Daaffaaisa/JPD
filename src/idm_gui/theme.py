@@ -62,6 +62,9 @@ THEME = {
     "success": "#4fdc9a",
     "success_glow": "#4fdc9a",
     "warning": "#f6bd5a",
+    "warning_surface": "#2c2212",
+    "warning_border": "#f6bd5a",
+    "warning_text": "#fbe5b8",
     # Destructive / Failed Action Tokens
     "danger": "#ff7a86",
     "danger_glow": "#ff7a86",
