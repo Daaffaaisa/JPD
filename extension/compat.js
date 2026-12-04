@@ -108,6 +108,26 @@
     });
   }
 
+  function sessionStorageGet(keys, cb) {
+    if (!raw || !raw.storage || !raw.storage.session || typeof raw.storage.session.get !== "function") {
+      if (cb) cb({}, null);
+      return;
+    }
+    invokeApi(raw.storage.session.get, raw.storage.session, [keys], (res, err) => {
+      if (cb) cb(res || {}, err);
+    });
+  }
+
+  function sessionStorageSet(items, cb) {
+    if (!raw || !raw.storage || !raw.storage.session || typeof raw.storage.session.set !== "function") {
+      if (cb) cb(null);
+      return;
+    }
+    invokeApi(raw.storage.session.set, raw.storage.session, [items], (_res, err) => {
+      if (cb) cb(err);
+    });
+  }
+
   function sendMessage(msg, cb) {
     if (!raw || !raw.runtime || typeof raw.runtime.sendMessage !== "function") {
       if (cb) cb(undefined, new Error("runtime.sendMessage unavailable"));
@@ -250,6 +270,8 @@
     getManifest,
     storageGet,
     storageSet,
+    sessionStorageGet,
+    sessionStorageSet,
     sendMessage,
     sendNativeMessage,
     tabsQuery,

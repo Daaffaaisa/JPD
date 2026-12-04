@@ -485,3 +485,103 @@ def test_s3d_dist_chromium_loads_in_real_installed_edge_with_fixed_id(tmp_path):
     assert "manifest file is missing or unreadable" not in low_err, f"Manifest load error in Edge:\n{stderr_text}"
     assert "failed to load extension" not in low_err, f"Extension load failed in Edge:\n{stderr_text}"
     assert expected_id == "kajaphghkilckiohejdgmogjkhamomnb"
+
+
+def test_s3d_cold_native_host_650ms_first_click_succeeds_without_false_timeout(tmp_path):
+    """Regression: cold PyInstaller host (~355-610ms) must succeed on the VERY FIRST click (no 220ms premature timeout)."""
+    cr_dir = Path(ext_packager.build_extension_package(str(tmp_path / "cr_cold"), target="chromium", edition="full"))
+
+    node_script = r"""
+    const fs = require('fs');
+    const path = require('path');
+    const vm = require('vm');
+    const assert = require('assert');
+    const crypto = require('crypto');
+
+    const pkgDir = process.argv[1];
+    const proofKeyHex = '44'.repeat(32);
+
+    let onMsgListener = null;
+    const notifications = [];
+    const downloaded = [];
+    let nativeCalls = 0;
+
+    const sandbox = {
+      console, URL, Set, Array, Object, String, Boolean, Number, JSON, parseInt, decodeURIComponent,
+      Uint8Array, TextEncoder, Promise,
+      crypto: crypto.webcrypto,
+      navigator: { userAgent: 'Mozilla/5.0 Chrome/158.0' },
+      AbortController: class {
+        constructor() { this.signal = { aborted: false }; }
+        abort() { this.signal.aborted = true; }
+      },
+      setTimeout,
+      clearTimeout,
+      fetch: async (url, opts) => {
+        // Simulate realistic 320ms ping / download latency
+        await new Promise((r) => setTimeout(r, 320));
+        if (opts && opts.signal && opts.signal.aborted) {
+          throw new Error('AbortError: fetch timed out prematurely');
+        }
+        if (String(url).includes('/api/ping')) {
+          const n = new URL(url).searchParams.get('nonce') || '';
+          const p = crypto.createHmac('sha256', Buffer.from(proofKeyHex, 'hex')).update('jpd-pong-v1|' + n).digest('hex');
+          return { ok: true, json: async () => ({ status: 'ok', nonce: n, proof: p }) };
+        }
+        downloaded.push(JSON.parse(opts.body));
+        return { ok: true, json: async () => ({ taskId: 'cold-first-click-1' }) };
+      },
+      chrome: {
+        runtime: {
+          lastError: null,
+          onInstalled: { addListener: () => {} },
+          onMessage: { addListener: (fn) => { onMsgListener = fn; } },
+          sendNativeMessage: (host, msg, cb) => {
+            nativeCalls++;
+            // Simulate measured 650ms cold-start PyInstaller host latency
+            setTimeout(() => {
+              cb({ status: 'ok', token: 'v1.chrome.1.coldmac', proofKey: proofKeyHex });
+            }, 650);
+          }
+        },
+        storage: {
+          local: { get: (k, cb) => cb({}), set: (o, cb) => cb && cb() },
+          session: { get: (k, cb) => cb({}), set: (o, cb) => cb && cb() },
+          onChanged: { addListener: () => {} }
+        },
+        contextMenus: { removeAll: (cb) => cb && cb(), create: () => {}, onClicked: { addListener: () => {} } },
+        notifications: { create: (opts, cb) => { notifications.push(opts); if (cb) cb('n1'); } },
+        permissions: { contains: (q, cb) => cb(false) },
+        cookies: { getAll: (q, cb) => cb([]) },
+        downloads: { onDeterminingFilename: { addListener: () => {} }, cancel: () => {}, erase: () => {} }
+      }
+    };
+    sandbox.globalThis = sandbox;
+
+    vm.runInNewContext(fs.readFileSync(path.join(pkgDir, 'compat.js'), 'utf8'), sandbox);
+    vm.runInNewContext(fs.readFileSync(path.join(pkgDir, 'background.js'), 'utf8'), sandbox);
+
+    (async () => {
+      assert.strictEqual(typeof onMsgListener, 'function');
+      const reply = await new Promise((resolve) => {
+        onMsgListener(
+          { action: 'download', url: 'https://example.com/archive.zip', title: 'archive.zip', referer: 'https://example.com/' },
+          {},
+          resolve
+        );
+      });
+      assert.strictEqual(reply.status, 'ok', 'First click must succeed on cold 650ms host, got: ' + JSON.stringify(reply));
+      assert.strictEqual(reply.taskId, 'cold-first-click-1');
+      assert.strictEqual(downloaded.length, 1);
+      assert.strictEqual(
+        notifications.some((n) => String(n.message || '').includes('Handshake token Native Messaging gagal')),
+        false,
+        'Must never flash false handshake failure notification on cold first click'
+      );
+      assert(nativeCalls <= 1, 'Pre-warm + first click should deduplicate into at most 1 in-flight native host call, got ' + nativeCalls);
+    })().catch((e) => { console.error(e); process.exit(1); });
+    """
+
+    res = subprocess.run(["node", "-e", node_script, str(cr_dir)], capture_output=True, text=True)
+    assert res.returncode == 0, f"Cold first-click test failed:\nSTDOUT:{res.stdout}\nSTDERR:{res.stderr}"
+

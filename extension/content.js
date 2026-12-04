@@ -1134,7 +1134,7 @@
           startBtn.disabled = false;
           startBtn.textContent = "Coba Lagi";
         }
-      }, 3500);
+      }, 9000);
 
       _extSendMessage(
         {

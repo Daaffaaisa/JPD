@@ -12,10 +12,48 @@ const _jpdExt = (typeof globalThis !== "undefined" && globalThis.jpdExt) || null
 
 const LOCAL_SERVER_URL = "http://127.0.0.1:19900";
 const NATIVE_HOST = "com.justpressdownload.host";
+const NATIVE_TOKEN_TIMEOUT_MS = 3500;
+const PING_PROOF_TIMEOUT_MS = 1500;
+const IPC_POST_TIMEOUT_MS = 3000;
+const DISPATCH_FALLBACK_TIMEOUT_MS = 8500;
 
 // Cached per-browser HMAC IPC token & server-ownership proof key obtained via Native Messaging handshake
 let cachedIpcToken = "";
 let cachedProofKeyHex = "";
+let inFlightTokenPromise = null;
+
+function saveSessionHandshake(token, proofKey) {
+  cachedIpcToken = token || "";
+  cachedProofKeyHex = proofKey || "";
+  if (_jpdExt && typeof _jpdExt.sessionStorageSet === "function") {
+    _jpdExt.sessionStorageSet({
+      jpd_ipc_token: cachedIpcToken,
+      jpd_proof_key: cachedProofKeyHex
+    });
+  }
+}
+
+function loadSessionHandshake() {
+  return new Promise((resolve) => {
+    if (cachedIpcToken && cachedProofKeyHex) {
+      resolve({ token: cachedIpcToken, proofKey: cachedProofKeyHex });
+      return;
+    }
+    if (!_jpdExt || typeof _jpdExt.sessionStorageGet !== "function") {
+      resolve({ token: "", proofKey: "" });
+      return;
+    }
+    _jpdExt.sessionStorageGet(["jpd_ipc_token", "jpd_proof_key"], (res) => {
+      const tok = res && typeof res.jpd_ipc_token === "string" ? res.jpd_ipc_token : "";
+      const pk = res && typeof res.jpd_proof_key === "string" ? res.jpd_proof_key : "";
+      if (tok && pk) {
+        cachedIpcToken = tok;
+        cachedProofKeyHex = pk;
+      }
+      resolve({ token: cachedIpcToken, proofKey: cachedProofKeyHex });
+    });
+  });
+}
 
 function generateRandomNonceHex(byteLen = 16) {
   const arr = new Uint8Array(byteLen);
@@ -75,7 +113,7 @@ async function computeExpectedServerProofHex(proofKeyHex, nonce) {
 
 // Challenges `/api/ping?nonce=<random>` WITHOUT sending X-JPD-Token, Cookie, or URL.
 // Only if the server proves knowledge of `proofKeyHex` over our fresh nonce may any download/cookie be sent!
-async function verifyServerOwnership(proofKeyHex, timeoutMs = 200) {
+async function verifyServerOwnership(proofKeyHex, timeoutMs = PING_PROOF_TIMEOUT_MS) {
   if (!proofKeyHex) {
     return { verified: false, impostorDetected: false };
   }
@@ -109,8 +147,11 @@ async function verifyServerOwnership(proofKeyHex, timeoutMs = 200) {
   return { verified: false, impostorDetected: true };
 }
 
-function requestNativeToken(timeoutMs = 200) {
-  return new Promise((resolve) => {
+function requestNativeToken(timeoutMs = NATIVE_TOKEN_TIMEOUT_MS) {
+  if (inFlightTokenPromise) {
+    return inFlightTokenPromise;
+  }
+  const p = new Promise((resolve) => {
     const canSend =
       (_jpdExt && _extRaw && _extRaw.runtime && typeof _extRaw.runtime.sendNativeMessage === "function") ||
       (_extRaw && _extRaw.runtime && typeof _extRaw.runtime.sendNativeMessage === "function");
@@ -133,6 +174,7 @@ function requestNativeToken(timeoutMs = 200) {
         return;
       }
       if (resp && resp.code === "browser_disabled") {
+        saveSessionHandshake("", "");
         finish({ token: "", proofKey: "", disabled: true, error: resp.error || "Browser disabled in Settings" });
         return;
       }
@@ -144,8 +186,7 @@ function requestNativeToken(timeoutMs = 200) {
         typeof resp.proofKey === "string" &&
         resp.proofKey
       ) {
-        cachedIpcToken = resp.token;
-        cachedProofKeyHex = resp.proofKey;
+        saveSessionHandshake(resp.token, resp.proofKey);
         finish({ token: resp.token, proofKey: resp.proofKey, disabled: false });
         return;
       }
@@ -165,6 +206,12 @@ function requestNativeToken(timeoutMs = 200) {
       finish({ token: "", proofKey: "", disabled: false });
     }
   });
+  inFlightTokenPromise = p.finally(() => {
+    if (inFlightTokenPromise === p) {
+      inFlightTokenPromise = null;
+    }
+  });
+  return inFlightTokenPromise;
 }
 
 // Cached per-site / per-page download interception exclusions (synced via extension storage)
@@ -631,10 +678,13 @@ async function sendDownloadToHost(url, title, autoStart = false, referer = "", c
 
   const timer = setTimeout(() => {
     reply({ status: "error", error: "Connection to Desktop App timed out. Pastikan JustPressDownload.exe terbuka!" });
-  }, 3500);
+  }, DISPATCH_FALLBACK_TIMEOUT_MS);
 
   if (!cachedIpcToken || !cachedProofKeyHex) {
-    const tokRes = await requestNativeToken(220);
+    await loadSessionHandshake();
+  }
+  if (!cachedIpcToken || !cachedProofKeyHex) {
+    const tokRes = await requestNativeToken(NATIVE_TOKEN_TIMEOUT_MS);
     if (tokRes.disabled) {
       clearTimeout(timer);
       showNotification("Just Press Download (JPD)", "Integrasi untuk browser ini dinonaktifkan di Pengaturan JPD.");
@@ -651,12 +701,11 @@ async function sendDownloadToHost(url, title, autoStart = false, referer = "", c
 
   for (let attempt = 0; attempt < 2; attempt++) {
     // Cryptographic server-ownership check BEFORE transmitting any Cookie, URL, or X-JPD-Token!
-    const own = await verifyServerOwnership(cachedProofKeyHex, 220);
+    const own = await verifyServerOwnership(cachedProofKeyHex, PING_PROOF_TIMEOUT_MS);
     if (own.impostorDetected) {
       if (attempt === 0) {
-        cachedIpcToken = "";
-        cachedProofKeyHex = "";
-        const refreshed = await requestNativeToken(220);
+        saveSessionHandshake("", "");
+        const refreshed = await requestNativeToken(NATIVE_TOKEN_TIMEOUT_MS);
         if (refreshed.token && refreshed.proofKey) {
           continue;
         }
@@ -680,7 +729,7 @@ async function sendDownloadToHost(url, title, autoStart = false, referer = "", c
 
     try {
       const controller = new AbortController();
-      const abortTimeout = setTimeout(() => controller.abort(), 250);
+      const abortTimeout = setTimeout(() => controller.abort(), IPC_POST_TIMEOUT_MS);
       const reqHeaders = {
         "Content-Type": "application/json",
         "X-JPD-Token": cachedIpcToken
@@ -702,9 +751,8 @@ async function sendDownloadToHost(url, title, autoStart = false, referer = "", c
         return;
       }
       if (resp.status === 401 && attempt === 0) {
-        cachedIpcToken = "";
-        cachedProofKeyHex = "";
-        const refreshed = await requestNativeToken(250);
+        saveSessionHandshake("", "");
+        const refreshed = await requestNativeToken(NATIVE_TOKEN_TIMEOUT_MS);
         if (refreshed.token && refreshed.proofKey) continue;
         clearTimeout(timer);
         showNotification("Just Press Download (JPD)", "Token IPC ditolak — muat ulang atau perbarui ekstensi JPD.");
