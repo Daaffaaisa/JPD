@@ -345,23 +345,45 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  function hasOptionalHostPermissions() {
+    try {
+      const m =
+        typeof chrome !== "undefined" &&
+        chrome.runtime &&
+        typeof chrome.runtime.getManifest === "function"
+          ? chrome.runtime.getManifest()
+          : null;
+      if (!m) return true;
+      return Array.isArray(m.optional_host_permissions) && m.optional_host_permissions.length > 0;
+    } catch (e) {
+      return true;
+    }
+  }
+
   // Synchronous user-gesture handler for optional per-origin cookie permission
   if (includeLoginBtn) {
     includeLoginBtn.addEventListener("click", () => {
       if (!activeOriginPattern || typeof chrome === "undefined" || !chrome.permissions) {
         return;
       }
+      const useOptOrigins = hasOptionalHostPermissions();
       if (!cookiePermissionGranted) {
+        const reqPayload = useOptOrigins
+          ? { permissions: ["cookies"], origins: [activeOriginPattern] }
+          : { permissions: ["cookies"] };
         chrome.permissions.request(
-          { permissions: ["cookies"], origins: [activeOriginPattern] },
+          reqPayload,
           (granted) => {
             cookiePermissionGranted = Boolean(granted && !(chrome.runtime && chrome.runtime.lastError));
             updateCookieAuthUI();
           }
         );
       } else if (typeof chrome.permissions.remove === "function") {
+        const remPayload = useOptOrigins
+          ? { origins: [activeOriginPattern] }
+          : { permissions: ["cookies"] };
         chrome.permissions.remove(
-          { origins: [activeOriginPattern] },
+          remPayload,
           (removed) => {
             if (removed) cookiePermissionGranted = false;
             refreshCookiePermissionState();
