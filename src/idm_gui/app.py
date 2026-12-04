@@ -3855,6 +3855,7 @@ class _WindowResizeOverlay:
             "cf_h": cf_h,
             "status_left": app.statusbar.cget("text") if hasattr(app, "statusbar") else "",
             "status_right": app.lbl_status_ipc.cget("text") if hasattr(app, "lbl_status_ipc") else "",
+            "status_right_fg": app.lbl_status_ipc.cget("fg") if hasattr(app, "lbl_status_ipc") else THEME["accent_glow"],
         }
 
         eng = AmbientMeshEngine.get_shared()
@@ -4372,7 +4373,15 @@ class _WindowResizeOverlay:
         if not self._right_only:
             self._items["sb_div"] = c.create_line(0, 0, 1, 0, fill=THEME["glass_border"], width=1, tags="ov_sb_fg")
             self._items["sb_l"] = c.create_text(16, 0, text=snap["status_left"], fill=THEME["text_muted"], font=FONT_SMALL, anchor=tk.W, tags="ov_sb_fg")
-            self._items["sb_r"] = c.create_text(0, 0, text=snap["status_right"], fill=THEME["accent_glow"], font=FONT_SMALL, anchor=tk.E, tags="ov_sb_fg")
+            self._items["sb_r"] = c.create_text(
+                0,
+                0,
+                text=snap["status_right"],
+                fill=snap.get("status_right_fg", THEME["accent_glow"]),
+                font=FONT_SMALL,
+                anchor=tk.E,
+                tags="ov_sb_fg",
+            )
 
         self._enforce_layer_order()
 
@@ -4552,7 +4561,8 @@ class _WindowResizeOverlay:
             c.itemconfigure(it["sb_l"], text=snap["status_left"])
         if hasattr(app, "lbl_status_ipc"):
             snap["status_right"] = app.lbl_status_ipc.cget("text")
-            c.itemconfigure(it["sb_r"], text=snap["status_right"])
+            snap["status_right_fg"] = app.lbl_status_ipc.cget("fg")
+            c.itemconfigure(it["sb_r"], text=snap["status_right"], fill=snap["status_right_fg"])
 
         win_w, win_h = self._last_dims
         if win_w >= 100 and win_h >= 100:

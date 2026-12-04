@@ -18,7 +18,9 @@ from requests.adapters import HTTPAdapter, Retry
 from idm_core.security import (
     UnsafePathError,
     apply_mark_of_the_web,
+    redact_url_for_log,
     resolve_safe_output_path,
+    scrub_secrets_from_log_text,
     verify_directory_not_reparse,
     verify_existing_file_in_dir,
     verify_open_file_handle,
@@ -334,6 +336,10 @@ class DownloadResult:
     transfer_encoding: Optional[str] = None
     probe_reason: Optional[str] = None
     probed_at: Optional[float] = None
+
+    def __post_init__(self) -> None:
+        if self.error:
+            self.error = scrub_secrets_from_log_text(self.error)
 
 
 class Non206RangeResponseError(Exception):
@@ -660,7 +666,7 @@ class DownloadEngine:
                 "range_probe_status": None,
                 "probe_reason": None,
                 "probed_at": None,
-                "error": str(exc),
+                "error": scrub_secrets_from_log_text(exc),
             }
         finally:
             if resp is not None:
@@ -835,9 +841,9 @@ class DownloadEngine:
                         meta["probe_reason"] = "server has no Accept-Ranges"
                     logger.info(
                         "Probe %s -> status=%s final_url=%s accept_ranges=%s cl=%s etag=%s lm=%s enc=%s",
-                        url,
+                        redact_url_for_log(url),
                         meta.get("status_code"),
-                        meta.get("final_url"),
+                        redact_url_for_log(meta.get("final_url")),
                         meta.get("accept_ranges"),
                         meta.get("content_length"),
                         meta.get("etag") or "-",
@@ -857,9 +863,9 @@ class DownloadEngine:
                         if vinfo.get("status_code") not in (400, 416, 501):
                             logger.info(
                                 "Probe(GET-Range) %s -> status=%s final_url=%s accept_ranges=%s cl=%s etag=%s lm=%s",
-                                url,
+                                redact_url_for_log(url),
                                 vinfo.get("status_code"),
-                                vinfo.get("final_url"),
+                                redact_url_for_log(vinfo.get("final_url")),
                                 vinfo.get("accept_ranges"),
                                 vinfo.get("content_length"),
                                 vinfo.get("etag") or "-",
@@ -879,9 +885,9 @@ class DownloadEngine:
                         meta["probed_at"] = None
                     logger.info(
                         "Probe(GET) %s -> status=%s final_url=%s accept_ranges=%s cl=%s etag=%s lm=%s",
-                        url,
+                        redact_url_for_log(url),
                         meta.get("status_code"),
-                        meta.get("final_url"),
+                        redact_url_for_log(meta.get("final_url")),
                         meta.get("accept_ranges"),
                         meta.get("content_length"),
                         meta.get("etag") or "-",
@@ -931,7 +937,7 @@ class DownloadEngine:
                 "range_probe_status": None,
                 "probe_reason": None,
                 "probed_at": None,
-                "error": str(exc),
+                "error": scrub_secrets_from_log_text(exc),
             }
 
     def probe(self, url: str, headers: Optional[dict] = None) -> tuple[int, bool]:
@@ -1054,7 +1060,7 @@ class DownloadEngine:
             try:
                 logger.info(
                     "HTTP GET %s [part %s-%s] Range=%s If-Range=%s",
-                    url,
+                    redact_url_for_log(url),
                     start,
                     end,
                     req_headers.get("Range", "-"),
@@ -1076,7 +1082,7 @@ class DownloadEngine:
                 logger.info(
                     "HTTP %s %s Content-Range=%s Content-Length=%s ETag=%s Last-Modified=%s Content-Encoding=%s Transfer-Encoding=%s",
                     sc,
-                    getattr(resp, "url", None) or url,
+                    redact_url_for_log(getattr(resp, "url", None) or url),
                     resp_cr or "-",
                     resp_cl_str or "-",
                     resp_etag or "-",
@@ -1136,7 +1142,7 @@ class DownloadEngine:
                     # step down concurrency immediately instead of sleeping every doomed socket.
                     if ra_s is not None and attempt < max_retries and (allow_long_retry_after or ra_s < 2.0):
                         retry_delay_override = ra_s
-                        logger.warning("HTTP %s with Retry-After=%.2fs on %s", sc, ra_s, url)
+                        logger.warning("HTTP %s with Retry-After=%.2fs on %s", sc, ra_s, redact_url_for_log(url))
                         raise requests.exceptions.HTTPError(f"HTTP {sc} rate limited", response=resp)
                     resp.raise_for_status()
 
@@ -1518,7 +1524,12 @@ class DownloadEngine:
 
                 # Expired signed URL fallback: re-resolve original URL before discarding parts
                 if (not head_chk.get("ok")) and int(head_chk.get("status_code", 0) or 0) in (401, 403, 410) and probe_target != url:
-                    logger.info("Cached final_url %s returned HTTP %s; re-resolving initial URL %s", probe_target, head_chk.get("status_code"), url)
+                    logger.info(
+                        "Cached final_url %s returned HTTP %s; re-resolving initial URL %s",
+                        redact_url_for_log(probe_target),
+                        head_chk.get("status_code"),
+                        redact_url_for_log(url),
+                    )
                     head_chk = self.probe_info(
                         url,
                         headers=headers,
@@ -1828,7 +1839,7 @@ class DownloadEngine:
                             sh.update(headers)
                         logger.info(
                             "HTTP GET %s [stream] Range=%s If-Range=%s",
-                            target_url,
+                            redact_url_for_log(target_url),
                             sh.get("Range", "-"),
                             sh.get("If-Range", "(none)"),
                         )
@@ -1882,7 +1893,7 @@ class DownloadEngine:
                         logger.info(
                             "HTTP %s %s [stream] Content-Range=%s Content-Length=%s ETag=%s Last-Modified=%s Content-Encoding=%s Transfer-Encoding=%s",
                             sc,
-                            active_url,
+                            redact_url_for_log(active_url),
                             resp_cr or "-",
                             cl_hdr or "-",
                             resp_etag or "-",
@@ -2606,7 +2617,11 @@ class DownloadEngine:
 
             if kind == "signed_expired":
                 if active_url != url:
-                    logger.info("Final URL %s expired during transfer; re-resolving initial URL %s", active_url, url)
+                    logger.info(
+                        "Final URL %s expired during transfer; re-resolving initial URL %s",
+                        redact_url_for_log(active_url),
+                        redact_url_for_log(url),
+                    )
                     re_info = self.probe_info(url, headers=headers, timeout=timeout, session=active_session, allow_get_fallback=True, allow_range_probe=True)
                     if re_info.get("ok"):
                         mismatch = _validate_resume_validators(

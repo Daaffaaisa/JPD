@@ -863,3 +863,125 @@ def apply_mark_of_the_web(
             exc,
         )
         return False
+
+
+_LOG_URL_RE = re.compile(
+    r"\b(?:https?|wss?|ftp|justpressdownload)://[^\s\"'<>]+",
+    re.IGNORECASE,
+)
+_LOG_HTTP_REQ_TARGET_RE = re.compile(
+    r"\b(GET|HEAD|POST|PUT|DELETE|OPTIONS|PATCH)(\s+)(/[^\s\"'?#]*)[?#][^\s\"']*",
+)
+_LOG_IPC_TOKEN_RE = re.compile(
+    r"\bv1\.[a-z0-9_]{2,24}\.[0-9a-fA-F]{6,20}\.[A-Za-z0-9_-]{24,80}\b",
+)
+_LOG_QUOTED_SECRET_KV_RE = re.compile(
+    r"(['\"])(x-jpd-token|cookie|set-cookie|authorization|proxy-authorization|proofkey|proof_key|ipc_secret)\1(\s*:\s*)(['\"])[^'\"]*\4",
+    re.IGNORECASE,
+)
+_LOG_SINGLE_SECRET_KV_RE = re.compile(
+    r"\b(X-JPD-Token|proofKey|proof_key|ipc_secret)(\s*[:=]\s*)(?!<redacted>)([^\s|,\"'}\]]+)",
+    re.IGNORECASE,
+)
+_LOG_HEADER_SECRET_KV_RE = re.compile(
+    r"\b(Cookie|Set-Cookie|Authorization|Proxy-Authorization)(\s*[:=]\s*)(?!<redacted>)([^\r\n|\"'}\]]+)",
+    re.IGNORECASE,
+)
+_LOG_SCRUBBER_LOCK = threading.Lock() if "threading" in globals() else None
+_LOG_SCRUBBER_INSTALLED = False
+
+
+def redact_url_for_log(raw_url: Optional[str]) -> str:
+    """Strips query strings, fragments, and userinfo credentials from a URL before logging."""
+    if not raw_url:
+        return ""
+    u = _BIDI_CHARS_RE.sub("", _CONTROL_CHARS_RE.sub("", str(raw_url).strip()))
+    if not u:
+        return ""
+    try:
+        parsed = urllib.parse.urlsplit(u)
+        scheme = (parsed.scheme or "").lower()
+        if scheme and (parsed.hostname or scheme == "justpressdownload"):
+            host = parsed.hostname or ""
+            if ":" in host and not host.startswith("["):
+                host = f"[{host}]"
+            try:
+                port = parsed.port
+            except ValueError:
+                port = None
+            netloc = f"{host}:{port}" if (host and port is not None) else host
+            path = parsed.path or ""
+            return urllib.parse.urlunsplit((scheme, netloc, path, "", ""))
+    except Exception:
+        pass
+    # Fallback for malformed URLs: drop userinfo and anything after ? or #
+    u = re.sub(r"://[^/?#\s@]+@", "://", u, count=1)
+    return re.split(r"[?#]", u, maxsplit=1)[0]
+
+
+def _replace_url_match_in_log(match: re.Match[str]) -> str:
+    full = match.group(0)
+    trimmed = full.rstrip(".,;:)]}")
+    suffix = full[len(trimmed) :]
+    return redact_url_for_log(trimmed) + suffix
+
+
+def scrub_secrets_from_log_text(text: Any) -> str:
+    """Redacts URL query/fragment/userinfo secrets, IPC tokens, proof keys, and auth/cookie headers."""
+    if text is None:
+        return ""
+    s = str(text)
+    if not s:
+        return s
+    s = _LOG_QUOTED_SECRET_KV_RE.sub(r"\1\2\1\3\4<redacted>\4", s)
+    s = _LOG_SINGLE_SECRET_KV_RE.sub(r"\1\2<redacted>", s)
+    s = _LOG_HEADER_SECRET_KV_RE.sub(
+        lambda m: f"{m.group(1)}{m.group(2)}<redacted>" + (" " if m.group(3).endswith(" ") else ""),
+        s,
+    )
+    s = _LOG_IPC_TOKEN_RE.sub("v1.<redacted-token>", s)
+    s = _LOG_URL_RE.sub(_replace_url_match_in_log, s)
+    s = _LOG_HTTP_REQ_TARGET_RE.sub(r"\1\2\3", s)
+    return s
+
+
+class SecretScrubbingLogFilter(logging.Filter):
+    """Logging filter that scrubs URL query secrets, userinfo, tokens, and cookies from LogRecords."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            rendered = record.getMessage()
+            record.msg = scrub_secrets_from_log_text(rendered)
+            record.args = None
+        except Exception:
+            pass
+        return True
+
+
+def install_global_log_scrubber() -> None:
+    """Installs process-wide LogRecord scrubbing across all Python loggers (including `urllib3`)."""
+    global _LOG_SCRUBBER_INSTALLED
+    if _LOG_SCRUBBER_INSTALLED:
+        return
+    prev_factory = logging.getLogRecordFactory()
+    if getattr(prev_factory, "_jpd_log_scrubber", False):
+        _LOG_SCRUBBER_INSTALLED = True
+        return
+
+    def _scrubbing_record_factory(*args: Any, **kwargs: Any) -> logging.LogRecord:
+        record = prev_factory(*args, **kwargs)
+        try:
+            rendered = record.getMessage()
+            record.msg = scrub_secrets_from_log_text(rendered)
+            record.args = None
+        except Exception:
+            pass
+        return record
+
+    setattr(_scrubbing_record_factory, "_jpd_log_scrubber", True)
+    logging.setLogRecordFactory(_scrubbing_record_factory)
+    _LOG_SCRUBBER_INSTALLED = True
+
+
+install_global_log_scrubber()
+

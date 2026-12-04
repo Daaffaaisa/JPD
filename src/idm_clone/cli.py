@@ -11,8 +11,10 @@ from idm_core.security import (
     InvalidDownloadUrlError,
     UnsafePathError,
     apply_mark_of_the_web,
+    redact_url_for_log,
     resolve_safe_output_path,
     sanitize_client_filename,
+    scrub_secrets_from_log_text,
     validate_cli_output_path,
     validate_download_url,
 )
@@ -63,7 +65,7 @@ def handle_download(url: str, output: Optional[str], parts: int) -> int:
 
     engine = DownloadEngine()
 
-    print(f"[*] Probing {clean_url} ...")
+    print(f"[*] Probing {redact_url_for_log(clean_url)} ...")
     size, range_ok = engine.probe(clean_url)
     print(f"[*] Size: {size} bytes | HTTP Range Support: {range_ok} | Connections: {parts if range_ok else 1}")
 
@@ -72,7 +74,7 @@ def handle_download(url: str, output: Optional[str], parts: int) -> int:
         print(f"[+] Download complete: {result.output_path} ({result.bytes_downloaded} bytes)")
         return 0
     else:
-        print(f"[-] Download failed: {result.error}")
+        print(f"[-] Download failed: {scrub_secrets_from_log_text(result.error)}")
         return 1
 
 
@@ -87,10 +89,10 @@ def handle_stream(url: str, output: Optional[str]) -> int:
                 sanitize_client_filename("", url=clean_url, default_stem="stream_output.ts"),
             )
     except (InvalidDownloadUrlError, UnsafePathError) as exc:
-        print(f"[-] Security validation failed: {exc}")
+        print(f"[-] Security validation failed: {scrub_secrets_from_log_text(exc)}")
         return 1
 
-    print(f"[*] Fetching stream manifest from {clean_url} ...")
+    print(f"[*] Fetching stream manifest from {redact_url_for_log(clean_url)} ...")
 
     resp = requests.get(clean_url, timeout=15)
     resp.raise_for_status()

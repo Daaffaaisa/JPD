@@ -37,8 +37,10 @@ Daftar fitur/kontrol UI yang teridentifikasi selama audit Tahap F-1 dan sengaja 
 ## 4. Navigasi Jendela Utama & Keamanan IPC (Kelompok 3–5 & S3c)
 - **Menu bar tersembunyi: pertimbangkan tombol menu terlihat** — Status: **Evaluasi UX lanjutan**
   - Saat `classic_menubar = False`, menu utama (`Pause all`, `Resume all`, `Stop all`, ekspor/impor) diakses lewat klik kanan tombol hamburger (`☰`, dengan tooltip eksplisit kiri/kanan), sementara `Start all (N)` sudah ditampilkan langsung di toolbar kontekstual. Pertimbangkan tombol menu eksplisit (`⋯` / `Menu`) bila pengguna membutuhkan akses klik kiri langsung ke aksi menu lainnya.
-- **Keamanan Server IPC Loopback & Token Otentikasi (`LocalDownloadServer`)** — Status: **Dijadwalkan di Tahap S3c**
-  - Pengamanan endpoint HTTP lokal `127.0.0.1:19900` dengan validasi token/origin untuk mencegah injeksi unduhan lintas proses lokal tanpa izin.
+- **Keamanan Server IPC Loopback, Bukti Kepemilikan Port, Protokol `.exe`, & Sanitasi Log (`LocalDownloadServer`)** — Status: **Selesai & Teruji E2E (Tahap S3c, lihat `docs/SECURITY.md`)**
+  - Pengamanan penuh `127.0.0.1:19900` dengan `SO_EXCLUSIVEADDRUSE`, penolakan port sibuk tanpa fallback port acak, bukti kepemilikan HMAC `/api/ping?nonce=...`, token `X-JPD-Token` per browser, allowlist ekstensi satu sumber (`manifests/extension_allowlist.json`), protokol `justpressdownload://` khusus `.exe`, dan pembersihan rahasia log global.
+- **Konfigurasi Port IPC Alternatif yang Ditandatangani (`signed ipc_port`)** — Status: **Usulan desain siap, menunggu persetujuan pengguna**
+  - Bila di masa depan pengguna membutuhkan port selain `19900` karena bentrok permanen dengan perangkat lunak lain, aplikasi dapat menyimpan nomor port pilihan pengguna di `settings.json` beserta tanda tangan `HMAC-SHA256(ipc_secret, "jpd-port-v1|" + port)` yang hanya dibagikan lewat Native Messaging `get_token` (tanpa penemuan port acak otomatis).
 - **Opsi Tersembunyi Mark of the Web (`settings.data["write_motw_zone_identifier"]`)** — Status: **Aktif di backend (bawaan `true`), tanpa kontrol UI**
   - Setiap berkas hasil unduhan (multi-bagian, satu koneksi, dan Stream HD) otomatis diberi aliran NTFS `:Zone.Identifier` (`ZoneId=3`, `HostUrl`/`ReferrerUrl` tanpa query string maupun userinfo). Penonaktifan hanya tersedia lewat kunci `write_motw_zone_identifier: false` di `settings.json`; sakelar UI di `OptionsDialog` sengaja tidak ditampilkan agar perlindungan SmartScreen/Attachment Manager tetap aktif secara bawaan.
 
