@@ -167,18 +167,93 @@ def register_host(browser: str, host_name: str, manifest_path: str) -> bool:
         return False
 
 
-def register_protocol(exe_path: str) -> bool:
-    """Registers `justpressdownload://` custom URI scheme in HKCU strictly when `.exe` exists."""
+def _delete_hkcu_tree(subkey: str) -> None:
+    """Recursively deletes an HKCU registry subkey tree via `winreg`."""
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey, 0, winreg.KEY_READ | winreg.KEY_WRITE) as k:
+            children: list[str] = []
+            i = 0
+            while True:
+                try:
+                    children.append(winreg.EnumKey(k, i))
+                    i += 1
+                except OSError:
+                    break
+        for child in children:
+            _delete_hkcu_tree(f"{subkey}\\{child}")
+        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, subkey)
+    except FileNotFoundError:
+        pass
+
+
+def cleanup_invalid_protocol_registration(
+    key_root: str = r"Software\Classes\justpressdownload",
+    *,
+    backup_dir: Optional[str] = None,
+    export_fn: Optional[Callable[[str, str], bool]] = None,
+) -> bool:
+    """Detects and removes any `.bat`/`.cmd`/script or missing-binary protocol handler in HKCU (backing up `.reg` first)."""
+    cmd_sub = f"{key_root}\\shell\\open\\command"
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, cmd_sub, 0, winreg.KEY_READ) as ck:
+            raw_cmd, _ = winreg.QueryValueEx(ck, "")
+            cmd_str = str(raw_cmd or "").strip()
+    except OSError:
+        return False
+
+    low_cmd = cmd_str.lower()
+    # Extract first quoted or unquoted token to check target binary path
+    if cmd_str.startswith('"') and '"' in cmd_str[1:]:
+        target_bin = cmd_str[1 : cmd_str.index('"', 1)]
+    else:
+        target_bin = cmd_str.split(" ", 1)[0]
+
+    is_bad_script = any(
+        ext in low_cmd for ext in (".bat", ".cmd", ".ps1", ".vbs", ".js", ".hta")
+    )
+    is_stale_marker = any(m in low_cmd for m in STALE_PATH_MARKERS)
+    is_missing_or_non_exe = (not target_bin.lower().endswith(".exe")) or (not os.path.isfile(target_bin))
+
+    if not (is_bad_script or is_stale_marker or is_missing_or_non_exe):
+        return False
+
+    bdir = backup_dir or os.path.join(
+        os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"),
+        "JustPressDownload",
+        "registry_backups",
+    )
+    exporter = export_fn or _default_export_reg_key
+    safe_slug = key_root.replace("\\", "__")
+    reg_file = os.path.join(bdir, f"{safe_slug}.reg")
+    if not exporter(key_root, reg_file):
+        raise RuntimeError(f"Refusing to delete HKCU\\{key_root}: backup export failed")
+
+    _delete_hkcu_tree(key_root)
+    return True
+
+
+def register_protocol(
+    exe_path: str,
+    *,
+    key_root: str = r"Software\Classes\justpressdownload",
+    backup_dir: Optional[str] = None,
+) -> bool:
+    """Registers `justpressdownload://` in HKCU strictly to an existing `.exe` (purging any legacy `.bat` entry)."""
+    purged = cleanup_invalid_protocol_registration(key_root=key_root, backup_dir=backup_dir)
+    if purged:
+        print(f"[✔] Menghapus pendaftaran protokol lama (.bat / tidak valid) di HKCU\\{key_root}")
+
     abs_exe = os.path.abspath(exe_path)
     if not abs_exe.lower().endswith(".exe") or not os.path.isfile(abs_exe):
-        print(f"[!] Melewati pendaftaran protokol (memerlukan berkas .exe yang ada): {abs_exe}")
+        print(
+            f"[!] Pendaftaran protokol dilewati (hanya menerima berkas .exe yang ada, dilarang fallback ke .bat): {abs_exe}"
+        )
         return False
     try:
-        key_path = r"Software\Classes\justpressdownload"
-        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key_path) as k:
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key_root) as k:
             winreg.SetValue(k, "", winreg.REG_SZ, "URL:JustPressDownload Protocol")
             winreg.SetValueEx(k, "URL Protocol", 0, winreg.REG_SZ, "")
-        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key_path + r"\shell\open\command") as k:
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key_root + r"\shell\open\command") as k:
             winreg.SetValue(k, "", winreg.REG_SZ, f'"{abs_exe}" "%1"')
         print(f"[✔] Berhasil mendaftarkan protokol justpressdownload:// -> {abs_exe}")
         return True

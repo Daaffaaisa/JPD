@@ -147,8 +147,9 @@ def set_windows_startup(enabled: bool) -> bool:
                             target_exe = c
                             break
                     if not target_exe:
-                        target_exe = os.path.abspath("run_gui.bat")
-                cmd = f'"{target_exe}" --autostart'
+                        cmd = f'"{sys.executable}" "{os.path.abspath("main_app.py")}" --autostart'
+                    else:
+                        cmd = f'"{target_exe}" --autostart'
                 winreg.SetValueEx(key, APP_RUN_NAME, 0, winreg.REG_SZ, cmd)
             else:
                 try:

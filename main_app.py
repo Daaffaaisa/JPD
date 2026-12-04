@@ -51,6 +51,7 @@ from idm_core.extension_allowlist import verify_native_caller_args
 from idm_core.security import (
     InvalidDownloadUrlError,
     UnsafePathError,
+    parse_protocol_argv,
     parse_protocol_invocation,
     sanitize_client_filename,
     validate_download_url,
@@ -222,10 +223,19 @@ def handle_native_messaging() -> None:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) > 1 and sys.argv[1].startswith("justpressdownload://"):
+    if any(str(a or "").lstrip().lower().startswith("justpressdownload:") for a in sys.argv[1:]):
         try:
-            target_url, target_title, target_referer = parse_protocol_invocation(sys.argv[1])
-            sys.argv = [sys.argv[0], "--url", target_url, "--title", target_title, "--referer", target_referer]
+            target_url, target_title, target_referer = parse_protocol_argv(sys.argv)
+            sys.argv = [
+                sys.argv[0],
+                "--from-protocol",
+                "--url",
+                target_url,
+                "--title",
+                target_title,
+                "--referer",
+                target_referer,
+            ]
         except (InvalidDownloadUrlError, UnsafePathError):
             sys.exit(1)
 
@@ -260,9 +270,18 @@ if __name__ == "__main__":
                     ok_own, _ = check_local_server_ownership(port=19900, timeout_s=0.5)
                     if ok_own:
                         cli_token = issue_ipc_token("local_cli")
+                        is_proto = "--from-protocol" in sys.argv
                         req = urllib.request.Request(
                             "http://127.0.0.1:19900/api/download",
-                            data=json.dumps({"url": u_val, "title": t_val, "referer": r_val}).encode("utf-8"),
+                            data=json.dumps(
+                                {
+                                    "url": u_val,
+                                    "title": t_val,
+                                    "referer": r_val,
+                                    "auto_start": False,
+                                    "from_protocol": is_proto,
+                                }
+                            ).encode("utf-8"),
                             headers={
                                 "Content-Type": "application/json",
                                 "X-JPD-Token": cli_token,

@@ -5887,7 +5887,7 @@ class IDMGUIApp:
 
         parts = int(payload.get("parts", settings.get_max_connections()))
         title = payload.get("title", "")
-        auto_start = payload.get("auto_start", False)
+        auto_start = False if payload.get("from_protocol") else bool(payload.get("auto_start", False))
         referer = payload.get("referer", "")
         cookie = payload.get("cookie", "")
         user_agent = payload.get("user_agent", "")

@@ -709,33 +709,68 @@ def validate_cli_output_path(raw_output: str) -> str:
     return resolve_safe_output_path(parent, base)
 
 
+_PROTOCOL_FORBIDDEN_RAW_RE = re.compile(r'[\s"\'<>|^`]')
+_BAD_PERCENT_RE = re.compile(r"%(?![0-9A-Fa-f]{2})")
+_ALLOWED_PROTOCOL_QUERY_KEYS: frozenset[str] = frozenset({"url", "title", "referer"})
+
+
 def parse_protocol_invocation(raw_uri: str, *, max_len: int = 2048) -> tuple[str, str, str]:
-    """Parses `justpressdownload://download?url=...&title=...&referer=...` safely."""
+    """Parses `justpressdownload://download?url=...&title=...&referer=...` with strict shell-injection guards."""
     if not isinstance(raw_uri, str) or not raw_uri:
         raise InvalidDownloadUrlError("Empty protocol URI")
     if len(raw_uri) > max_len:
         raise InvalidDownloadUrlError("Protocol URI exceeds maximum length")
     if _CONTROL_CHARS_RE.search(raw_uri) or _BIDI_CHARS_RE.search(raw_uri):
         raise InvalidDownloadUrlError("Protocol URI contains control or bidirectional characters")
+    if _PROTOCOL_FORBIDDEN_RAW_RE.search(raw_uri):
+        raise InvalidDownloadUrlError("Protocol URI contains forbidden whitespace, quotes, or shell metacharacters")
+    if _BAD_PERCENT_RE.search(raw_uri):
+        raise InvalidDownloadUrlError("Malformed percent-encoding in protocol URI")
 
     parsed = urllib.parse.urlsplit(raw_uri)
     if (parsed.scheme or "").lower() != "justpressdownload":
         raise InvalidDownloadUrlError(f"Unexpected protocol scheme: {parsed.scheme!r}")
+    if (parsed.netloc or "").lower() != "download":
+        raise InvalidDownloadUrlError(f"Unexpected protocol authority: {parsed.netloc!r}")
+    if parsed.path not in ("", "/"):
+        raise InvalidDownloadUrlError(f"Unexpected protocol path: {parsed.path!r}")
+    if parsed.fragment:
+        raise InvalidDownloadUrlError("Protocol URI must not include a URL fragment")
+    if not parsed.query:
+        raise InvalidDownloadUrlError("Protocol URI missing query parameters")
 
-    params = urllib.parse.parse_qs(parsed.query, keep_blank_values=False)
-    target_url = validate_download_url((params.get("url") or [""])[0])
-    raw_title = (params.get("title") or [""])[0]
+    try:
+        pairs = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True, strict_parsing=True)
+    except ValueError as exc:
+        raise InvalidDownloadUrlError(f"Malformed protocol query string: {exc}") from exc
+
+    qmap: dict[str, str] = {}
+    for k, v in pairs:
+        if k not in _ALLOWED_PROTOCOL_QUERY_KEYS:
+            raise InvalidDownloadUrlError(f"Unsupported protocol query parameter: {k!r}")
+        if k in qmap:
+            raise InvalidDownloadUrlError(f"Duplicate protocol query parameter: {k!r}")
+        qmap[k] = v
+
+    target_url = validate_download_url(qmap.get("url", ""))
+    raw_title = qmap.get("title", "")
     clean_title = sanitize_client_filename(raw_title, url=target_url) if raw_title else ""
 
-    raw_ref = (params.get("referer") or [""])[0].strip()
+    raw_ref = qmap.get("referer", "").strip()
     clean_ref = ""
     if raw_ref:
-        try:
-            clean_ref = validate_download_url(raw_ref)
-        except InvalidDownloadUrlError:
-            clean_ref = ""
+        clean_ref = validate_download_url(raw_ref)
 
     return target_url, clean_title, clean_ref
+
+
+def parse_protocol_argv(argv: list[str] | tuple[str, ...], *, max_len: int = 2048) -> tuple[str, str, str]:
+    """Enforces exact single-URI CLI invocation `[exe, 'justpressdownload://download?...']`."""
+    if not isinstance(argv, (list, tuple)) or len(argv) != 2:
+        raise InvalidDownloadUrlError(
+            f"Protocol handler requires exactly 1 URI argument (received {len(argv) - 1 if isinstance(argv, (list, tuple)) else 0})"
+        )
+    return parse_protocol_invocation(argv[1], max_len=max_len)
 
 
 def strip_url_for_motw(raw_url: Any) -> str:
