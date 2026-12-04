@@ -4,13 +4,18 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 import re
+import socket
 import socketserver
 import threading
 import time
 from typing import Any, Callable, Optional
 import urllib.parse
 
-from idm_core.browser_ident import is_browser_enabled_in_settings, verify_ipc_token
+from idm_core.browser_ident import (
+    compute_server_ping_proof,
+    is_browser_enabled_in_settings,
+    verify_ipc_token,
+)
 from idm_core.extension_allowlist import (
     get_allowed_chromium_extension_ids,
     is_valid_moz_extension_origin,
@@ -86,11 +91,20 @@ class _TokenBucketLimiter:
             return False
 
 
+class PortInUseError(OSError):
+    """Raised when the configured loopback IPC port is already occupied by another program."""
+
+    def __init__(self, port: int, cause: Optional[BaseException] = None):
+        self.port = int(port)
+        self.cause = cause
+        super().__init__(f"Port {self.port} is in use by another program")
+
+
 class _BoundedThreadingHTTPServer(socketserver.ThreadingMixIn, HTTPServer):
-    """Multi-threaded loopback HTTP server with socket timeout and max concurrent connection cap."""
+    """Multi-threaded loopback HTTP server with exclusive port bind, socket timeout, and max connection cap."""
 
     daemon_threads = True
-    allow_reuse_address = True
+    allow_reuse_address = False
 
     def __init__(
         self,
@@ -105,6 +119,11 @@ class _BoundedThreadingHTTPServer(socketserver.ThreadingMixIn, HTTPServer):
         self._conn_sem = threading.BoundedSemaphore(max(1, int(max_connections)))
         self._request_timeout_s = float(request_timeout_s)
         super().__init__(server_address, RequestHandlerClass)
+
+    def server_bind(self) -> None:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 
     def process_request(self, request: Any, client_address: Any) -> None:
         if not self._conn_sem.acquire(blocking=False):
@@ -285,15 +304,21 @@ class LocalServerHandler(BaseHTTPRequestHandler):
                 lang = settings.get_language()
             except Exception:
                 pass
-            self._write_json(
-                200,
-                {
-                    "status": "ok",
-                    "app": "Just Press Download",
-                    "version": "2.0.0",
-                    "language": lang,
-                },
-            )
+            resp_body: dict[str, Any] = {
+                "status": "ok",
+                "app": "Just Press Download",
+                "version": "2.0.0",
+                "language": lang,
+            }
+            query = urllib.parse.parse_qs(parsed.query)
+            raw_nonce = (query.get("nonce") or [""])[0].strip()
+            if raw_nonce:
+                if not (8 <= len(raw_nonce) <= 128) or not raw_nonce.isalnum():
+                    self._write_json(400, {"status": "error", "code": "invalid_nonce", "message": "Malformed nonce"})
+                    return
+                resp_body["nonce"] = raw_nonce
+                resp_body["proof"] = compute_server_ping_proof(raw_nonce)
+            self._write_json(200, resp_body)
             return
 
         if path == "/api/status":
@@ -453,12 +478,18 @@ class LocalDownloadServer:
         self.on_task_added = on_task_added
         self.server: Optional[_BoundedThreadingHTTPServer] = None
         self.thread: Optional[threading.Thread] = None
+        self.bind_error: Optional[str] = None
+
+    @property
+    def is_running(self) -> bool:
+        return bool(self.server is not None and (self.thread is None or self.thread.is_alive()))
 
     def start(self) -> None:
         class Handler(LocalServerHandler):
             queue = self.queue
             on_task_added = self.on_task_added
 
+        self.bind_error = None
         limiter = _TokenBucketLimiter(rate_per_sec=20.0, burst=30)
         try:
             self.server = _BoundedThreadingHTTPServer(
@@ -466,12 +497,11 @@ class LocalDownloadServer:
                 Handler,
                 rate_limiter=limiter,
             )
-        except OSError:
-            self.server = _BoundedThreadingHTTPServer(
-                (self.host, 0),
-                Handler,
-                rate_limiter=limiter,
-            )
+        except OSError as exc:
+            self.server = None
+            self.thread = None
+            self.bind_error = f"Port {self.port} is in use by another program"
+            raise PortInUseError(self.port, exc) from exc
 
         self.port = self.server.server_port
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)

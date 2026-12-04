@@ -3016,13 +3016,13 @@ class OptionsDialog:
             active = bool(sock_srv is not None and (thr is None or thr.is_alive()))
             return active, port
 
-        # Lightweight loopback probe when opened standalone without app server reference
+        # Lightweight cryptographic ownership probe when opened standalone without app server reference
         try:
-            import socket
-            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-                s.settimeout(0.015)
-                if s.connect_ex(("127.0.0.1", port)) == 0:
-                    return True, port
+            from idm_core.browser_ident import check_local_server_ownership
+
+            verified_own, _ = check_local_server_ownership(port=port, timeout_s=0.1)
+            if verified_own:
+                return True, port
         except Exception:
             pass
         return False, port
@@ -3225,12 +3225,20 @@ class OptionsDialog:
         except Exception:
             dot_cv.create_oval(0, 0, dot_sz - 1, dot_sz - 1, fill=dot_col, outline=dot_col)
 
-        ipc_txt = tr("opt_ipc_active" if ipc_active else "opt_ipc_inactive", port=ipc_port)
+        ipc_bind_error = bool(
+            self._ipc_server is not None and getattr(self._ipc_server, "bind_error", None)
+        )
+        if ipc_bind_error:
+            ipc_txt = tr("opt_ipc_port_in_use", port=ipc_port)
+            ipc_fg = THEME["danger"]
+        else:
+            ipc_txt = tr("opt_ipc_active" if ipc_active else "opt_ipc_inactive", port=ipc_port)
+            ipc_fg = THEME["text_muted"]
         self.lbl_ipc_status = tk.Label(
             ipc_frame,
             text=ipc_txt,
             bg=self._pal["footer"],
-            fg=THEME["text_muted"],
+            fg=ipc_fg,
             font=dialog_font(12, scale=s),
             anchor=tk.W,
         )

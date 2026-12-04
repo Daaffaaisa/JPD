@@ -2,8 +2,101 @@
 const LOCAL_SERVER_URL = "http://127.0.0.1:19900";
 const NATIVE_HOST = "com.justpressdownload.host";
 
-// Cached per-browser HMAC IPC token obtained via Native Messaging handshake
+// Cached per-browser HMAC IPC token & server-ownership proof key obtained via Native Messaging handshake
 let cachedIpcToken = "";
+let cachedProofKeyHex = "";
+
+function generateRandomNonceHex(byteLen = 16) {
+  const arr = new Uint8Array(byteLen);
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    crypto.getRandomValues(arr);
+  } else {
+    for (let i = 0; i < byteLen; i++) arr[i] = Math.floor(Math.random() * 256);
+  }
+  return Array.from(arr).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function hexToUint8Array(hexStr) {
+  const clean = String(hexStr || "").trim();
+  if (!clean || clean.length % 2 !== 0) return new Uint8Array(0);
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < clean.length; i += 2) {
+    out[i / 2] = parseInt(clean.slice(i, i + 2), 16);
+  }
+  return out;
+}
+
+function constantTimeHexEquals(a, b) {
+  const sa = String(a || "").toLowerCase();
+  const sb = String(b || "").toLowerCase();
+  if (sa.length !== 64 || sb.length !== 64) return false;
+  let diff = 0;
+  for (let i = 0; i < 64; i++) {
+    diff |= sa.charCodeAt(i) ^ sb.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+async function computeExpectedServerProofHex(proofKeyHex, nonce) {
+  if (
+    !proofKeyHex ||
+    typeof crypto === "undefined" ||
+    !crypto.subtle ||
+    typeof crypto.subtle.importKey !== "function"
+  ) {
+    return "";
+  }
+  const keyBytes = hexToUint8Array(proofKeyHex);
+  if (keyBytes.length !== 32) return "";
+  const cryptoKey = await crypto.subtle.importKey(
+    "raw",
+    keyBytes,
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const msgBytes = new TextEncoder().encode(`jpd-pong-v1|${nonce}`);
+  const sigBuf = await crypto.subtle.sign("HMAC", cryptoKey, msgBytes);
+  return Array.from(new Uint8Array(sigBuf))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+// Challenges `/api/ping?nonce=<random>` WITHOUT sending X-JPD-Token, Cookie, or URL.
+// Only if the server proves knowledge of `proofKeyHex` over our fresh nonce may any download/cookie be sent!
+async function verifyServerOwnership(proofKeyHex, timeoutMs = 200) {
+  if (!proofKeyHex) {
+    return { verified: false, impostorDetected: false };
+  }
+  const nonce = generateRandomNonceHex(16);
+  const controller = new AbortController();
+  const t = setTimeout(() => controller.abort(), timeoutMs);
+  let resp;
+  try {
+    resp = await fetch(`${LOCAL_SERVER_URL}/api/ping?nonce=${nonce}`, {
+      method: "GET",
+      signal: controller.signal
+    });
+  } catch (netErr) {
+    clearTimeout(t);
+    return { verified: false, impostorDetected: false };
+  }
+  clearTimeout(t);
+  if (!resp || !resp.ok) {
+    return { verified: false, impostorDetected: true };
+  }
+  try {
+    const data = await resp.json();
+    if (!data || data.status !== "ok" || String(data.nonce || "") !== nonce) {
+      return { verified: false, impostorDetected: true };
+    }
+    const expectedHex = await computeExpectedServerProofHex(proofKeyHex, nonce);
+    if (expectedHex && constantTimeHexEquals(data.proof, expectedHex)) {
+      return { verified: true, impostorDetected: false };
+    }
+  } catch (e) {}
+  return { verified: false, impostorDetected: true };
+}
 
 function requestNativeToken(timeoutMs = 200) {
   return new Promise((resolve) => {
@@ -12,7 +105,7 @@ function requestNativeToken(timeoutMs = 200) {
       !chrome.runtime ||
       typeof chrome.runtime.sendNativeMessage !== "function"
     ) {
-      resolve({ token: "", disabled: false });
+      resolve({ token: "", proofKey: "", disabled: false });
       return;
     }
     let settled = false;
@@ -22,28 +115,36 @@ function requestNativeToken(timeoutMs = 200) {
         resolve(val);
       }
     };
-    const t = setTimeout(() => finish({ token: "", disabled: false }), timeoutMs);
+    const t = setTimeout(() => finish({ token: "", proofKey: "", disabled: false }), timeoutMs);
     try {
       chrome.runtime.sendNativeMessage(NATIVE_HOST, { action: "get_token" }, (resp) => {
         clearTimeout(t);
         if (chrome.runtime && chrome.runtime.lastError) {
-          finish({ token: "", disabled: false });
+          finish({ token: "", proofKey: "", disabled: false });
           return;
         }
         if (resp && resp.code === "browser_disabled") {
-          finish({ token: "", disabled: true, error: resp.error || "Browser disabled in Settings" });
+          finish({ token: "", proofKey: "", disabled: true, error: resp.error || "Browser disabled in Settings" });
           return;
         }
-        if (resp && resp.status === "ok" && typeof resp.token === "string" && resp.token) {
+        if (
+          resp &&
+          resp.status === "ok" &&
+          typeof resp.token === "string" &&
+          resp.token &&
+          typeof resp.proofKey === "string" &&
+          resp.proofKey
+        ) {
           cachedIpcToken = resp.token;
-          finish({ token: resp.token, disabled: false });
+          cachedProofKeyHex = resp.proofKey;
+          finish({ token: resp.token, proofKey: resp.proofKey, disabled: false });
           return;
         }
-        finish({ token: "", disabled: false });
+        finish({ token: "", proofKey: "", disabled: false });
       });
     } catch (e) {
       clearTimeout(t);
-      finish({ token: "", disabled: false });
+      finish({ token: "", proofKey: "", disabled: false });
     }
   });
 }
@@ -399,24 +500,58 @@ async function sendDownloadToHost(url, title, autoStart = false, referer = "", c
     reply({ status: "error", error: "Connection to Desktop App timed out. Pastikan JustPressDownload.exe terbuka!" });
   }, 3500);
 
-  if (!cachedIpcToken) {
-    const tokRes = await requestNativeToken(180);
+  if (!cachedIpcToken || !cachedProofKeyHex) {
+    const tokRes = await requestNativeToken(220);
     if (tokRes.disabled) {
       clearTimeout(timer);
       showNotification("Just Press Download (JPD)", "Integrasi untuk browser ini dinonaktifkan di Pengaturan JPD.");
       reply({ status: "error", code: "browser_disabled", error: tokRes.error });
       return;
     }
+    if (!tokRes.token || !tokRes.proofKey) {
+      clearTimeout(timer);
+      showNotification("Just Press Download (JPD)", "Handshake token Native Messaging gagal — menolak mengirim URL/Cookie.");
+      reply({ status: "error", code: "handshake_failed", error: "Native token handshake failed" });
+      return;
+    }
   }
 
   for (let attempt = 0; attempt < 2; attempt++) {
+    // Cryptographic server-ownership check BEFORE transmitting any Cookie, URL, or X-JPD-Token!
+    const own = await verifyServerOwnership(cachedProofKeyHex, 220);
+    if (own.impostorDetected) {
+      if (attempt === 0) {
+        cachedIpcToken = "";
+        cachedProofKeyHex = "";
+        const refreshed = await requestNativeToken(220);
+        if (refreshed.token && refreshed.proofKey) {
+          continue;
+        }
+      }
+      clearTimeout(timer);
+      showNotification(
+        "Just Press Download (JPD)",
+        "Port 19900 sedang dipakai program lain (verifikasi HMAC gagal) — pengiriman Cookie & URL diblokir!"
+      );
+      reply({
+        status: "error",
+        code: "port_in_use_untrusted",
+        error: "Port 19900 is in use by another program (HMAC ownership verification failed)"
+      });
+      return;
+    }
+    if (!own.verified) {
+      // Nothing listening on 19900 (desktop app closed) -> fall through to Native Messaging launch
+      break;
+    }
+
     try {
       const controller = new AbortController();
-      const abortTimeout = setTimeout(() => controller.abort(), 200);
-      const reqHeaders = { "Content-Type": "application/json" };
-      if (cachedIpcToken) {
-        reqHeaders["X-JPD-Token"] = cachedIpcToken;
-      }
+      const abortTimeout = setTimeout(() => controller.abort(), 250);
+      const reqHeaders = {
+        "Content-Type": "application/json",
+        "X-JPD-Token": cachedIpcToken
+      };
 
       const resp = await fetch(`${LOCAL_SERVER_URL}/api/download`, {
         method: "POST",
@@ -435,8 +570,9 @@ async function sendDownloadToHost(url, title, autoStart = false, referer = "", c
       }
       if (resp.status === 401 && attempt === 0) {
         cachedIpcToken = "";
+        cachedProofKeyHex = "";
         const refreshed = await requestNativeToken(250);
-        if (refreshed.token) continue;
+        if (refreshed.token && refreshed.proofKey) continue;
         clearTimeout(timer);
         showNotification("Just Press Download (JPD)", "Token IPC ditolak — muat ulang atau perbarui ekstensi JPD.");
         reply({ status: "error", code: "unauthorized", error: "Update or reload the browser extension" });

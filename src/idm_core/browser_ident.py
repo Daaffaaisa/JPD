@@ -312,6 +312,74 @@ def verify_ipc_token(token: str) -> tuple[bool, str, str]:
     return True, bkey, "ok"
 
 
+def get_server_proof_key_hex() -> str:
+    """Derives the 256-bit hex key used exclusively for `/api/ping?nonce=...` server-ownership proofs."""
+    secret = get_or_create_ipc_secret()
+    return hmac.new(secret, b"jpd-server-proof-v1", hashlib.sha256).hexdigest()
+
+
+def compute_server_ping_proof(nonce: str, proof_key_hex: Optional[str] = None) -> str:
+    """Computes `hex(HMAC-SHA256(proof_key, 'jpd-pong-v1|' + nonce))`."""
+    clean_nonce = (nonce or "").strip()
+    if not (8 <= len(clean_nonce) <= 128) or not clean_nonce.isalnum():
+        raise ValueError("Invalid ping nonce")
+    key_bytes = bytes.fromhex(proof_key_hex or get_server_proof_key_hex())
+    msg = f"jpd-pong-v1|{clean_nonce}".encode("ascii")
+    return hmac.new(key_bytes, msg, hashlib.sha256).hexdigest()
+
+
+def check_local_server_ownership(port: int = 19900, timeout_s: float = 0.5) -> tuple[bool, bool]:
+    """Probes `127.0.0.1:<port>/api/ping?nonce=<random>` without sending any secrets.
+
+    Returns `(verified_our_server, port_occupied_by_other)`:
+    - `(True, False)`  -> genuine Just Press Download server holding matching `ipc_secret.key`.
+    - `(False, True)`  -> ANOTHER program/impostor is listening on `<port>` and failed HMAC proof!
+    - `(False, False)` -> nothing is listening on `<port>` (app is closed).
+    """
+    import json as _json
+    import socket as _socket
+    import urllib.request as _ureq
+
+    nonce = secrets.token_hex(16)
+    url = f"http://127.0.0.1:{int(port)}/api/ping?nonce={nonce}"
+    try:
+        req = _ureq.Request(url, method="GET")
+        with _ureq.urlopen(req, timeout=timeout_s) as resp:
+            if not hasattr(resp, "read"):
+                return False, False
+            if getattr(resp, "status", 200) != 200:
+                return False, True
+            raw = resp.read(8192)
+    except ConnectionRefusedError:
+        return False, False
+    except OSError as exc:
+        # Check if TCP port is actually open (e.g. non-HTTP service or HTTP 4xx/5xx HTTPError)
+        if hasattr(exc, "code"):
+            return False, True
+        try:
+            with _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM) as s:
+                s.settimeout(0.15)
+                if s.connect_ex(("127.0.0.1", int(port))) == 0:
+                    return False, True
+        except Exception:
+            pass
+        return False, False
+
+    try:
+        data = _json.loads(raw.decode("utf-8"))
+        if not isinstance(data, dict) or data.get("status") != "ok":
+            return False, True
+        if str(data.get("nonce") or "") != nonce:
+            return False, True
+        given_proof = str(data.get("proof") or "").strip().lower()
+        expected_proof = compute_server_ping_proof(nonce).lower()
+        if len(given_proof) == 64 and hmac.compare_digest(given_proof.encode("ascii"), expected_proof.encode("ascii")):
+            return True, False
+    except Exception:
+        pass
+    return False, True
+
+
 def is_browser_enabled_in_settings(browser: str, settings_mgr: Any = None) -> bool:
     """Checks whether `browser` is currently enabled in Settings (`OptionsDialog` chips)."""
     bkey = (browser or "unknown").strip().lower()

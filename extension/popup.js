@@ -49,6 +49,8 @@ document.addEventListener("DOMContentLoaded", () => {
       status_connected_http: "Just Press Download (JPD) Terhubung (Port 19900)",
       status_connected_native: "Just Press Download (JPD) Host Terhubung (Native IPC)",
       status_disconnected: "Aplikasi Belum Aktif (Buka Just Press Download)",
+      status_port_in_use: "Port 19900 sedang dipakai program lain",
+      status_browser_disabled: "Integrasi browser ini dinonaktifkan di Pengaturan JPD",
       label_url: "Unduh Tautan Langsung:",
       btn_send: "+ Kirim ke Just Press Download",
       btn_sending: "Mengirim...",
@@ -76,6 +78,8 @@ document.addEventListener("DOMContentLoaded", () => {
       status_connected_http: "Just Press Download (JPD) Connected (Port 19900)",
       status_connected_native: "Just Press Download (JPD) Host Connected (Native IPC)",
       status_disconnected: "Application Offline (Launch Just Press Download)",
+      status_port_in_use: "Port 19900 is in use by another program",
+      status_browser_disabled: "Integration for this browser is disabled in JPD Settings",
       label_url: "Direct Download URL:",
       btn_send: "+ Send to Just Press Download",
       btn_sending: "Sending...",
@@ -445,39 +449,82 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
+  async function verifyPopupPingHmac(proofKeyHex) {
+    const arr = new Uint8Array(16);
+    if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+      crypto.getRandomValues(arr);
+    } else {
+      for (let i = 0; i < 16; i++) arr[i] = Math.floor(Math.random() * 256);
+    }
+    const nonce = Array.from(arr).map((b) => b.toString(16).padStart(2, "0")).join("");
+    const resp = await fetch(`http://127.0.0.1:19900/api/ping?nonce=${nonce}`);
+    if (!resp || !resp.ok) return { ok: false, impostor: true };
+    const data = await resp.json();
+    if (!data || data.status !== "ok") return { ok: false, impostor: true };
+    if (!proofKeyHex || typeof crypto === "undefined" || !crypto.subtle) {
+      return { ok: true, impostor: false, data };
+    }
+    if (String(data.nonce || "") !== nonce || typeof data.proof !== "string" || data.proof.length !== 64) {
+      return { ok: false, impostor: true };
+    }
+    const keyBytes = new Uint8Array(32);
+    for (let i = 0; i < 64; i += 2) keyBytes[i / 2] = parseInt(proofKeyHex.slice(i, i + 2), 16);
+    const key = await crypto.subtle.importKey("raw", keyBytes, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`jpd-pong-v1|${nonce}`));
+    const expected = Array.from(new Uint8Array(sig)).map((b) => b.toString(16).padStart(2, "0")).join("");
+    let diff = 0;
+    const given = data.proof.toLowerCase();
+    for (let i = 0; i < 64; i++) diff |= given.charCodeAt(i) ^ expected.charCodeAt(i);
+    return diff === 0 ? { ok: true, impostor: false, data } : { ok: false, impostor: true };
+  }
+
   function checkStatus() {
-    fetch("http://127.0.0.1:19900/api/ping")
-      .then((r) => r.json())
-      .then((data) => {
-        if (data && data.status === "ok") {
-          setStatus(true, tr("status_connected_http"));
-          let hasManual = false;
-          try { hasManual = localStorage.getItem("jpd_language_manual") === "true"; } catch (e) {}
-          if (!hasManual && data.language && data.language !== currentLang) {
-            currentLang = data.language;
-            try { localStorage.setItem("jpd_language", currentLang); } catch (e) {}
-            if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
-              chrome.storage.local.set({ jpd_language: currentLang });
-            }
-            applyLanguage();
-          }
-        } else {
-          throw new Error("Invalid ping response");
+    if (typeof chrome !== "undefined" && chrome.runtime && typeof chrome.runtime.sendNativeMessage === "function") {
+      chrome.runtime.sendNativeMessage("com.justpressdownload.host", { action: "get_token" }, (nativeResp) => {
+        if (nativeResp && nativeResp.code === "browser_disabled") {
+          setStatus(false, tr("status_browser_disabled"));
+          return;
         }
-      })
-      .catch(() => {
-        if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.sendNativeMessage) {
-          chrome.runtime.sendNativeMessage("com.justpressdownload.host", { action: "ping" }, (response) => {
-            if (!chrome.runtime.lastError && response && response.status === "ok") {
+        const proofKey = (nativeResp && nativeResp.status === "ok" && nativeResp.proofKey) ? nativeResp.proofKey : "";
+        verifyPopupPingHmac(proofKey)
+          .then((res) => {
+            if (res.ok) {
+              setStatus(true, tr("status_connected_http"));
+              let hasManual = false;
+              try { hasManual = localStorage.getItem("jpd_language_manual") === "true"; } catch (e) {}
+              if (!hasManual && res.data && res.data.language && res.data.language !== currentLang) {
+                currentLang = res.data.language;
+                try { localStorage.setItem("jpd_language", currentLang); } catch (e) {}
+                if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
+                  chrome.storage.local.set({ jpd_language: currentLang });
+                }
+                applyLanguage();
+              }
+            } else if (res.impostor) {
+              setStatus(false, tr("status_port_in_use"));
+            } else if (!chrome.runtime.lastError && nativeResp && nativeResp.status === "ok") {
+              setStatus(true, tr("status_connected_native"));
+            } else {
+              setStatus(false, tr("status_disconnected"));
+            }
+          })
+          .catch(() => {
+            if (!chrome.runtime.lastError && nativeResp && nativeResp.status === "ok") {
               setStatus(true, tr("status_connected_native"));
             } else {
               setStatus(false, tr("status_disconnected"));
             }
           });
-        } else {
-          setStatus(false, tr("status_disconnected"));
-        }
       });
+    } else {
+      fetch("http://127.0.0.1:19900/api/ping")
+        .then((r) => r.json())
+        .then((data) => {
+          if (data && data.status === "ok") setStatus(true, tr("status_connected_http"));
+          else setStatus(false, tr("status_disconnected"));
+        })
+        .catch(() => setStatus(false, tr("status_disconnected")));
+    }
   }
 
   downloadBtn.addEventListener("click", () => {
@@ -499,7 +546,7 @@ document.addEventListener("DOMContentLoaded", () => {
           downloadBtn.disabled = false;
           downloadBtnText.textContent = tr("btn_send");
           if (chrome.runtime.lastError || (response && response.status === "error")) {
-            alert(tr("alert_fail"));
+            alert((response && response.error) ? response.error : tr("alert_fail"));
           } else {
             urlInput.value = "";
             alert(tr("alert_success"));
@@ -507,23 +554,9 @@ document.addEventListener("DOMContentLoaded", () => {
         }
       );
     } else {
-      fetch("http://127.0.0.1:19900/api/download", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url: url }),
-      })
-        .then((r) => r.json())
-        .then(() => {
-          downloadBtn.disabled = false;
-          downloadBtnText.textContent = tr("btn_send");
-          urlInput.value = "";
-          alert(tr("alert_success"));
-        })
-        .catch(() => {
-          downloadBtn.disabled = false;
-          downloadBtnText.textContent = tr("btn_send");
-          alert(tr("alert_fail"));
-        });
+      downloadBtn.disabled = false;
+      downloadBtnText.textContent = tr("btn_send");
+      alert(tr("alert_fail"));
     }
   });
 

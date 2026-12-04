@@ -5686,17 +5686,37 @@ class IDMGUIApp:
         self._minimized_to_tray: bool = False
         self._blocking_modal_depth: int = 0
 
-        # Start loopback server for Browser Extension communication
+        # Start loopback server for Browser Extension communication (no silent port fallback!)
+        try:
+            configured_ipc_port = int(os.environ.get("JPD_IPC_PORT") or 19900)
+        except ValueError:
+            configured_ipc_port = 19900
+        self._ipc_port: int = configured_ipc_port
+        self._ipc_bind_failed: bool = False
         self.server = LocalDownloadServer(
             host="127.0.0.1",
-            port=19900,
+            port=configured_ipc_port,
             queue=self.queue,
             on_task_added=self._on_server_task_added,
         )
         try:
             self.server.start()
-        except Exception as e:
-            print("Could not start loopback server:", e)
+        except OSError as e:
+            self._ipc_bind_failed = True
+            logger.error("Port %d is in use by another program (%s)", configured_ipc_port, e)
+
+        def _stop_srv_on_root_destroy(event=None):
+            if event is None or getattr(event, "widget", None) is self.root:
+                if hasattr(self, "server") and self.server:
+                    try:
+                        self.server.stop()
+                    except Exception:
+                        pass
+
+        try:
+            self.root.bind("<Destroy>", _stop_srv_on_root_destroy, add="+")
+        except Exception:
+            pass
 
         self._tick_ui_id: Optional[str] = None
         self._last_search_query: str = ""
@@ -6903,7 +6923,7 @@ class IDMGUIApp:
         )
         self.lbl_status_ipc = tk.Label(
             self.statusbar_container,
-            text=tr("statusbar_ipc"),
+            text="",
             bd=0,
             relief=tk.FLAT,
             anchor=tk.E,
@@ -6913,6 +6933,7 @@ class IDMGUIApp:
             padx=0,
         )
         self.lbl_status_ipc.pack(side=tk.RIGHT)
+        self._sync_ipc_statusbar_label()
 
         self._corrupt_notice_backup: Optional[str] = None
         self.lbl_settings_notice = tk.Label(
@@ -7099,6 +7120,19 @@ class IDMGUIApp:
                 hi = mid - 1
         return best
 
+    def _sync_ipc_statusbar_label(self) -> None:
+        if not hasattr(self, "lbl_status_ipc") or not self.lbl_status_ipc:
+            return
+        port = getattr(self, "_ipc_port", 19900)
+        if getattr(self, "_ipc_bind_failed", False):
+            self.lbl_status_ipc.config(
+                text=tr("statusbar_ipc_in_use", port=port),
+                fg=THEME["danger"],
+            )
+        else:
+            txt = tr("statusbar_ipc") if port == 19900 else f"IPC 127.0.0.1:{port}"
+            self.lbl_status_ipc.config(text=txt, fg=THEME["accent_glow"])
+
     def _reflow_statusbar(self):
         if not hasattr(self, "statusbar_container") or not self.statusbar_container.winfo_exists():
             return
@@ -7119,7 +7153,7 @@ class IDMGUIApp:
                 self._resume_notice_full_text = full_n
                 # Prioritize notice at narrow 640px widths while keeping compact left summary visible
                 min_left_reserve = 96 if cont_w < 760 else 170
-                max_notice_px = max(180, cont_w - ipc_w - set_w - min_left_reserve - 26)
+                max_notice_px = max(120, cont_w - ipc_w - set_w - min_left_reserve - 26)
                 disp_n = self._end_ellipsis_px(full_n, max_notice_px, FONT_SMALL, self.lbl_resume_notice)
                 self.lbl_resume_notice.config(text=disp_n)
                 if hasattr(self, "_resume_notice_tip") and self._resume_notice_tip:
@@ -9943,7 +9977,7 @@ class IDMGUIApp:
             "statusbar_summary_v2", total=len(all_tasks), active=running_count, speed=speed_val_str
         )
         if hasattr(self, "lbl_status_ipc") and self.lbl_status_ipc:
-            self.lbl_status_ipc.config(text=tr("statusbar_ipc"))
+            self._sync_ipc_statusbar_label()
         self._reflow_statusbar()
         ov_res = getattr(self, "_resize_overlay", None)
         if ov_res is not None and ov_res.active:

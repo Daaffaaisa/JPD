@@ -210,13 +210,21 @@ def test_l0b_optional_cookie_user_gesture_and_cookieless_download_node_vm():
     const cancelledIds = [];
     let storageState = { jpd_blacklist_domains: ['excluded.example.com'], jpd_blacklist_pages: [] };
 
+    const bgProofKeyHex = '11'.repeat(32);
     const bgSandbox = {
-      console, URL, Set, Array, Object, String, Boolean, Number, JSON,
+      console, URL, Set, Array, Object, String, Boolean, Number, JSON, parseInt,
+      Uint8Array, TextEncoder, Promise,
+      crypto: require('crypto').webcrypto,
       navigator: { userAgent: 'Mozilla/5.0 TestBrowser' },
       AbortController: class { abort() {} get signal() { return {}; } },
       setTimeout: (fn) => 1,
       clearTimeout: () => {},
       fetch: async (url, opts) => {
+        if (String(url).includes('/api/ping')) {
+          const n = new URL(url).searchParams.get('nonce') || '';
+          const p = require('crypto').createHmac('sha256', Buffer.from(bgProofKeyHex, 'hex')).update('jpd-pong-v1|' + n).digest('hex');
+          return { ok: true, json: async () => ({ status: 'ok', nonce: n, proof: p }) };
+        }
         fetchedPayloads.push(JSON.parse(opts.body));
         return { ok: true, json: async () => ({ taskId: 't-1' }) };
       },
@@ -225,7 +233,7 @@ def test_l0b_optional_cookie_user_gesture_and_cookieless_download_node_vm():
           lastError: null,
           onInstalled: { addListener: () => {} },
           onMessage: { addListener: () => {} },
-          sendNativeMessage: (host, msg, cb) => { if (cb) cb({ status: 'ok', token: 'v1.chrome.1.testmac' }); }
+          sendNativeMessage: (host, msg, cb) => { if (cb) cb({ status: 'ok', token: 'v1.chrome.1.testmac', proofKey: bgProofKeyHex }); }
         },
         storage: {
           local: { get: (keys, cb) => cb(storageState) },
@@ -253,7 +261,7 @@ def test_l0b_optional_cookie_user_gesture_and_cookieless_download_node_vm():
       // Case A: Cookie permission NOT granted -> download MUST still proceed with empty cookie!
       permGranted = false;
       dlListener({ id: 10, url: 'https://portal.example.com/report.pdf', filename: 'report.pdf', referrer: 'https://portal.example.com/' }, () => {});
-      await new Promise((r) => setImmediate(r));
+      await new Promise((r) => setTimeout(r, 40));
       assert.strictEqual(fetchedPayloads.length, 1);
       assert.strictEqual(fetchedPayloads[0].cookie, '');
       assert.strictEqual(cancelledIds.includes(10), true);
@@ -261,13 +269,13 @@ def test_l0b_optional_cookie_user_gesture_and_cookieless_download_node_vm():
       // Case B: Cookie permission GRANTED -> cookies for that origin are attached!
       permGranted = true;
       dlListener({ id: 11, url: 'https://portal.example.com/private.zip', filename: 'private.zip', referrer: 'https://portal.example.com/files' }, () => {});
-      await new Promise((r) => setImmediate(r));
+      await new Promise((r) => setTimeout(r, 40));
       assert.strictEqual(fetchedPayloads.length, 2);
       assert.strictEqual(fetchedPayloads[1].cookie, 'session_id=sec999');
 
       // Case C: Excluded domain -> NOT intercepted!
       dlListener({ id: 12, url: 'https://excluded.example.com/archive.zip', filename: 'archive.zip', referrer: 'https://excluded.example.com/' }, () => {});
-      await new Promise((r) => setImmediate(r));
+      await new Promise((r) => setTimeout(r, 40));
       assert.strictEqual(fetchedPayloads.length, 2);
       assert.strictEqual(cancelledIds.includes(12), false);
 

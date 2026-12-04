@@ -41,7 +41,9 @@ if sys.platform == "win32":
                 pass
 
 from idm_core.browser_ident import (
+    check_local_server_ownership,
     detect_caller_browser,
+    get_server_proof_key_hex,
     is_browser_enabled_in_settings,
     issue_ipc_token,
 )
@@ -114,6 +116,11 @@ def handle_native_messaging() -> None:
         sys.exit(0)
 
     ipc_token = issue_ipc_token(browser_key)
+    proof_key = get_server_proof_key_hex()
+    try:
+        ipc_port = int(os.environ.get("JPD_IPC_PORT") or 19900)
+    except ValueError:
+        ipc_port = 19900
     action = str(payload.get("action") or "download").strip().lower()
 
     if action in ("ping", "get_token"):
@@ -122,8 +129,9 @@ def handle_native_messaging() -> None:
                 "status": "ok",
                 "message": "pong",
                 "token": ipc_token,
+                "proofKey": proof_key,
                 "browser": browser_key,
-                "port": 19900,
+                "port": ipc_port,
             }
         )
         sys.exit(0)
@@ -153,32 +161,45 @@ def handle_native_messaging() -> None:
     clean_payload["url"] = clean_url
     clean_payload["title"] = clean_title
 
+    verified_srv, occupied_by_impostor = check_local_server_ownership(port=ipc_port, timeout_s=0.5)
+    if occupied_by_impostor:
+        _write_native_reply(
+            {
+                "status": "error",
+                "code": "port_in_use_untrusted",
+                "error": f"Port {ipc_port} is in use by another program; refusing to forward credentials.",
+            }
+        )
+        sys.exit(0)
+
     _write_native_reply(
         {
             "status": "ok",
             "message": "Dispatched to JPD",
             "token": ipc_token,
+            "proofKey": proof_key,
             "browser": browser_key,
         }
     )
 
     dispatched = False
-    try:
-        req = urllib.request.Request(
-            "http://127.0.0.1:19900/api/download",
-            data=json.dumps(clean_payload).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "X-JPD-Token": ipc_token,
-            },
-        )
-        with urllib.request.urlopen(req, timeout=1.0) as r:
-            if r.status == 200:
-                dispatched = True
-    except Exception:
-        dispatched = False
+    if verified_srv:
+        try:
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{ipc_port}/api/download",
+                data=json.dumps(clean_payload).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "X-JPD-Token": ipc_token,
+                },
+            )
+            with urllib.request.urlopen(req, timeout=1.0) as r:
+                if r.status == 200:
+                    dispatched = True
+        except Exception:
+            dispatched = False
 
-    if not dispatched:
+    if not dispatched and os.environ.get("JPD_SKIP_AUTO_LAUNCH") != "1" and not os.environ.get("PYTEST_CURRENT_TEST"):
         exe_path = sys.executable if getattr(sys, "frozen", False) else os.path.join(app_dir, "JustPressDownload.exe")
         if not os.path.exists(exe_path):
             cmd = [sys.executable, os.path.abspath(__file__)]
@@ -236,16 +257,18 @@ if __name__ == "__main__":
                                 r_val = validate_download_url(raw_rv)
                             except InvalidDownloadUrlError:
                                 r_val = ""
-                    cli_token = issue_ipc_token("local_cli")
-                    req = urllib.request.Request(
-                        "http://127.0.0.1:19900/api/download",
-                        data=json.dumps({"url": u_val, "title": t_val, "referer": r_val}).encode("utf-8"),
-                        headers={
-                            "Content-Type": "application/json",
-                            "X-JPD-Token": cli_token,
-                        },
-                    )
-                    urllib.request.urlopen(req, timeout=1.0)
+                    ok_own, _ = check_local_server_ownership(port=19900, timeout_s=0.5)
+                    if ok_own:
+                        cli_token = issue_ipc_token("local_cli")
+                        req = urllib.request.Request(
+                            "http://127.0.0.1:19900/api/download",
+                            data=json.dumps({"url": u_val, "title": t_val, "referer": r_val}).encode("utf-8"),
+                            headers={
+                                "Content-Type": "application/json",
+                                "X-JPD-Token": cli_token,
+                            },
+                        )
+                        urllib.request.urlopen(req, timeout=1.0)
                 except Exception:
                     pass
                 sys.exit(0)

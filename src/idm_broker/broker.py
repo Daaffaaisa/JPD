@@ -7,6 +7,7 @@ from typing import Any, BinaryIO, Optional
 
 from idm_core.browser_ident import (
     detect_caller_browser,
+    get_server_proof_key_hex,
     is_browser_enabled_in_settings,
     issue_ipc_token,
 )
@@ -100,6 +101,7 @@ class NativeMessageBroker:
             return {
                 "status": "ok",
                 "token": tok,
+                "proofKey": get_server_proof_key_hex(),
                 "browser": resolved_browser,
                 "port": 19900,
             }
