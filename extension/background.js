@@ -1,4 +1,15 @@
-// JustPressDownload (JPD) Background Service Worker — Minimal File-Download Companion
+// JustPressDownload (JPD) Background Service Worker / Event Page (Chromium MV3 & Firefox MV3)
+if (typeof globalThis !== "undefined" && !globalThis.jpdExt && typeof importScripts === "function") {
+  try {
+    importScripts("compat.js");
+  } catch (e) {}
+}
+
+const _extRaw =
+  (typeof globalThis !== "undefined" && globalThis.jpdExt && globalThis.jpdExt.raw) ||
+  (typeof browser !== "undefined" ? browser : (typeof chrome !== "undefined" ? chrome : null));
+const _jpdExt = (typeof globalThis !== "undefined" && globalThis.jpdExt) || null;
+
 const LOCAL_SERVER_URL = "http://127.0.0.1:19900";
 const NATIVE_HOST = "com.justpressdownload.host";
 
@@ -100,11 +111,10 @@ async function verifyServerOwnership(proofKeyHex, timeoutMs = 200) {
 
 function requestNativeToken(timeoutMs = 200) {
   return new Promise((resolve) => {
-    if (
-      typeof chrome === "undefined" ||
-      !chrome.runtime ||
-      typeof chrome.runtime.sendNativeMessage !== "function"
-    ) {
+    const canSend =
+      (_jpdExt && _extRaw && _extRaw.runtime && typeof _extRaw.runtime.sendNativeMessage === "function") ||
+      (_extRaw && _extRaw.runtime && typeof _extRaw.runtime.sendNativeMessage === "function");
+    if (!canSend) {
       resolve({ token: "", proofKey: "", disabled: false });
       return;
     }
@@ -116,32 +126,40 @@ function requestNativeToken(timeoutMs = 200) {
       }
     };
     const t = setTimeout(() => finish({ token: "", proofKey: "", disabled: false }), timeoutMs);
-    try {
-      chrome.runtime.sendNativeMessage(NATIVE_HOST, { action: "get_token" }, (resp) => {
-        clearTimeout(t);
-        if (chrome.runtime && chrome.runtime.lastError) {
-          finish({ token: "", proofKey: "", disabled: false });
-          return;
-        }
-        if (resp && resp.code === "browser_disabled") {
-          finish({ token: "", proofKey: "", disabled: true, error: resp.error || "Browser disabled in Settings" });
-          return;
-        }
-        if (
-          resp &&
-          resp.status === "ok" &&
-          typeof resp.token === "string" &&
-          resp.token &&
-          typeof resp.proofKey === "string" &&
-          resp.proofKey
-        ) {
-          cachedIpcToken = resp.token;
-          cachedProofKeyHex = resp.proofKey;
-          finish({ token: resp.token, proofKey: resp.proofKey, disabled: false });
-          return;
-        }
+    const onReply = (resp, err) => {
+      clearTimeout(t);
+      if (err) {
         finish({ token: "", proofKey: "", disabled: false });
-      });
+        return;
+      }
+      if (resp && resp.code === "browser_disabled") {
+        finish({ token: "", proofKey: "", disabled: true, error: resp.error || "Browser disabled in Settings" });
+        return;
+      }
+      if (
+        resp &&
+        resp.status === "ok" &&
+        typeof resp.token === "string" &&
+        resp.token &&
+        typeof resp.proofKey === "string" &&
+        resp.proofKey
+      ) {
+        cachedIpcToken = resp.token;
+        cachedProofKeyHex = resp.proofKey;
+        finish({ token: resp.token, proofKey: resp.proofKey, disabled: false });
+        return;
+      }
+      finish({ token: "", proofKey: "", disabled: false });
+    };
+    try {
+      if (_jpdExt) {
+        _jpdExt.sendNativeMessage(NATIVE_HOST, { action: "get_token" }, onReply);
+      } else {
+        _extRaw.runtime.sendNativeMessage(NATIVE_HOST, { action: "get_token" }, (resp) => {
+          const le = _extRaw.runtime && _extRaw.runtime.lastError;
+          onReply(resp, le || null);
+        });
+      }
     } catch (e) {
       clearTimeout(t);
       finish({ token: "", proofKey: "", disabled: false });
@@ -149,7 +167,7 @@ function requestNativeToken(timeoutMs = 200) {
   });
 }
 
-// Cached per-site / per-page download interception exclusions (synced via chrome.storage)
+// Cached per-site / per-page download interception exclusions (synced via extension storage)
 let blockedDomains = [];
 let blockedPages = [];
 
@@ -163,21 +181,23 @@ function syncExclusions(data) {
   }
 }
 
-if (typeof chrome !== "undefined" && chrome.storage) {
-  if (chrome.storage.local && chrome.storage.local.get) {
-    chrome.storage.local.get(["jpd_blacklist_domains", "jpd_blacklist_pages"], (res) => {
-      syncExclusions(res);
-    });
-  }
-  if (chrome.storage.onChanged && chrome.storage.onChanged.addListener) {
-    chrome.storage.onChanged.addListener((changes, areaName) => {
-      if (areaName && areaName !== "local") return;
-      const patch = {};
-      if (changes.jpd_blacklist_domains) patch.jpd_blacklist_domains = changes.jpd_blacklist_domains.newValue || [];
-      if (changes.jpd_blacklist_pages) patch.jpd_blacklist_pages = changes.jpd_blacklist_pages.newValue || [];
-      syncExclusions(patch);
-    });
-  }
+if (_jpdExt) {
+  _jpdExt.storageGet(["jpd_blacklist_domains", "jpd_blacklist_pages"], (res) => {
+    syncExclusions(res);
+  });
+} else if (_extRaw && _extRaw.storage && _extRaw.storage.local && _extRaw.storage.local.get) {
+  _extRaw.storage.local.get(["jpd_blacklist_domains", "jpd_blacklist_pages"], (res) => {
+    syncExclusions(res);
+  });
+}
+if (_extRaw && _extRaw.storage && _extRaw.storage.onChanged && _extRaw.storage.onChanged.addListener) {
+  _extRaw.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName && areaName !== "local") return;
+    const patch = {};
+    if (changes.jpd_blacklist_domains) patch.jpd_blacklist_domains = changes.jpd_blacklist_domains.newValue || [];
+    if (changes.jpd_blacklist_pages) patch.jpd_blacklist_pages = changes.jpd_blacklist_pages.newValue || [];
+    syncExclusions(patch);
+  });
 }
 
 function isUrlOrRefererExcluded(downloadUrl, referrerUrl) {
@@ -208,60 +228,79 @@ function getOriginPattern(rawUrl) {
   return "";
 }
 
-// Read cookies ONLY if the user explicitly granted optional `cookies` + origin permission for this site.
+// Read cookies ONLY if the user explicitly granted optional `cookies` (+ origin) permission for this site.
 // When not granted, immediately invoke callback("") so downloads without cookies continue seamlessly.
 function readAuthorizedCookiesForUrl(downloadUrl, callback) {
   const originPattern = getOriginPattern(downloadUrl);
   if (
     !originPattern ||
-    typeof chrome === "undefined" ||
-    !chrome.permissions ||
-    typeof chrome.permissions.contains !== "function"
+    !_extRaw ||
+    !_extRaw.permissions ||
+    typeof _extRaw.permissions.contains !== "function"
   ) {
     callback("");
     return;
   }
 
-  try {
-    chrome.permissions.contains(
-      { permissions: ["cookies"], origins: [originPattern] },
-      (granted) => {
-        if (
-          (chrome.runtime && chrome.runtime.lastError) ||
-          !granted ||
-          !chrome.cookies ||
-          typeof chrome.cookies.getAll !== "function"
-        ) {
-          callback("");
-          return;
-        }
-        try {
-          chrome.cookies.getAll({ url: downloadUrl }, (cookies) => {
-            if ((chrome.runtime && chrome.runtime.lastError) || !Array.isArray(cookies) || cookies.length === 0) {
-              callback("");
-              return;
-            }
-            const cookieHeader = cookies.map((c) => `${c.name}=${c.value}`).join("; ");
-            callback(cookieHeader);
-          });
-        } catch (err) {
-          callback("");
-        }
+  const onPermChecked = (granted) => {
+    if (!granted || !_extRaw.cookies || typeof _extRaw.cookies.getAll !== "function") {
+      callback("");
+      return;
+    }
+    const onCookies = (cookies) => {
+      if (!Array.isArray(cookies) || cookies.length === 0) {
+        callback("");
+        return;
       }
-    );
+      const cookieHeader = cookies.map((c) => `${c.name}=${c.value}`).join("; ");
+      callback(cookieHeader);
+    };
+    try {
+      if (_jpdExt) {
+        _jpdExt.cookiesGetAll({ url: downloadUrl }, onCookies);
+      } else {
+        _extRaw.cookies.getAll({ url: downloadUrl }, (cookies) => {
+          if (_extRaw.runtime && _extRaw.runtime.lastError) {
+            callback("");
+            return;
+          }
+          onCookies(cookies);
+        });
+      }
+    } catch (err) {
+      callback("");
+    }
+  };
+
+  try {
+    if (_jpdExt) {
+      _jpdExt.permissionsContains({ permissions: ["cookies"], origins: [originPattern] }, onPermChecked);
+    } else {
+      _extRaw.permissions.contains(
+        { permissions: ["cookies"], origins: [originPattern] },
+        (granted) => {
+          onPermChecked(Boolean(granted && !(_extRaw.runtime && _extRaw.runtime.lastError)));
+        }
+      );
+    }
   } catch (err) {
     callback("");
   }
 }
 
-// Setup Context Menu on install (single functional item; no broken page-scraper entry)
-if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onInstalled) {
-  chrome.runtime.onInstalled.addListener(() => {
-    chrome.contextMenus.create({
+// Setup Context Menu on install (single functional item; clears prior IDs safely for Firefox Event Pages)
+if (_extRaw && _extRaw.runtime && _extRaw.runtime.onInstalled) {
+  _extRaw.runtime.onInstalled.addListener(() => {
+    const spec = {
       id: "jpd_download_link",
       title: "Download dengan JPD",
       contexts: ["link", "video", "audio", "image"]
-    });
+    };
+    if (_jpdExt) {
+      _jpdExt.resetContextMenu(spec);
+    } else if (_extRaw.contextMenus && _extRaw.contextMenus.create) {
+      _extRaw.contextMenus.create(spec);
+    }
   });
 }
 
@@ -269,8 +308,8 @@ if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onInstalle
 // Per-tab detected media cache for floating video overlay (`content.js`)
 const tabMedia = {};
 
-if (typeof chrome !== "undefined" && chrome.tabs && chrome.tabs.onRemoved) {
-  chrome.tabs.onRemoved.addListener((tabId) => {
+if (_extRaw && _extRaw.tabs && _extRaw.tabs.onRemoved) {
+  _extRaw.tabs.onRemoved.addListener((tabId) => {
     delete tabMedia[tabId];
   });
 }
@@ -278,8 +317,8 @@ if (typeof chrome !== "undefined" && chrome.tabs && chrome.tabs.onRemoved) {
 const STREAM_EXTS = [".m3u8", ".mpd", ".mp4", ".webm"];
 const IGNORED_REQUEST_TYPES = new Set(["image", "stylesheet", "font", "script", "ping", "csp_report"]);
 
-if (typeof chrome !== "undefined" && chrome.webRequest && chrome.webRequest.onResponseStarted) {
-  chrome.webRequest.onResponseStarted.addListener(
+if (_extRaw && _extRaw.webRequest && _extRaw.webRequest.onResponseStarted) {
+  _extRaw.webRequest.onResponseStarted.addListener(
     (details) => {
       if (details.tabId <= 0 || IGNORED_REQUEST_TYPES.has(details.type)) return;
       const url = details.url;
@@ -315,8 +354,13 @@ if (typeof chrome !== "undefined" && chrome.webRequest && chrome.webRequest.onRe
       const list = tabMedia[details.tabId];
       if (list.length < 5 && !list.some((item) => item.url === url)) {
         list.push({ url, mediaType: lowerUrl.includes(".m3u8") ? "HLS" : "MP4", title: "Media Stream" });
-        if (chrome.tabs && chrome.tabs.sendMessage) {
-          chrome.tabs.sendMessage(details.tabId, { action: "media_detected", url }).catch(() => {});
+        if (_jpdExt) {
+          _jpdExt.sendTabMessage(details.tabId, { action: "media_detected", url });
+        } else if (_extRaw.tabs && _extRaw.tabs.sendMessage) {
+          try {
+            const p = _extRaw.tabs.sendMessage(details.tabId, { action: "media_detected", url });
+            if (p && typeof p.catch === "function") p.catch(() => {});
+          } catch (e) {}
         }
       }
     },
@@ -333,6 +377,87 @@ const INTERCEPT_EXTENSIONS = new Set([
   "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "epub", "csv",
   "jpg", "jpeg", "png", "webp", "gif", "svg", "bmp", "ico", "tif", "tiff", "psd"
 ]);
+
+const INTERCEPT_MIME_TO_EXT = {
+  "application/zip": "zip",
+  "application/x-zip-compressed": "zip",
+  "application/x-rar-compressed": "rar",
+  "application/x-7z-compressed": "7z",
+  "application/gzip": "gz",
+  "application/x-iso9660-image": "iso",
+  "application/pdf": "pdf",
+  "application/x-msdownload": "exe",
+  "application/vnd.microsoft.portable-executable": "exe",
+  "application/x-msi": "msi",
+  "application/vnd.android.package-archive": "apk",
+  "video/mp4": "mp4",
+  "video/x-matroska": "mkv",
+  "video/webm": "webm",
+  "audio/mpeg": "mp3",
+  "audio/flac": "flac"
+};
+
+const SKIP_URL_PREFIXES = [
+  "blob:",
+  "data:",
+  "chrome://",
+  "chrome-extension://",
+  "moz-extension://",
+  "edge://",
+  "brave://",
+  "opera://",
+  "vivaldi://",
+  "about:",
+  "view-source:"
+];
+
+function shouldSkipDownloadUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== "string") return true;
+  const low = rawUrl.trim().toLowerCase();
+  if (!low) return true;
+  return SKIP_URL_PREFIXES.some((pfx) => low.startsWith(pfx));
+}
+
+function extractFilenameAndExt(item, downloadUrl) {
+  let filename = item && item.filename ? String(item.filename).split(/[\\/]/).pop() : "";
+  if (!filename && downloadUrl) {
+    try {
+      const u = new URL(downloadUrl);
+      const rawSeg = (u.pathname || "").split("/").filter(Boolean).pop() || "";
+      if (rawSeg) {
+        try {
+          filename = decodeURIComponent(rawSeg);
+        } catch (e) {
+          filename = rawSeg;
+        }
+      }
+    } catch (e) {}
+  }
+  let ext = filename && filename.includes(".") ? filename.split(".").pop().toLowerCase() : "";
+  if ((!ext || !INTERCEPT_EXTENSIONS.has(ext)) && item && item.mime) {
+    const mimeClean = String(item.mime).split(";")[0].trim().toLowerCase();
+    const mapped = INTERCEPT_MIME_TO_EXT[mimeClean];
+    if (mapped) {
+      ext = mapped;
+      if (!filename) filename = `download.${mapped}`;
+    }
+  }
+  return { filename, ext };
+}
+
+function cancelAndEraseDownload(downloadId) {
+  try {
+    if (_jpdExt) {
+      _jpdExt.downloadsCancel(downloadId, () => {
+        _jpdExt.downloadsErase({ id: downloadId });
+      });
+    } else if (_extRaw && _extRaw.downloads) {
+      _extRaw.downloads.cancel(downloadId, () => {
+        _extRaw.downloads.erase({ id: downloadId });
+      });
+    }
+  } catch (e) {}
+}
 
 function checkDoubleExtension(filename) {
   if (!filename) return { isSuspicious: false, warning: "" };
@@ -359,57 +484,65 @@ function checkDoubleExtension(filename) {
   return { isSuspicious: false, warning: "" };
 }
 
-// Intercept direct file downloads automatically
-if (typeof chrome !== "undefined" && chrome.downloads && chrome.downloads.onDeterminingFilename) {
-  chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
-    if (!item.url || item.url.startsWith("blob:") || item.url.startsWith("data:") || item.url.startsWith("chrome://")) {
-      suggest();
-      return;
-    }
+function handleInterceptedDownloadItem(item) {
+  const downloadUrl = (item && (item.finalUrl || item.url)) || "";
+  if (shouldSkipDownloadUrl(downloadUrl)) {
+    return false;
+  }
+  if (isUrlOrRefererExcluded(downloadUrl, (item && item.referrer) || "")) {
+    return false;
+  }
+  const { filename, ext } = extractFilenameAndExt(item, downloadUrl);
+  if (!ext || !INTERCEPT_EXTENSIONS.has(ext)) {
+    return false;
+  }
 
-    const downloadUrl = item.finalUrl || item.url;
-    if (isUrlOrRefererExcluded(downloadUrl, item.referrer || "")) {
-      suggest();
-      return;
-    }
+  cancelAndEraseDownload(item.id);
+  const sec = checkDoubleExtension(filename);
+  const fileSize = (item.fileSize && item.fileSize > 0) ? item.fileSize : (item.totalBytes || 0);
 
-    const filename = item.filename ? item.filename.split(/[\\/]/).pop() : "";
-    const ext = filename.includes(".") ? filename.split(".").pop().toLowerCase() : "";
+  readAuthorizedCookiesForUrl(downloadUrl, (cookieStr) => {
+    sendDownloadToHost(
+      downloadUrl,
+      filename,
+      false,
+      item.referrer || "",
+      null,
+      sec.isSuspicious,
+      sec.warning,
+      fileSize,
+      cookieStr
+    );
+  });
+  return true;
+}
 
-    if (ext && INTERCEPT_EXTENSIONS.has(ext)) {
-      try {
-        chrome.downloads.cancel(item.id, () => {
-          chrome.downloads.erase({ id: item.id });
-        });
-      } catch (e) {}
-
-      const sec = checkDoubleExtension(filename);
-      const fileSize = (item.fileSize && item.fileSize > 0) ? item.fileSize : (item.totalBytes || 0);
-
-      readAuthorizedCookiesForUrl(downloadUrl, (cookieStr) => {
-        sendDownloadToHost(
-          downloadUrl,
-          filename,
-          false,
-          item.referrer || "",
-          null,
-          sec.isSuspicious,
-          sec.warning,
-          fileSize,
-          cookieStr
-        );
-      });
-      suggest();
-      return true;
-    }
-
+// Intercept direct file downloads automatically:
+// - Chromium MV3: `downloads.onDeterminingFilename` (prevents Save-As prompt early)
+// - Firefox MV3: `downloads.onCreated` (Firefox does not implement `onDeterminingFilename`)
+if (_extRaw && _extRaw.downloads && _extRaw.downloads.onDeterminingFilename) {
+  _extRaw.downloads.onDeterminingFilename.addListener((item, suggest) => {
+    const intercepted = handleInterceptedDownloadItem(item);
     suggest();
+    if (intercepted) return true;
+  });
+} else if (_extRaw && _extRaw.downloads && _extRaw.downloads.onCreated) {
+  const seenDownloadIds = new Set();
+  _extRaw.downloads.onCreated.addListener((item) => {
+    if (!item || typeof item.id === "undefined") return;
+    if (seenDownloadIds.has(item.id)) return;
+    seenDownloadIds.add(item.id);
+    if (seenDownloadIds.size > 200) {
+      const firstKey = seenDownloadIds.values().next().value;
+      seenDownloadIds.delete(firstKey);
+    }
+    handleInterceptedDownloadItem(item);
   });
 }
 
 // Handle Context Menu clicks
-if (typeof chrome !== "undefined" && chrome.contextMenus && chrome.contextMenus.onClicked) {
-  chrome.contextMenus.onClicked.addListener((info, tab) => {
+if (_extRaw && _extRaw.contextMenus && _extRaw.contextMenus.onClicked) {
+  _extRaw.contextMenus.onClicked.addListener((info, tab) => {
     let targetUrl = null;
 
     if (info.linkUrl && info.linkUrl.includes("imgurl=")) {
@@ -437,8 +570,8 @@ if (typeof chrome !== "undefined" && chrome.contextMenus && chrome.contextMenus.
 }
 
 // Handle messages from content script or popup
-if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage) {
-  chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+if (_extRaw && _extRaw.runtime && _extRaw.runtime.onMessage) {
+  _extRaw.runtime.onMessage.addListener((request, sender, sendResponse) => {
     if (request && request.action === "download") {
       const targetUrl = request.url || "";
       readAuthorizedCookiesForUrl(targetUrl, (cookieStr) => {
@@ -596,16 +729,25 @@ async function sendDownloadToHost(url, title, autoStart = false, referer = "", c
   const customUri = `justpressdownload://download?url=${pUrl}&title=${pTitle}&referer=${pReferer}`;
 
   const tryNative = (hostName, onFail) => {
+    const onNativeDone = (response, err) => {
+      if (err) {
+        if (onFail) onFail();
+      } else {
+        clearTimeout(timer);
+        showNotification("Just Press Download (JPD)", `Membuka aplikasi & menyiapkan: ${title || "berkas"}`);
+        reply(response || { status: "ok" });
+      }
+    };
     try {
-      chrome.runtime.sendNativeMessage(hostName, { action: "download", ...payload }, (response) => {
-        if (chrome.runtime.lastError) {
-          if (onFail) onFail();
-        } else {
-          clearTimeout(timer);
-          showNotification("Just Press Download (JPD)", `Membuka aplikasi & menyiapkan: ${title || "berkas"}`);
-          reply(response || { status: "ok" });
-        }
-      });
+      if (_jpdExt) {
+        _jpdExt.sendNativeMessage(hostName, { action: "download", ...payload }, onNativeDone);
+      } else if (_extRaw && _extRaw.runtime && _extRaw.runtime.sendNativeMessage) {
+        _extRaw.runtime.sendNativeMessage(hostName, { action: "download", ...payload }, (response) => {
+          onNativeDone(response, _extRaw.runtime.lastError || null);
+        });
+      } else if (onFail) {
+        onFail();
+      }
     } catch (err) {
       if (onFail) onFail();
     }
@@ -620,12 +762,17 @@ async function sendDownloadToHost(url, title, autoStart = false, referer = "", c
 
 function showNotification(title, message) {
   try {
-    chrome.notifications.create({
-      type: "basic",
-      iconUrl: "images/icon48.png",
-      title: title,
-      message: message,
-      priority: 2
-    });
+    if (_jpdExt) {
+      _jpdExt.createNotification(title, message, "images/icon48.png");
+      return;
+    }
+    if (_extRaw && _extRaw.notifications && _extRaw.notifications.create) {
+      _extRaw.notifications.create({
+        type: "basic",
+        iconUrl: "images/icon48.png",
+        title: title,
+        message: message
+      });
+    }
   } catch (e) {}
 }

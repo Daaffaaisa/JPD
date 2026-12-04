@@ -5,6 +5,37 @@
   if (window.__idm_clone_active) return;
   window.__idm_clone_active = true;
 
+  const _jpdExt = (typeof globalThis !== "undefined" && globalThis.jpdExt) || null;
+  const _extRaw =
+    (_jpdExt && _jpdExt.raw) ||
+    (typeof browser !== "undefined" ? browser : (typeof chrome !== "undefined" ? chrome : null));
+
+  function _extStorageGet(keys, cb) {
+    if (_jpdExt) {
+      _jpdExt.storageGet(keys, cb);
+    } else if (_extRaw && _extRaw.storage && _extRaw.storage.local && _extRaw.storage.local.get) {
+      _extRaw.storage.local.get(keys, cb);
+    }
+  }
+
+  function _extStorageSet(obj) {
+    if (_jpdExt) {
+      _jpdExt.storageSet(obj);
+    } else if (_extRaw && _extRaw.storage && _extRaw.storage.local && _extRaw.storage.local.set) {
+      _extRaw.storage.local.set(obj);
+    }
+  }
+
+  function _extSendMessage(msg, cb) {
+    if (_jpdExt) {
+      _jpdExt.sendMessage(msg, (resp, _err) => {
+        if (cb) cb(resp);
+      });
+    } else if (_extRaw && _extRaw.runtime && _extRaw.runtime.sendMessage) {
+      _extRaw.runtime.sendMessage(msg, cb);
+    }
+  }
+
   let panel = null;
   let activeMediaEl = null;
   let currentTargetUrl = null;
@@ -101,18 +132,18 @@
     if (cachedPages) blockedPages = JSON.parse(cachedPages);
   } catch (e) {}
 
-  if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
-    chrome.storage.local.get(["jpd_blacklist_domains", "jpd_blacklist_pages"], (res) => {
-      if (res && res.jpd_blacklist_domains) {
-        blockedDomains = res.jpd_blacklist_domains;
-        try { localStorage.setItem("jpd_blacklist_domains", JSON.stringify(blockedDomains)); } catch (e) {}
-      }
-      if (res && res.jpd_blacklist_pages) {
-        blockedPages = res.jpd_blacklist_pages;
-        try { localStorage.setItem("jpd_blacklist_pages", JSON.stringify(blockedPages)); } catch (e) {}
-      }
-    });
-    chrome.storage.onChanged.addListener((changes, area) => {
+  _extStorageGet(["jpd_blacklist_domains", "jpd_blacklist_pages"], (res) => {
+    if (res && res.jpd_blacklist_domains) {
+      blockedDomains = res.jpd_blacklist_domains;
+      try { localStorage.setItem("jpd_blacklist_domains", JSON.stringify(blockedDomains)); } catch (e) {}
+    }
+    if (res && res.jpd_blacklist_pages) {
+      blockedPages = res.jpd_blacklist_pages;
+      try { localStorage.setItem("jpd_blacklist_pages", JSON.stringify(blockedPages)); } catch (e) {}
+    }
+  });
+  if (_extRaw && _extRaw.storage && _extRaw.storage.onChanged) {
+    _extRaw.storage.onChanged.addListener((changes, area) => {
       if (area === "local") {
         if (changes.jpd_blacklist_domains) {
           blockedDomains = changes.jpd_blacklist_domains.newValue || [];
@@ -145,15 +176,15 @@
   }
 
   // Live Unblock & Re-appearance Message Listener from Popup
-  if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage) {
-    chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (_extRaw && _extRaw.runtime && _extRaw.runtime.onMessage) {
+    _extRaw.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (msg && msg.action === "jpd_unblock_and_show") {
         try {
           sessionStorage.removeItem("jpd_session_dismissed");
         } catch (e) {}
 
-        if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
-          chrome.storage.local.get(["jpd_blacklist_domains", "jpd_blacklist_pages"], (res) => {
+        if (_extRaw && _extRaw.storage && _extRaw.storage.local) {
+          _extStorageGet(["jpd_blacklist_domains", "jpd_blacklist_pages"], (res) => {
             if (res && res.jpd_blacklist_domains) blockedDomains = res.jpd_blacklist_domains;
             if (res && res.jpd_blacklist_pages) blockedPages = res.jpd_blacklist_pages;
             checkShortsAndVideos();
@@ -256,27 +287,25 @@
   let panelStartTop = 0;
   let hasMoved = false;
 
-  // Asynchronously sync across browser tabs/domains via chrome.storage.local
-  if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
-    chrome.storage.local.get({ jpd_panel_position: null, jpd_panel_corner: preferredCorner, jpd_language: currentLang }, (items) => {
-      if (items && items.jpd_language) {
-        currentLang = items.jpd_language;
-        try { localStorage.setItem("jpd_language", currentLang); } catch (e) {}
-      }
-      if (items && items.jpd_panel_position) {
-        preferredPos = items.jpd_panel_position;
-        try {
-          localStorage.setItem("jpd_panel_position", JSON.stringify(preferredPos));
-        } catch (e) {}
-      } else if (items && items.jpd_panel_corner) {
-        preferredCorner = items.jpd_panel_corner;
-        preferredPos = cornerToPos(preferredCorner);
-        try {
-          localStorage.setItem("jpd_panel_corner", preferredCorner);
-        } catch (e) {}
-      }
-    });
-  }
+  // Asynchronously sync across browser tabs/domains via extension storage
+  _extStorageGet({ jpd_panel_position: null, jpd_panel_corner: preferredCorner, jpd_language: currentLang }, (items) => {
+    if (items && items.jpd_language) {
+      currentLang = items.jpd_language;
+      try { localStorage.setItem("jpd_language", currentLang); } catch (e) {}
+    }
+    if (items && items.jpd_panel_position) {
+      preferredPos = items.jpd_panel_position;
+      try {
+        localStorage.setItem("jpd_panel_position", JSON.stringify(preferredPos));
+      } catch (e) {}
+    } else if (items && items.jpd_panel_corner) {
+      preferredCorner = items.jpd_panel_corner;
+      preferredPos = cornerToPos(preferredCorner);
+      try {
+        localStorage.setItem("jpd_panel_corner", preferredCorner);
+      } catch (e) {}
+    }
+  });
 
   function getClosestCorner(pRect, mRect) {
     const pMidX = pRect.left + pRect.width / 2;
@@ -597,12 +626,10 @@
           localStorage.setItem("jpd_panel_position", JSON.stringify(preferredPos));
           localStorage.setItem("jpd_panel_corner", preferredCorner);
         } catch (e) {}
-        if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
-          chrome.storage.local.set({
-            jpd_panel_position: preferredPos,
-            jpd_panel_corner: preferredCorner
-          });
-        }
+        _extStorageSet({
+          jpd_panel_position: preferredPos,
+          jpd_panel_corner: preferredCorner
+        });
 
         // Apply chosen position exactly where dropped (free-form placement anywhere)
         applyPanelPosition(panel, mRect, preferredPos);
@@ -658,7 +685,7 @@
       if (btnSpan) btnSpan.textContent = tr("sending");
 
       // Directly dispatch download task to Just Press Download desktop app (NO double popups!)
-      chrome.runtime.sendMessage(
+      _extSendMessage(
         {
           action: "download",
           url: targetUrl,
@@ -786,9 +813,7 @@
           if (!blockedPages.includes(cleanUrl)) {
             blockedPages.push(cleanUrl);
             try { localStorage.setItem("jpd_blacklist_pages", JSON.stringify(blockedPages)); } catch (err) {}
-            if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
-              chrome.storage.local.set({ jpd_blacklist_pages: blockedPages });
-            }
+            _extStorageSet({ jpd_blacklist_pages: blockedPages });
           }
           try {
             sessionStorage.setItem("jpd_session_dismissed", "true");
@@ -809,9 +834,7 @@
           if (!blockedDomains.includes(dom)) {
             blockedDomains.push(dom);
             try { localStorage.setItem("jpd_blacklist_domains", JSON.stringify(blockedDomains)); } catch (err) {}
-            if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
-              chrome.storage.local.set({ jpd_blacklist_domains: blockedDomains });
-            }
+            _extStorageSet({ jpd_blacklist_domains: blockedDomains });
           }
           try {
             sessionStorage.setItem("jpd_session_dismissed", "true");
@@ -831,9 +854,7 @@
           e.preventDefault();
           currentLang = "id";
           try { localStorage.setItem("jpd_language", "id"); } catch (err) {}
-          if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
-            chrome.storage.local.set({ jpd_language: "id" });
-          }
+          _extStorageSet({ jpd_language: "id" });
           updatePanelTexts();
         });
       }
@@ -843,9 +864,7 @@
           e.preventDefault();
           currentLang = "en";
           try { localStorage.setItem("jpd_language", "en"); } catch (err) {}
-          if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
-            chrome.storage.local.set({ jpd_language: "en" });
-          }
+          _extStorageSet({ jpd_language: "en" });
           updatePanelTexts();
         });
       }
@@ -1117,7 +1136,7 @@
         }
       }, 3500);
 
-      chrome.runtime.sendMessage(
+      _extSendMessage(
         {
           action: "download",
           url: finalUrl,
@@ -1899,8 +1918,8 @@
   });
 
   // 3. Listener from background network sniffer (HLS/MP4 streams detected)
-  if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage) {
-    chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (_extRaw && _extRaw.runtime && _extRaw.runtime.onMessage) {
+    _extRaw.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (msg && msg.action === "media_detected" && msg.url) {
         if (isFullscreenActive() || isSiteOrPageBlocked()) {
           hidePanelNow();

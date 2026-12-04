@@ -1,5 +1,10 @@
-// Popup script for JPD Integration Module (Dual Language ID & EN, Minimal Permissions)
+// Popup script for JPD Integration Module (Dual Language ID & EN, Chromium & Firefox MV3)
 document.addEventListener("DOMContentLoaded", () => {
+  const _jpdExt = (typeof globalThis !== "undefined" && globalThis.jpdExt) || null;
+  const _extRaw =
+    (_jpdExt && _jpdExt.raw) ||
+    (typeof browser !== "undefined" ? browser : (typeof chrome !== "undefined" ? chrome : null));
+
   const statusDiv = document.getElementById("status");
   const statusText = document.getElementById("status-text") || statusDiv;
   const urlInput = document.getElementById("urlInput");
@@ -49,6 +54,7 @@ document.addEventListener("DOMContentLoaded", () => {
       status_connected_http: "Just Press Download (JPD) Terhubung (Port 19900)",
       status_connected_native: "Just Press Download (JPD) Host Terhubung (Native IPC)",
       status_disconnected: "Aplikasi Belum Aktif (Buka Just Press Download)",
+      status_host_missing: "Native Host Belum Terdaftar — Jalankan register_extension.py / Installer JPD",
       status_port_in_use: "Port 19900 sedang dipakai program lain",
       status_browser_disabled: "Integrasi browser ini dinonaktifkan di Pengaturan JPD",
       label_url: "Unduh Tautan Langsung:",
@@ -78,6 +84,7 @@ document.addEventListener("DOMContentLoaded", () => {
       status_connected_http: "Just Press Download (JPD) Connected (Port 19900)",
       status_connected_native: "Just Press Download (JPD) Host Connected (Native IPC)",
       status_disconnected: "Application Offline (Launch Just Press Download)",
+      status_host_missing: "Native Host Not Registered — Run JPD Installer / register_extension.py",
       status_port_in_use: "Port 19900 is in use by another program",
       status_browser_disabled: "Integration for this browser is disabled in JPD Settings",
       label_url: "Direct Download URL:",
@@ -133,22 +140,27 @@ document.addEventListener("DOMContentLoaded", () => {
   function refreshCookiePermissionState() {
     if (
       !activeOriginPattern ||
-      typeof chrome === "undefined" ||
-      !chrome.permissions ||
-      typeof chrome.permissions.contains !== "function"
+      !_extRaw ||
+      !_extRaw.permissions ||
+      typeof _extRaw.permissions.contains !== "function"
     ) {
       cookiePermissionGranted = false;
       updateCookieAuthUI();
       return;
     }
+    const q = { permissions: ["cookies"], origins: [activeOriginPattern] };
     try {
-      chrome.permissions.contains(
-        { permissions: ["cookies"], origins: [activeOriginPattern] },
-        (granted) => {
-          cookiePermissionGranted = Boolean(granted && !(chrome.runtime && chrome.runtime.lastError));
+      if (_jpdExt) {
+        _jpdExt.permissionsContains(q, (granted) => {
+          cookiePermissionGranted = Boolean(granted);
           updateCookieAuthUI();
-        }
-      );
+        });
+      } else {
+        _extRaw.permissions.contains(q, (granted) => {
+          cookiePermissionGranted = Boolean(granted && !(_extRaw.runtime && _extRaw.runtime.lastError));
+          updateCookieAuthUI();
+        });
+      }
     } catch (e) {
       cookiePermissionGranted = false;
       updateCookieAuthUI();
@@ -170,28 +182,45 @@ document.addEventListener("DOMContentLoaded", () => {
     renderExclusionList();
   }
 
+  function _notifyTabSafe(tabId, msg) {
+    if (!tabId) return;
+    if (_jpdExt) {
+      _jpdExt.sendTabMessage(tabId, msg);
+      return;
+    }
+    if (_extRaw && _extRaw.tabs && _extRaw.tabs.sendMessage) {
+      try {
+        const res = _extRaw.tabs.sendMessage(tabId, msg);
+        if (res && typeof res.catch === "function") res.catch(() => {});
+      } catch (e) {}
+    }
+  }
+
   function setLanguage(lang) {
     currentLang = (lang === "en") ? "en" : "id";
     try { localStorage.setItem("jpd_language", currentLang); } catch (e) {}
     try { localStorage.setItem("jpd_language_manual", "true"); } catch (e) {}
 
-    if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
-      chrome.storage.local.set({ jpd_language: currentLang });
-    }
-
-    if (typeof chrome !== "undefined" && chrome.tabs && chrome.tabs.query) {
-      chrome.tabs.query({}, (tabs) => {
+    if (_jpdExt) {
+      _jpdExt.storageSet({ jpd_language: currentLang });
+      _jpdExt.tabsQuery({}, (tabs) => {
         if (tabs) {
           tabs.forEach((t) => {
-            if (t && t.id && chrome.tabs.sendMessage) {
-              try {
-                const res = chrome.tabs.sendMessage(t.id, { action: "jpd_set_language", language: currentLang });
-                if (res && typeof res.catch === "function") res.catch(() => {});
-              } catch (e) {}
-            }
+            if (t && t.id) _notifyTabSafe(t.id, { action: "jpd_set_language", language: currentLang });
           });
         }
       });
+    } else if (_extRaw && _extRaw.storage && _extRaw.storage.local) {
+      _extRaw.storage.local.set({ jpd_language: currentLang });
+      if (_extRaw.tabs && _extRaw.tabs.query) {
+        _extRaw.tabs.query({}, (tabs) => {
+          if (tabs) {
+            tabs.forEach((t) => {
+              if (t && t.id) _notifyTabSafe(t.id, { action: "jpd_set_language", language: currentLang });
+            });
+          }
+        });
+      }
     }
 
     applyLanguage();
@@ -227,19 +256,21 @@ document.addEventListener("DOMContentLoaded", () => {
       localStorage.setItem("jpd_blacklist_pages", JSON.stringify(blockedPages));
     } catch (e) {}
 
-    if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
-      chrome.storage.local.set({
-        jpd_blacklist_domains: blockedDomains,
-        jpd_blacklist_pages: blockedPages,
-      }, () => {
-        updateSiteToggleUI();
-        renderExclusionList();
-        if (callback) callback();
-      });
-    } else {
+    const payload = {
+      jpd_blacklist_domains: blockedDomains,
+      jpd_blacklist_pages: blockedPages,
+    };
+    const afterSave = () => {
       updateSiteToggleUI();
       renderExclusionList();
       if (callback) callback();
+    };
+    if (_jpdExt) {
+      _jpdExt.storageSet(payload, afterSave);
+    } else if (_extRaw && _extRaw.storage && _extRaw.storage.local) {
+      _extRaw.storage.local.set(payload, afterSave);
+    } else {
+      afterSave();
     }
   }
 
@@ -290,8 +321,8 @@ document.addEventListener("DOMContentLoaded", () => {
         blockedDomains = blockedDomains.filter((d) => d !== dom);
         saveExclusions(() => {
           if (activeDomain && (activeDomain === dom || activeDomain.endsWith("." + dom))) {
-            if (activeTab && activeTab.id && chrome.tabs && chrome.tabs.sendMessage) {
-              try { chrome.tabs.sendMessage(activeTab.id, { action: "jpd_unblock_and_show" }); } catch (e) {}
+            if (activeTab && activeTab.id) {
+              _notifyTabSafe(activeTab.id, { action: "jpd_unblock_and_show" });
             }
           }
         });
@@ -304,8 +335,8 @@ document.addEventListener("DOMContentLoaded", () => {
         blockedPages = blockedPages.filter((p) => p !== pageUrl);
         saveExclusions(() => {
           if (activeCleanUrl && activeCleanUrl.toLowerCase() === pageUrl.toLowerCase()) {
-            if (activeTab && activeTab.id && chrome.tabs && chrome.tabs.sendMessage) {
-              try { chrome.tabs.sendMessage(activeTab.id, { action: "jpd_unblock_and_show" }); } catch (e) {}
+            if (activeTab && activeTab.id) {
+              _notifyTabSafe(activeTab.id, { action: "jpd_unblock_and_show" });
             }
           }
         });
@@ -332,8 +363,8 @@ document.addEventListener("DOMContentLoaded", () => {
           blockedPages = blockedPages.filter((p) => p.toLowerCase() !== activeCleanUrl.toLowerCase());
         }
         saveExclusions(() => {
-          if (activeTab && activeTab.id && chrome.tabs && chrome.tabs.sendMessage) {
-            try { chrome.tabs.sendMessage(activeTab.id, { action: "jpd_unblock_and_show" }); } catch (e) {}
+          if (activeTab && activeTab.id) {
+            _notifyTabSafe(activeTab.id, { action: "jpd_unblock_and_show" });
           }
         });
       } else {
@@ -347,12 +378,11 @@ document.addEventListener("DOMContentLoaded", () => {
 
   function hasOptionalHostPermissions() {
     try {
-      const m =
-        typeof chrome !== "undefined" &&
-        chrome.runtime &&
-        typeof chrome.runtime.getManifest === "function"
-          ? chrome.runtime.getManifest()
-          : null;
+      const m = _jpdExt
+        ? _jpdExt.getManifest()
+        : (_extRaw && _extRaw.runtime && typeof _extRaw.runtime.getManifest === "function"
+          ? _extRaw.runtime.getManifest()
+          : null);
       if (!m) return true;
       return Array.isArray(m.optional_host_permissions) && m.optional_host_permissions.length > 0;
     } catch (e) {
@@ -363,7 +393,7 @@ document.addEventListener("DOMContentLoaded", () => {
   // Synchronous user-gesture handler for optional per-origin cookie permission
   if (includeLoginBtn) {
     includeLoginBtn.addEventListener("click", () => {
-      if (!activeOriginPattern || typeof chrome === "undefined" || !chrome.permissions) {
+      if (!activeOriginPattern || !_extRaw || !_extRaw.permissions) {
         return;
       }
       const useOptOrigins = hasOptionalHostPermissions();
@@ -371,24 +401,30 @@ document.addEventListener("DOMContentLoaded", () => {
         const reqPayload = useOptOrigins
           ? { permissions: ["cookies"], origins: [activeOriginPattern] }
           : { permissions: ["cookies"] };
-        chrome.permissions.request(
-          reqPayload,
-          (granted) => {
-            cookiePermissionGranted = Boolean(granted && !(chrome.runtime && chrome.runtime.lastError));
-            updateCookieAuthUI();
-          }
-        );
-      } else if (typeof chrome.permissions.remove === "function") {
+        const onReqDone = (granted) => {
+          cookiePermissionGranted = Boolean(granted);
+          updateCookieAuthUI();
+        };
+        if (_jpdExt) {
+          _jpdExt.permissionsRequest(reqPayload, onReqDone);
+        } else {
+          _extRaw.permissions.request(reqPayload, (granted) => {
+            onReqDone(Boolean(granted && !(_extRaw.runtime && _extRaw.runtime.lastError)));
+          });
+        }
+      } else if (typeof _extRaw.permissions.remove === "function") {
         const remPayload = useOptOrigins
           ? { origins: [activeOriginPattern] }
           : { permissions: ["cookies"] };
-        chrome.permissions.remove(
-          remPayload,
-          (removed) => {
-            if (removed) cookiePermissionGranted = false;
-            refreshCookiePermissionState();
-          }
-        );
+        const onRemDone = (removed) => {
+          if (removed) cookiePermissionGranted = false;
+          refreshCookiePermissionState();
+        };
+        if (_jpdExt) {
+          _jpdExt.permissionsRemove(remPayload, onRemDone);
+        } else {
+          _extRaw.permissions.remove(remPayload, onRemDone);
+        }
       }
     });
   }
@@ -402,51 +438,60 @@ document.addEventListener("DOMContentLoaded", () => {
     if (cp) blockedPages = JSON.parse(cp);
   } catch (e) {}
 
-  if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
-    chrome.storage.local.get(["jpd_blacklist_domains", "jpd_blacklist_pages"], (res) => {
-      if (res && res.jpd_blacklist_domains) {
-        blockedDomains = res.jpd_blacklist_domains;
-      }
-      if (res && res.jpd_blacklist_pages) {
-        blockedPages = res.jpd_blacklist_pages;
-      }
-      updateSiteToggleUI();
-      renderExclusionList();
-    });
+  const onStorageExclusions = (res) => {
+    if (res && res.jpd_blacklist_domains) {
+      blockedDomains = res.jpd_blacklist_domains;
+    }
+    if (res && res.jpd_blacklist_pages) {
+      blockedPages = res.jpd_blacklist_pages;
+    }
+    updateSiteToggleUI();
+    renderExclusionList();
+  };
+  if (_jpdExt) {
+    _jpdExt.storageGet(["jpd_blacklist_domains", "jpd_blacklist_pages"], onStorageExclusions);
+  } else if (_extRaw && _extRaw.storage && _extRaw.storage.local) {
+    _extRaw.storage.local.get(["jpd_blacklist_domains", "jpd_blacklist_pages"], onStorageExclusions);
   }
 
-  if (typeof chrome !== "undefined" && chrome.tabs && chrome.tabs.query) {
-    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-      if (tabs && tabs[0] && tabs[0].url) {
-        activeTab = tabs[0];
-        try {
-          const u = new URL(activeTab.url);
-          if (u.protocol === "http:" || u.protocol === "https:") {
-            activeDomain = u.hostname.toLowerCase();
-            activeOriginPattern = `${u.protocol}//${u.hostname}/*`;
-            activeCleanUrl = u.origin + u.pathname;
-          } else {
-            activeDomain = "";
-            activeOriginPattern = "";
-          }
-        } catch (e) {
+  const onActiveTab = (tabs) => {
+    if (tabs && tabs[0] && tabs[0].url) {
+      activeTab = tabs[0];
+      try {
+        const u = new URL(activeTab.url);
+        if (u.protocol === "http:" || u.protocol === "https:") {
+          activeDomain = u.hostname.toLowerCase();
+          activeOriginPattern = `${u.protocol}//${u.hostname}/*`;
+          activeCleanUrl = u.origin + u.pathname;
+        } else {
           activeDomain = "";
           activeOriginPattern = "";
         }
+      } catch (e) {
+        activeDomain = "";
+        activeOriginPattern = "";
       }
-      updateSiteToggleUI();
-      refreshCookiePermissionState();
-    });
+    }
+    updateSiteToggleUI();
+    refreshCookiePermissionState();
+  };
+  if (_jpdExt) {
+    _jpdExt.tabsQuery({ active: true, currentWindow: true }, onActiveTab);
+  } else if (_extRaw && _extRaw.tabs && _extRaw.tabs.query) {
+    _extRaw.tabs.query({ active: true, currentWindow: true }, onActiveTab);
   }
 
-  if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
-    chrome.storage.local.get({ jpd_language: currentLang }, (items) => {
-      if (items && items.jpd_language) {
-        currentLang = items.jpd_language;
-        try { localStorage.setItem("jpd_language", currentLang); } catch (e) {}
-        applyLanguage();
-      }
-    });
+  const onLangLoaded = (items) => {
+    if (items && items.jpd_language) {
+      currentLang = items.jpd_language;
+      try { localStorage.setItem("jpd_language", currentLang); } catch (e) {}
+      applyLanguage();
+    }
+  };
+  if (_jpdExt) {
+    _jpdExt.storageGet({ jpd_language: currentLang }, onLangLoaded);
+  } else if (_extRaw && _extRaw.storage && _extRaw.storage.local) {
+    _extRaw.storage.local.get({ jpd_language: currentLang }, onLangLoaded);
   }
 
   if (langBtnId) {
@@ -501,42 +546,58 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   function checkStatus() {
-    if (typeof chrome !== "undefined" && chrome.runtime && typeof chrome.runtime.sendNativeMessage === "function") {
-      chrome.runtime.sendNativeMessage("com.justpressdownload.host", { action: "get_token" }, (nativeResp) => {
-        if (nativeResp && nativeResp.code === "browser_disabled") {
-          setStatus(false, tr("status_browser_disabled"));
-          return;
-        }
-        const proofKey = (nativeResp && nativeResp.status === "ok" && nativeResp.proofKey) ? nativeResp.proofKey : "";
-        verifyPopupPingHmac(proofKey)
-          .then((res) => {
-            if (res.ok) {
-              setStatus(true, tr("status_connected_http"));
-              let hasManual = false;
-              try { hasManual = localStorage.getItem("jpd_language_manual") === "true"; } catch (e) {}
-              if (!hasManual && res.data && res.data.language && res.data.language !== currentLang) {
-                currentLang = res.data.language;
-                try { localStorage.setItem("jpd_language", currentLang); } catch (e) {}
-                if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
-                  chrome.storage.local.set({ jpd_language: currentLang });
-                }
-                applyLanguage();
+    const handleNativeResult = (nativeResp, nativeErr) => {
+      if (nativeResp && nativeResp.code === "browser_disabled") {
+        setStatus(false, tr("status_browser_disabled"));
+        return;
+      }
+      const nativeOk = Boolean(!nativeErr && nativeResp && nativeResp.status === "ok");
+      const errMsg = nativeErr ? String(nativeErr.message || nativeErr) : "";
+      const hostMissing = Boolean(nativeErr && /not found|no such native/i.test(errMsg));
+      const proofKey = (nativeOk && nativeResp.proofKey) ? nativeResp.proofKey : "";
+
+      verifyPopupPingHmac(proofKey)
+        .then((res) => {
+          if (res.ok) {
+            setStatus(true, tr("status_connected_http"));
+            let hasManual = false;
+            try { hasManual = localStorage.getItem("jpd_language_manual") === "true"; } catch (e) {}
+            if (!hasManual && res.data && res.data.language && res.data.language !== currentLang) {
+              currentLang = res.data.language;
+              try { localStorage.setItem("jpd_language", currentLang); } catch (e) {}
+              if (_jpdExt) {
+                _jpdExt.storageSet({ jpd_language: currentLang });
+              } else if (_extRaw && _extRaw.storage && _extRaw.storage.local) {
+                _extRaw.storage.local.set({ jpd_language: currentLang });
               }
-            } else if (res.impostor) {
-              setStatus(false, tr("status_port_in_use"));
-            } else if (!chrome.runtime.lastError && nativeResp && nativeResp.status === "ok") {
-              setStatus(true, tr("status_connected_native"));
-            } else {
-              setStatus(false, tr("status_disconnected"));
+              applyLanguage();
             }
-          })
-          .catch(() => {
-            if (!chrome.runtime.lastError && nativeResp && nativeResp.status === "ok") {
-              setStatus(true, tr("status_connected_native"));
-            } else {
-              setStatus(false, tr("status_disconnected"));
-            }
-          });
+          } else if (res.impostor) {
+            setStatus(false, tr("status_port_in_use"));
+          } else if (nativeOk) {
+            setStatus(true, tr("status_connected_native"));
+          } else if (hostMissing) {
+            setStatus(false, tr("status_host_missing"));
+          } else {
+            setStatus(false, tr("status_disconnected"));
+          }
+        })
+        .catch(() => {
+          if (nativeOk) {
+            setStatus(true, tr("status_connected_native"));
+          } else if (hostMissing) {
+            setStatus(false, tr("status_host_missing"));
+          } else {
+            setStatus(false, tr("status_disconnected"));
+          }
+        });
+    };
+
+    if (_jpdExt && _extRaw && _extRaw.runtime && typeof _extRaw.runtime.sendNativeMessage === "function") {
+      _jpdExt.sendNativeMessage("com.justpressdownload.host", { action: "get_token" }, handleNativeResult);
+    } else if (_extRaw && _extRaw.runtime && typeof _extRaw.runtime.sendNativeMessage === "function") {
+      _extRaw.runtime.sendNativeMessage("com.justpressdownload.host", { action: "get_token" }, (nativeResp) => {
+        handleNativeResult(nativeResp, _extRaw.runtime.lastError || null);
       });
     } else {
       fetch("http://127.0.0.1:19900/api/ping")
@@ -561,19 +622,22 @@ document.addEventListener("DOMContentLoaded", () => {
     downloadBtn.disabled = true;
 
     const referer = activeTab && activeTab.url ? activeTab.url : "";
-    if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.sendMessage) {
-      chrome.runtime.sendMessage(
+    const onDispatchDone = (response, err) => {
+      downloadBtn.disabled = false;
+      downloadBtnText.textContent = tr("btn_send");
+      if (err || (response && response.status === "error")) {
+        alert((response && response.error) ? response.error : tr("alert_fail"));
+      } else {
+        urlInput.value = "";
+        alert(tr("alert_success"));
+      }
+    };
+    if (_jpdExt && _extRaw && _extRaw.runtime && _extRaw.runtime.sendMessage) {
+      _jpdExt.sendMessage({ action: "download", url: url, referer: referer }, onDispatchDone);
+    } else if (_extRaw && _extRaw.runtime && _extRaw.runtime.sendMessage) {
+      _extRaw.runtime.sendMessage(
         { action: "download", url: url, referer: referer },
-        (response) => {
-          downloadBtn.disabled = false;
-          downloadBtnText.textContent = tr("btn_send");
-          if (chrome.runtime.lastError || (response && response.status === "error")) {
-            alert((response && response.error) ? response.error : tr("alert_fail"));
-          } else {
-            urlInput.value = "";
-            alert(tr("alert_success"));
-          }
-        }
+        (response) => onDispatchDone(response, _extRaw.runtime.lastError || null)
       );
     } else {
       downloadBtn.disabled = false;
