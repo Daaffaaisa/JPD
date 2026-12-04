@@ -429,6 +429,34 @@ class LocalServerHandler(BaseHTTPRequestHandler):
         try:
             from idm_gui.settings import settings
 
+            referer_raw = str(payload.get("referer") or "")
+            auto_intercept = bool(payload.get("auto_intercept", False))
+            is_excluded = settings.is_url_excluded(url, referer_raw)
+            if auto_intercept and is_excluded:
+                self._write_json(
+                    403,
+                    {
+                        "status": "ignored",
+                        "code": "site_excluded",
+                        "message": "URL or referer matches configured site exceptions",
+                        "fileTypes": settings.get_file_types(),
+                        "exceptions": settings.get_exceptions(),
+                    },
+                )
+                return
+            if auto_intercept and not settings.matches_file_type(url, clean_title if raw_title else ""):
+                self._write_json(
+                    403,
+                    {
+                        "status": "ignored",
+                        "code": "file_type_not_matched",
+                        "message": "File extension does not match configured auto-intercept file types",
+                        "fileTypes": settings.get_file_types(),
+                        "exceptions": settings.get_exceptions(),
+                    },
+                )
+                return
+
             cat_dir = settings.get_category_path(category)
             out_path = resolve_safe_output_path(cat_dir, clean_title)
         except UnsafePathError as exc:
@@ -441,6 +469,8 @@ class LocalServerHandler(BaseHTTPRequestHandler):
         clean_payload["category"] = category
         clean_payload["title"] = clean_title if raw_title else ""
         clean_payload["caller_browser"] = caller_browser
+        if is_excluded and not auto_intercept:
+            clean_payload["auto_start"] = False
         if is_susp:
             clean_payload["is_suspicious"] = True
             clean_payload["security_reason_code"] = sec_code
@@ -456,7 +486,15 @@ class LocalServerHandler(BaseHTTPRequestHandler):
             except Exception:
                 pass
 
-        self._write_json(200, {"status": "ok", "taskId": task_id})
+        self._write_json(
+            200,
+            {
+                "status": "ok",
+                "taskId": task_id,
+                "fileTypes": settings.get_file_types(),
+                "exceptions": settings.get_exceptions(),
+            },
+        )
 
     def log_message(self, format: str, *args: Any) -> None:
         pass
@@ -485,9 +523,11 @@ class LocalDownloadServer:
         return bool(self.server is not None and (self.thread is None or self.thread.is_alive()))
 
     def start(self) -> None:
+        _on_task_cb = self.on_task_added
+
         class Handler(LocalServerHandler):
             queue = self.queue
-            on_task_added = self.on_task_added
+            on_task_added = staticmethod(_on_task_cb) if _on_task_cb is not None else None
 
         self.bind_error = None
         limiter = _TokenBucketLimiter(rate_per_sec=20.0, burst=30)

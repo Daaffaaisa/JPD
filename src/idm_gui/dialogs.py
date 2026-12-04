@@ -3452,7 +3452,7 @@ class OptionsDialog:
         self._make_switch_row(card_app.body, tr("opt_row_opaque"), self.cb_opaque_mode_var, card_bg, s, row_height_px=35)
 
         # --- Right Bottom: BROWSER AND CLIPBOARD ---
-        self._make_section_header(col_r, "opt_sec_browser_clipboard", bg=bg, scale=s, not_active=True)
+        self._make_section_header(col_r, "opt_sec_browser_clipboard", bg=bg, scale=s)
         card_browser = GlassCardBox(col_r, padx=2, pady=4, radius=14, parent_bg=bg, min_height=110)
         card_browser.pack(fill=tk.X)
 
@@ -3510,8 +3510,6 @@ class OptionsDialog:
             self.cb_clipboard_var,
             card_bg,
             s,
-            not_active=True,
-            dimmed=True,
             wrap_px=scale_px(178, scale=s),
             row_height_px=40,
         )
@@ -3520,14 +3518,9 @@ class OptionsDialog:
         tab = tk.Frame(self.tab_content, bg=bg)
         self._tab_frames["file_types"] = tab
 
-        self._make_section_header(tab, "opt_sec_ext_autostart", bg=bg, scale=s, not_active=True)
+        self._make_section_header(tab, "opt_sec_ext_autostart", bg=bg, scale=s)
 
-        default_exts = (
-            "3GP 7Z AAC ACE AIF ARJ ASF AVI BIN BZ2 EXE GZ GZIP IMG ISO LZH "
-            "M4A M4V MKV MOV MP3 MP4 MPA MPE MPEG MPG MSI MSU OGG OGV PDF "
-            "PLJ PPS PPT PPTX QT R0* R1* RA RAR RPM SEA SIT SITX TAR TIF TIFF "
-            "TXT WAV WMA WMV Z ZIP"
-        )
+        default_exts = getattr(self.sm, "DEFAULT_FILE_TYPES", "")
         exts_val = str(self.sm.data.get("file_types", default_exts) or "")
         self.exts_var = tk.StringVar(value=exts_val)
         self.exts_box = GlassTextAreaBox(
@@ -3537,7 +3530,7 @@ class OptionsDialog:
             font=dialog_font(12, mono=True, scale=s),
             fill_hex=composite_rgba_hex((0, 0, 0, 52), bg),
             border_hex=self._pal["card_border"],
-            fg=THEME["text_muted"],
+            fg=THEME["text_primary"],
             parent_bg=bg,
             padx_px=14,
             pady_px=12,
@@ -3557,7 +3550,7 @@ class OptionsDialog:
             anchor=tk.W,
         ).pack(anchor=tk.W, pady=(scale_px(6, scale=s), scale_px(12, scale=s)))
 
-        self._make_section_header(tab, "opt_sec_site_exceptions", bg=bg, scale=s, not_active=True)
+        self._make_section_header(tab, "opt_sec_site_exceptions", bg=bg, scale=s)
 
         exc_val = str(self.sm.data.get("exceptions", "*.speedtest.net *.fast.com") or "")
         self.exceptions_var = tk.StringVar(value=exc_val)
@@ -3574,7 +3567,7 @@ class OptionsDialog:
         self.exceptions_box.pack(fill=tk.X)
         self.exceptions_entry = self.exceptions_box.entry
         try:
-            self.exceptions_entry.configure(fg=THEME["text_muted"])
+            self.exceptions_entry.configure(fg=THEME["text_primary"])
         except Exception:
             pass
 
@@ -3669,7 +3662,7 @@ class OptionsDialog:
             self._tab_first_focus["save_to"] = first_field
 
         # Temporary folder
-        self._make_section_header(tab, "opt_sec_temp_folder", bg=bg, scale=s, not_active=True)
+        self._make_section_header(tab, "opt_sec_temp_folder", bg=bg, scale=s)
         card_temp = GlassCardBox(tab, padx=2, pady=4, radius=14, parent_bg=bg, fixed_height=42)
         card_temp.pack(fill=tk.X)
 
@@ -3716,7 +3709,7 @@ class OptionsDialog:
         tab = tk.Frame(self.tab_content, bg=bg)
         self._tab_frames["connection"] = tab
 
-        self._make_section_header(tab, "opt_sec_conn_type", bg=bg, scale=s, not_active=True)
+        self._make_section_header(tab, "opt_sec_conn_type", bg=bg, scale=s)
 
         conn_types = tr("opt_conn_types")
         if not isinstance(conn_types, (list, tuple)) or len(conn_types) < 3:

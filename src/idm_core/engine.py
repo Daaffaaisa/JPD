@@ -946,13 +946,20 @@ class DownloadEngine:
         return int(info.get("content_length", 0) or 0), bool(info.get("accept_ranges", False))
 
     @staticmethod
-    def part_dir_for_task(output_path: str, task_id: Optional[str]) -> str:
-        out_dir = os.path.dirname(os.path.abspath(output_path))
+    def part_dir_for_task(
+        output_path: str,
+        task_id: Optional[str],
+        temp_dir: Optional[str] = None,
+    ) -> str:
+        if temp_dir and str(temp_dir).strip():
+            base_dir = os.path.abspath(str(temp_dir).strip())
+        else:
+            base_dir = os.path.dirname(os.path.abspath(output_path))
         if task_id:
             safe_tid = re.sub(r"[^A-Za-z0-9_-]", "_", str(task_id))
-            return os.path.join(out_dir, f".jpd_{safe_tid}")
+            return os.path.join(base_dir, f".jpd_{safe_tid}")
         digest = hashlib.sha1(os.path.abspath(output_path).encode("utf-8", errors="ignore")).hexdigest()[:10]
-        return os.path.join(out_dir, f".jpd_direct_{digest}")
+        return os.path.join(base_dir, f".jpd_direct_{digest}")
 
     @staticmethod
     def reconcile_part_file(part_file: str, recorded_bytes: int, max_len: int = 0) -> int:
@@ -1339,10 +1346,16 @@ class DownloadEngine:
         timeout: tuple[float, float] = (8.0, 15.0),
         max_retries: int = 3,
         backoff_factor: float = 0.3,
+        temp_dir: Optional[str] = None,
     ) -> DownloadResult:
         abs_out = os.path.abspath(output_path)
         dest_dir = os.path.dirname(abs_out)
-        parts_dir = (resume_state or {}).get("parts_dir") or self.part_dir_for_task(abs_out, task_id)
+        parts_dir = (resume_state or {}).get("parts_dir") or self.part_dir_for_task(
+            abs_out,
+            task_id,
+            temp_dir=temp_dir,
+        )
+        parts_parent = os.path.dirname(os.path.abspath(parts_dir))
 
         if stop_event and stop_event.is_set():
             prev_dl = int((resume_state or {}).get("bytes_downloaded", 0) or 0)
@@ -1435,6 +1448,14 @@ class DownloadEngine:
                 os.makedirs(_fs_path(dest_dir), exist_ok=True)
             trusted_dest_real = verify_directory_not_reparse(dest_dir)
             resolve_safe_output_path(dest_dir, os.path.basename(abs_out))
+            if os.path.normcase(parts_parent) != os.path.normcase(dest_dir):
+                if not os.path.lexists(_fs_path(parts_parent)):
+                    os.makedirs(_fs_path(parts_parent), exist_ok=True)
+                trusted_parts_root_real = verify_directory_not_reparse(parts_parent)
+            else:
+                trusted_parts_root_real = trusted_dest_real
+            if os.path.lexists(_fs_path(parts_dir)):
+                verify_directory_not_reparse(parts_dir)
             emit_phase("downloading")
 
             stream_part_path = os.path.join(parts_dir, "stream.part")
@@ -1798,6 +1819,8 @@ class DownloadEngine:
                 needed_before_start = max(0, total_size - saved_so_far)
                 try:
                     _check_disk_space(dest_dir, needed_before_start)
+                    if os.path.normcase(parts_parent) != os.path.normcase(dest_dir):
+                        _check_disk_space(parts_parent, needed_before_start)
                 except InsufficientDiskSpaceError as exc:
                     return DownloadResult(
                         success=False,
@@ -1980,7 +2003,10 @@ class DownloadEngine:
                         enc_val = resp_enc or enc_val
                         res_flag = False if compressed else bool(resume_supported_flag or ar_hdr or appending_mode)
                         if stream_total > 0:
-                            _check_disk_space(dest_dir, max(0, stream_total - downloaded))
+                            rem_bytes = max(0, stream_total - downloaded)
+                            _check_disk_space(dest_dir, rem_bytes)
+                            if os.path.normcase(parts_parent) != os.path.normcase(dest_dir):
+                                _check_disk_space(parts_parent, rem_bytes)
 
                         emit_meta({
                             "final_url": active_url,
@@ -1999,7 +2025,7 @@ class DownloadEngine:
                         hook = getattr(self, "_pre_open_hook", None)
                         if callable(hook):
                             hook(stream_part)
-                        verify_directory_not_reparse(dest_dir)
+                        verify_directory_not_reparse(parts_parent)
                         verify_directory_not_reparse(os.path.dirname(os.path.abspath(stream_part)))
                         stream_verify_failed_new = False
                         try:
@@ -2007,8 +2033,8 @@ class DownloadEngine:
                                 try:
                                     verify_open_file_handle(
                                         f,
-                                        trusted_dest_real,
-                                        expected_dir_path=dest_dir,
+                                        trusted_parts_root_real,
+                                        expected_dir_path=parts_parent,
                                         allow_subdir=True,
                                     )
                                 except UnsafePathError:
@@ -2091,7 +2117,39 @@ class DownloadEngine:
                         emit_phase("merging")
                         _check_disk_space(dest_dir, downloaded)
                         verify_directory_not_reparse(dest_dir)
-                        os.replace(fs_stream_part, _fs_path(abs_out))
+                        try:
+                            os.replace(fs_stream_part, _fs_path(abs_out))
+                        except OSError as move_exc:
+                            if move_exc.errno != errno.EXDEV and getattr(move_exc, "winerror", None) != 17:
+                                raise
+                            tid_tag = re.sub(r"[^A-Za-z0-9_-]", "_", str(task_id or "direct"))
+                            move_tmp = os.path.join(dest_dir, f".{os.path.basename(abs_out)}.{tid_tag}.moving.tmp")
+                            fs_move = _fs_path(move_tmp)
+                            try:
+                                verify_directory_not_reparse(dest_dir)
+                                with open(fs_move, "wb") as dst_f:
+                                    verify_open_file_handle(
+                                        dst_f,
+                                        trusted_dest_real,
+                                        expected_dir_path=dest_dir,
+                                        allow_subdir=False,
+                                    )
+                                    with open(fs_stream_part, "rb") as src_f:
+                                        while True:
+                                            buf = src_f.read(self.MERGE_BUFFER_SIZE)
+                                            if not buf:
+                                                break
+                                            dst_f.write(buf)
+                                    dst_f.flush()
+                                    try:
+                                        os.fsync(dst_f.fileno())
+                                    except Exception:
+                                        pass
+                                verify_directory_not_reparse(dest_dir)
+                                os.replace(fs_move, _fs_path(abs_out))
+                            except Exception:
+                                _safe_remove_file(move_tmp)
+                                raise
                         verify_existing_file_in_dir(abs_out, trusted_dest_real, expected_dir_path=dest_dir)
                         apply_mark_of_the_web(
                             abs_out,
@@ -2410,8 +2468,8 @@ class DownloadEngine:
                                 meta_sink=meta_sink,
                                 allow_long_retry_after=(active_workers <= 2),
                                 abort_attempt_event=abort_attempt_event,
-                                trusted_dest_real=trusted_dest_real,
-                                expected_dir_path=dest_dir,
+                                trusted_dest_real=trusted_parts_root_real,
+                                expected_dir_path=parts_parent,
                             )
                             futures.append((idx, f))
                         if batch_start + batch_size < parts_count:

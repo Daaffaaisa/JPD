@@ -199,7 +199,7 @@ def isolate_test_settings(monkeypatch, tmp_path):
         "monitor_clipboard": True,
         "reduced_motion": False,
         "opaque_mode": False,
-        "file_types": "3GP 7Z AAC ACE AIF ARJ ASF AVI BIN BZ2 EXE GZ GZIP IMG ISO LZH M4A M4V MKV MOV MP3 MP4 MPA MPE MPEG MPG MSI MSU OGG OGV PDF PLJ PPS PPT PPTX QT R0* R1* RA RAR RPM SEA SIT SITX TAR TIF TIFF TXT WAV WMA WMV Z ZIP",
+        "file_types": settings.DEFAULT_FILE_TYPES,
         "exceptions": "*.speedtest.net *.fast.com",
         "temp_dir": os.path.join(str(tmp_path), "Temp"),
     })

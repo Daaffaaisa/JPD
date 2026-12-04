@@ -5644,6 +5644,8 @@ class IDMGUIApp:
             ]
             for cname in ("Umum", "Video", "Musik", "Gambar", "Program", "Dokumen", "Berkas Terkompresi"):
                 search_dirs.append(self.settings.get_category_path(cname))
+            if hasattr(self.settings, "get_temp_dir"):
+                search_dirs.append(self.settings.get_temp_dir())
             self.queue.cleanup_orphan_part_dirs(search_dirs)
         except Exception:
             pass
@@ -5847,6 +5849,107 @@ class IDMGUIApp:
         self.root.after(30, self._apply_initial_sash)
         self.root.after_idle(lambda: warm_details_fonts(get_window_dpi(self.root)))
         self._schedule_tick_ui(300)
+
+        # Background clipboard URL watcher (snapshots initial clipboard so pre-existing text never auto-pops)
+        self._clipboard_after_id: Optional[str] = None
+        self._clipboard_poll_interval_ms: int = 1000
+        self._last_clipboard_text: str = self._read_clipboard_text_safe()
+        if hasattr(self.settings, "get_monitor_clipboard") and self.settings.get_monitor_clipboard():
+            self._start_clipboard_monitor()
+
+    def _read_clipboard_text_safe(self) -> str:
+        try:
+            raw = self.root.clipboard_get()
+            return raw.strip() if isinstance(raw, str) else ""
+        except Exception:
+            return ""
+
+    def _start_clipboard_monitor(self) -> None:
+        self._stop_clipboard_monitor()
+        if getattr(self, "_shutting_down", False) or getattr(self, "_is_destroyed", False):
+            return
+        self._last_clipboard_text = self._read_clipboard_text_safe()
+        try:
+            if self.root.winfo_exists():
+                self._clipboard_after_id = self.root.after(
+                    max(50, int(getattr(self, "_clipboard_poll_interval_ms", 1000) or 1000)),
+                    self._poll_clipboard_tick,
+                )
+        except Exception:
+            self._clipboard_after_id = None
+
+    def _stop_clipboard_monitor(self) -> None:
+        aid = getattr(self, "_clipboard_after_id", None)
+        if aid is not None:
+            try:
+                self.root.after_cancel(aid)
+            except Exception:
+                pass
+            self._clipboard_after_id = None
+
+    def _is_clipboard_url_downloadable(self, url: str) -> bool:
+        if self.settings.is_url_excluded(url):
+            return False
+        if self.settings.matches_file_type(url):
+            return True
+        low = url.lower()
+        return any(
+            marker in low
+            for marker in ("youtube.com/watch", "youtu.be/", "vimeo.com/", "tiktok.com/", ".m3u8")
+        )
+
+    def _poll_clipboard_once(self) -> bool:
+        if getattr(self, "_shutting_down", False) or getattr(self, "_is_destroyed", False):
+            return False
+        if not self.settings.get_monitor_clipboard():
+            return False
+        clip = self._read_clipboard_text_safe()
+        if not clip or clip == getattr(self, "_last_clipboard_text", ""):
+            return False
+        self._last_clipboard_text = clip
+        if any(ch in clip for ch in ("\r", "\n", "\t", " ")):
+            return False
+        try:
+            clean_url = validate_download_url(clip)
+        except InvalidDownloadUrlError:
+            return False
+        if not self._is_clipboard_url_downloadable(clean_url):
+            return False
+        existing_add = getattr(self, "_add_url_dialog", None)
+        if existing_add is not None:
+            try:
+                if existing_add.top.winfo_exists():
+                    return False
+            except Exception:
+                self._add_url_dialog = None
+        if getattr(self, "_blocking_modal_depth", 0) > 0:
+            return False
+        self.open_add_url_dialog(prefill_url=clean_url)
+        return True
+
+    def _poll_clipboard_tick(self) -> None:
+        self._clipboard_after_id = None
+        if getattr(self, "_shutting_down", False) or getattr(self, "_is_destroyed", False):
+            return
+        if not self.settings.get_monitor_clipboard():
+            return
+        try:
+            self._poll_clipboard_once()
+        except Exception:
+            pass
+        try:
+            if (
+                not getattr(self, "_shutting_down", False)
+                and not getattr(self, "_is_destroyed", False)
+                and self.root.winfo_exists()
+                and self.settings.get_monitor_clipboard()
+            ):
+                self._clipboard_after_id = self.root.after(
+                    max(50, int(getattr(self, "_clipboard_poll_interval_ms", 1000) or 1000)),
+                    self._poll_clipboard_tick,
+                )
+        except Exception:
+            self._clipboard_after_id = None
 
     def _schedule_tick_ui(self, delay_ms: int = 1000):
         tid_ev = getattr(self, "_tick_ui_id", None)
@@ -8094,6 +8197,12 @@ class IDMGUIApp:
         if target_lang != prev_lang:
             self.apply_language(target_lang)
         self.refresh_theme_surfaces()
+        if hasattr(self.settings, "get_monitor_clipboard"):
+            if self.settings.get_monitor_clipboard():
+                if getattr(self, "_clipboard_after_id", None) is None:
+                    self._start_clipboard_monitor()
+            else:
+                self._stop_clipboard_monitor()
         self._advance_slot_scheduler()
 
     def refresh_theme_surfaces(self):
@@ -8273,8 +8382,16 @@ class IDMGUIApp:
         else:
             self.open_options_dialog()
 
-    def open_add_url_dialog(self):
-        # Auto-detect clipboard URL
+    def open_add_url_dialog(self, prefill_url: Optional[str] = None):
+        if prefill_url is not None:
+            self._add_url_dialog = AddUrlDialog(
+                self.root,
+                on_submit=self._show_download_info_for_url,
+                initial_url=str(prefill_url),
+            )
+            return
+
+        # Auto-detect clipboard URL when user opens Add URL manually
         clipboard_url = ""
         try:
             clip = self.root.clipboard_get().strip()
@@ -8553,6 +8670,10 @@ class IDMGUIApp:
                 if getattr(task, "parts_dir", None):
                     candidate_dirs.add(task.parts_dir)
                 candidate_dirs.add(self.engine.part_dir_for_task(abs_out, task_id))
+                if hasattr(self.settings, "get_temp_dir"):
+                    candidate_dirs.add(
+                        self.engine.part_dir_for_task(abs_out, task_id, temp_dir=self.settings.get_temp_dir())
+                    )
                 for pdir in candidate_dirs:
                     if pdir and os.path.exists(pdir):
                         shutil.rmtree(pdir, ignore_errors=True)
@@ -9177,12 +9298,15 @@ class IDMGUIApp:
                     }
 
                     def _build_ydl_opts(*, continuedl_flag: bool, overwrites_flag: bool, strict_fragments: bool = False) -> dict:
+                        _req_to, _req_retries, _req_bo = _connection_preset_params()
                         return {
                             "outtmpl": os.path.join(out_dir, f"{safe_stem}.%(ext)s"),
                             "http_headers": headers,
                             "continuedl": continuedl_flag,
                             "overwrites": overwrites_flag,
                             "skip_unavailable_fragments": not strict_fragments,
+                            "retries": _req_retries,
+                            "fragment_retries": 0 if strict_fragments else _req_retries,
                             # Prioritize H.264 (avc1) video + AAC (mp4a) audio so video displays perfectly on Windows
                             "format": (
                                 "bestvideo[vcodec^=avc1]+bestaudio[acodec^=mp4a]/"
@@ -9194,7 +9318,7 @@ class IDMGUIApp:
                             "merge_output_format": "mp4",
                             # Version-guarded 4x fragment concurrency (falls back to 1 when yt-dlp is outside tested range)
                             "concurrent_fragment_downloads": frag_concurrency,
-                            "socket_timeout": min(15.0, max(2.0, drain_timeout_s + 1.5)),
+                            "socket_timeout": min(float(_req_to[1]), max(2.0, drain_timeout_s + 1.5)),
                             "buffersize": 1024 * 64,
                             "progress_hooks": [ydl_hook],
                             "postprocessor_hooks": [ydl_pp_hook],
@@ -9368,6 +9492,7 @@ class IDMGUIApp:
                     "probed_at": getattr(task, "probed_at", None),
                 }
                 req_timeout, req_retries, req_backoff = _connection_preset_params()
+                active_temp_dir = self.settings.get_temp_dir() if hasattr(self.settings, "get_temp_dir") else None
                 try:
                     res: DownloadResult = self.engine.download(
                         task.url,
@@ -9387,6 +9512,7 @@ class IDMGUIApp:
                         timeout=req_timeout,
                         max_retries=req_retries,
                         backoff_factor=req_backoff,
+                        temp_dir=active_temp_dir,
                     )
                 except Exception as unexpected_exc:
                     res = DownloadResult(
@@ -10902,7 +11028,7 @@ class IDMGUIApp:
                 self._cancel_details_animations(commit=False)
             except Exception:
                 pass
-        for attr in ("_tick_ui_id", "_complete_wait_after_id", "_resize_glass_sync_id"):
+        for attr in ("_tick_ui_id", "_clipboard_after_id", "_complete_wait_after_id", "_resize_glass_sync_id"):
             aid = getattr(self, attr, None)
             if aid is not None:
                 try:

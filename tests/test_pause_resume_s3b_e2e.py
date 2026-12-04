@@ -301,8 +301,8 @@ def test_s3b_e2e_pause_resume_saves_bytes_toolbar_table_and_details(tmp_path):
         app._tick_ui()
         app.root.update()
 
-        # Verify parts persisted on disk, output not merged yet, and final_url redirect captured
-        expected_pdir = os.path.join(str(tmp_path), f".jpd_{tid}")
+        # Verify parts persisted on disk (inside configured temp_dir since S4), output not merged yet, and final_url redirect captured
+        expected_pdir = os.path.join(settings.get_temp_dir(), f".jpd_{tid}")
         assert task.parts_dir == expected_pdir
         assert os.path.isdir(expected_pdir)
         saved_disk = _dir_size(expected_pdir)

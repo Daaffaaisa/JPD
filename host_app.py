@@ -105,6 +105,15 @@ def main() -> None:
         ipc_port = int(os.environ.get("JPD_IPC_PORT") or 19900)
     except ValueError:
         ipc_port = 19900
+    try:
+        from idm_gui.settings import SettingsManager
+
+        _sm = SettingsManager()
+        synced_file_types = _sm.get_file_types()
+        synced_exceptions = _sm.get_exceptions()
+    except Exception:
+        synced_file_types = ""
+        synced_exceptions = ""
     action = str(payload.get("action") or "download").strip().lower()
 
     if action in ("ping", "get_token"):
@@ -116,6 +125,8 @@ def main() -> None:
                 "proofKey": proof_key,
                 "browser": browser_key,
                 "port": ipc_port,
+                "fileTypes": synced_file_types,
+                "exceptions": synced_exceptions,
             }
         )
         sys.exit(0)

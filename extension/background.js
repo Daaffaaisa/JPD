@@ -17,10 +17,54 @@ const PING_PROOF_TIMEOUT_MS = 1500;
 const IPC_POST_TIMEOUT_MS = 3000;
 const DISPATCH_FALLBACK_TIMEOUT_MS = 8500;
 
-// Cached per-browser HMAC IPC token & server-ownership proof key obtained via Native Messaging handshake
+// Cached per-browser HMAC IPC token, server-ownership proof key, and desktop rules obtained via Native Messaging handshake
 let cachedIpcToken = "";
 let cachedProofKeyHex = "";
 let inFlightTokenPromise = null;
+let syncedFileTypePatterns = null;
+let syncedExceptionPatterns = ["*.speedtest.net", "*.fast.com"];
+
+function parsePatternTokens(raw, stripLeadingDot = false) {
+  if (typeof raw !== "string") return [];
+  return raw
+    .split(/[\s,;]+/)
+    .map((tok) => {
+      let t = String(tok || "").trim().toLowerCase();
+      if (stripLeadingDot) {
+        if (t.startsWith("*.")) t = t.slice(2);
+        else if (t.startsWith(".")) t = t.slice(1);
+      }
+      return t;
+    })
+    .filter(Boolean);
+}
+
+function wildcardMatch(text, pattern) {
+  const s = String(text || "").toLowerCase();
+  const p = String(pattern || "").toLowerCase();
+  if (!p) return false;
+  const escaped = p.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".");
+  try {
+    return new RegExp(`^${escaped}$`, "i").test(s);
+  } catch (e) {
+    return s === p;
+  }
+}
+
+function syncDesktopRules(fileTypesRaw, exceptionsRaw) {
+  const toStore = {};
+  if (typeof fileTypesRaw === "string" && fileTypesRaw.trim().length > 0) {
+    syncedFileTypePatterns = parsePatternTokens(fileTypesRaw, true);
+    toStore.jpd_file_types = fileTypesRaw;
+  }
+  if (typeof exceptionsRaw === "string") {
+    syncedExceptionPatterns = parsePatternTokens(exceptionsRaw, false);
+    toStore.jpd_exceptions = exceptionsRaw;
+  }
+  if (Object.keys(toStore).length > 0 && _jpdExt && typeof _jpdExt.sessionStorageSet === "function") {
+    _jpdExt.sessionStorageSet(toStore);
+  }
+}
 
 function saveSessionHandshake(token, proofKey) {
   cachedIpcToken = token || "";
@@ -43,12 +87,15 @@ function loadSessionHandshake() {
       resolve({ token: "", proofKey: "" });
       return;
     }
-    _jpdExt.sessionStorageGet(["jpd_ipc_token", "jpd_proof_key"], (res) => {
+    _jpdExt.sessionStorageGet(["jpd_ipc_token", "jpd_proof_key", "jpd_file_types", "jpd_exceptions"], (res) => {
       const tok = res && typeof res.jpd_ipc_token === "string" ? res.jpd_ipc_token : "";
       const pk = res && typeof res.jpd_proof_key === "string" ? res.jpd_proof_key : "";
       if (tok && pk) {
         cachedIpcToken = tok;
         cachedProofKeyHex = pk;
+      }
+      if (res && (typeof res.jpd_file_types === "string" || typeof res.jpd_exceptions === "string")) {
+        syncDesktopRules(res.jpd_file_types, res.jpd_exceptions);
       }
       resolve({ token: cachedIpcToken, proofKey: cachedProofKeyHex });
     });
@@ -187,6 +234,7 @@ function requestNativeToken(timeoutMs = NATIVE_TOKEN_TIMEOUT_MS) {
         resp.proofKey
       ) {
         saveSessionHandshake(resp.token, resp.proofKey);
+        syncDesktopRules(resp.fileTypes, resp.exceptions);
         finish({ token: resp.token, proofKey: resp.proofKey, disabled: false });
         return;
       }
@@ -247,18 +295,41 @@ if (_extRaw && _extRaw.storage && _extRaw.storage.onChanged && _extRaw.storage.o
   });
 }
 
+// Restore cached IPC handshake & desktop fileTypes/exceptions on service worker wake
+loadSessionHandshake().catch(() => {});
+
 function isUrlOrRefererExcluded(downloadUrl, referrerUrl) {
   const candidates = [referrerUrl, downloadUrl].filter(Boolean);
   for (const raw of candidates) {
     try {
       const u = new URL(raw);
       const host = (u.hostname || "").toLowerCase();
+      const path = (u.pathname || "").toLowerCase();
+      const hostPath = `${host}${path}`;
       const cleanPage = `${u.origin}${u.pathname}`.toLowerCase();
+      const fullRaw = String(raw).trim().toLowerCase();
       for (const dom of blockedDomains) {
         if (host === dom || host.endsWith("." + dom)) return true;
       }
       for (const page of blockedPages) {
         if (cleanPage === page) return true;
+      }
+      for (const pat of syncedExceptionPatterns) {
+        if (!pat) continue;
+        if (pat.includes("://")) {
+          if (wildcardMatch(fullRaw, pat) || wildcardMatch(cleanPage, pat)) return true;
+        } else if (pat.includes("/")) {
+          if (wildcardMatch(hostPath, pat)) return true;
+          if (pat.startsWith("*.") && wildcardMatch(hostPath, pat.slice(2))) return true;
+        } else {
+          if (wildcardMatch(host, pat)) return true;
+          if (pat.startsWith("*.")) {
+            const apex = pat.slice(2);
+            if (apex && wildcardMatch(host, apex)) return true;
+          } else if (!pat.includes("*") && !pat.includes("?")) {
+            if (host === pat || host.endsWith("." + pat)) return true;
+          }
+        }
       }
     } catch (e) {}
   }
@@ -465,6 +536,15 @@ function shouldSkipDownloadUrl(rawUrl) {
   return SKIP_URL_PREFIXES.some((pfx) => low.startsWith(pfx));
 }
 
+function matchesInterceptExtension(ext) {
+  const clean = String(ext || "").trim().toLowerCase();
+  if (!clean) return false;
+  if (Array.isArray(syncedFileTypePatterns)) {
+    return syncedFileTypePatterns.some((pat) => wildcardMatch(clean, pat));
+  }
+  return INTERCEPT_EXTENSIONS.has(clean) || wildcardMatch(clean, "r0*") || wildcardMatch(clean, "r1*");
+}
+
 function extractFilenameAndExt(item, downloadUrl) {
   let filename = item && item.filename ? String(item.filename).split(/[\\/]/).pop() : "";
   if (!filename && downloadUrl) {
@@ -481,7 +561,7 @@ function extractFilenameAndExt(item, downloadUrl) {
     } catch (e) {}
   }
   let ext = filename && filename.includes(".") ? filename.split(".").pop().toLowerCase() : "";
-  if ((!ext || !INTERCEPT_EXTENSIONS.has(ext)) && item && item.mime) {
+  if ((!ext || !matchesInterceptExtension(ext)) && item && item.mime) {
     const mimeClean = String(item.mime).split(";")[0].trim().toLowerCase();
     const mapped = INTERCEPT_MIME_TO_EXT[mimeClean];
     if (mapped) {
@@ -540,7 +620,7 @@ function handleInterceptedDownloadItem(item) {
     return false;
   }
   const { filename, ext } = extractFilenameAndExt(item, downloadUrl);
-  if (!ext || !INTERCEPT_EXTENSIONS.has(ext)) {
+  if (!ext || !matchesInterceptExtension(ext)) {
     return false;
   }
 
@@ -558,7 +638,8 @@ function handleInterceptedDownloadItem(item) {
       sec.isSuspicious,
       sec.warning,
       fileSize,
-      cookieStr
+      cookieStr,
+      true
     );
   });
   return true;
@@ -646,7 +727,7 @@ if (_extRaw && _extRaw.runtime && _extRaw.runtime.onMessage) {
   });
 }
 
-async function sendDownloadToHost(url, title, autoStart = false, referer = "", callback = null, isSuspicious = false, securityWarning = "", fileSize = 0, cookie = "") {
+async function sendDownloadToHost(url, title, autoStart = false, referer = "", callback = null, isSuspicious = false, securityWarning = "", fileSize = 0, cookie = "", autoIntercept = false) {
   if (typeof autoStart === "function") {
     callback = autoStart;
     autoStart = false;
@@ -660,6 +741,7 @@ async function sendDownloadToHost(url, title, autoStart = false, referer = "", c
     title: title || "media_file",
     parts: 32,
     auto_start: autoStart || false,
+    auto_intercept: Boolean(autoIntercept),
     referer: referer || "",
     is_suspicious: isSuspicious,
     security_warning: securityWarning || "",
@@ -746,6 +828,7 @@ async function sendDownloadToHost(url, title, autoStart = false, referer = "", c
       if (resp.ok) {
         clearTimeout(timer);
         const data = await resp.json();
+        syncDesktopRules(data && data.fileTypes, data && data.exceptions);
         showNotification("Just Press Download (JPD)", `Unduhan dimulai: ${title || url.slice(0, 40)}`);
         reply({ status: "ok", taskId: data.taskId });
         return;
@@ -760,6 +843,16 @@ async function sendDownloadToHost(url, title, autoStart = false, referer = "", c
         return;
       }
       if (resp.status === 403) {
+        let errBody = {};
+        try {
+          errBody = await resp.json();
+        } catch (e) {}
+        if (errBody && (errBody.code === "site_excluded" || errBody.code === "file_type_not_matched")) {
+          syncDesktopRules(errBody.fileTypes, errBody.exceptions);
+          clearTimeout(timer);
+          reply({ status: "ignored", code: errBody.code });
+          return;
+        }
         clearTimeout(timer);
         showNotification("Just Press Download (JPD)", "Permintaan ditolak (browser dinonaktifkan di Pengaturan atau ID ekstensi tidak diizinkan).");
         reply({ status: "error", code: "forbidden", error: "Forbidden by desktop app policy" });
