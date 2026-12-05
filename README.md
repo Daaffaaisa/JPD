@@ -1,114 +1,128 @@
-# Just Press Download — Desktop App & Browser Extension
+# Just Press Download (JPD)
 
-A fast, open-source parallel download manager for Windows equipped with a **Desktop GUI**, **Multi-Browser Extension (Chrome, Edge, Brave, Firefox, Opera)**, and a **Multipart Range Acceleration Engine**.
+A fast, open-source parallel download manager for Windows with multi-browser extension integration, crash-safe resume, and defense-in-depth file & IPC security.
 
----
-
-## Architecture Modules
-
-| Architecture Module | Responsibility & Features |
-|---|---|
-| `jpd_core.engine:DownloadEngine` | HTTP Range probing (`Accept-Ranges: bytes`), multi-part segmented downloading, parallel chunks via `ThreadPoolExecutor`, and atomic byte reassembly. |
-| `jpd_media.parser:StreamParser` | Streaming playlist & manifest parsing (HLS `.m3u8` playlists and MPEG-DASH `.mpd` XML). |
-| `jpd_media.muxer:StreamMuxer` | Transmuxing, segment concatenation, and combining segmented media into continuous containers (`.ts`, `.mp4`). |
-| `jpd_broker.broker:NativeMessageBroker` | Browser integration via WebExtension standard Native Messaging (length-prefixed JSON stdio protocol for Chromium and Firefox). |
-| `jpd_scheduler.queue:DownloadQueue` | Thread-safe task scheduler, priority queue, pause/resume state machine (`QUEUED`, `DOWNLOADING`, `COMPLETED`, `PAUSED`, `FAILED`). |
-| `scripts/register_extension.py` & `manifests/` | Windows Registry integration for Native Messaging host and custom protocol registrations. |
-| `jpd_cli.cli:main` | Command-line interface (`jpd-cli`) with `download`, `stream`, `broker`, and queue control. |
+> **Ringkasan Bahasa Indonesia:** **Just Press Download (JPD)** adalah pengelola unduhan paralel sumber terbuka (MIT) untuk Windows dengan antarmuka desktop gelap modern, akselerasi HTTP Range multi-bagian (hingga 32 koneksi), jeda/lanjutkan tahan macet, integrasi ekstensi multi-browser (Chrome, Edge, Brave, Firefox, Opera), peringatan keamanan berkas dua tingkat, dan *Mark of the Web* (`Zone.Identifier`). Lihat panduan pemasangan ekstensi di [`docs/EXTENSION_INSTALL.md`](docs/EXTENSION_INSTALL.md) dan kebijakan keamanan di [`docs/SECURITY.md`](docs/SECURITY.md).
 
 ---
 
-## Quick Start Guide
+## Screenshots
 
-### 1. Jalankan Desktop GUI
-Cukup klik dua kali berkas:
-```text
-run_gui.bat
-```
-Atau via terminal:
-```bash
-uv run jpd-gui
-```
-Fitur GUI:
-- **Toolbar Kontekstual (ID / EN)**:
-  - `+ Tambah URL` / `+ Add URL` (`Ctrl+N`) — Tooltip: *"Tambah URL Baru (Ctrl+N)"* / *"Add New URL (Ctrl+N)"*
-  - `Jeda` / `Lanjutkan` / `Mulai` / `Coba lagi` (`Pause` / `Resume` / `Start` / `Retry`, pintasan `Space`) — Tooltip kontekstual mencantumkan `(Space)` di kedua bahasa.
-  - `Hapus` / `Remove` (`Del`) — Tooltip: *"Hapus Unduhan Terpilih (Del)"* / *"Delete Selected Download (Del)"*
-  - `Bersihkan selesai (N)` / `Clear finished (N)` — Tooltip: *"Hapus semua unduhan yang selesai dari daftar"* / *"Remove all finished downloads from the list"*
-  - `Mulai semua (N)` / `Start all (N)` — Aktif selama ada tugas berstatus `Queued` (`N > 0`) di seluruh antrean tanpa bergantung pada seleksi baris (`disabled` saat `N = 0`). Seluruh pemicu massal dan otomatis (`Start all (N)`, `Start`/`Resume` pada multi-seleksi `> 1` item, `Start All Queued`, `Resume All` di menu & system tray, impor berkas teks, serta item antrean yang maju otomatis) melewati **Penjadwal Slot Pusat** sesuai setelan **Maks. unduhan bersamaan (mulai massal dan otomatis) / Max simultaneous downloads (batch and automatic starts)** (`1–5`, bawaan `3` di *Settings -> Connection*): slot dipesan secara atomik sebelum *probe*/pekerja dimulai dan dilepas saat selesai, gagal, dijeda (`Paused`), dibatalkan, atau dihapus. Item yang menunggu slot bertooltip *"Menunggu slot kosong"* / *"Waiting for a free slot"*, dan status bar menampilkan *"Memulai K dari N, M menunggu"* / *"Started K of N, M waiting"* yang diperbarui otomatis saat antrean maju. **Aturan aksi eksplisit satu item:** menjalankan `Start`, `Resume`, atau `Retry` secara eksplisit pada **satu** item (maupun *Start download* pada dialog *New download*) selalu langsung dijalankan karena merupakan niat langsung pengguna, dan tetap dihitung sebagai 1 slot terpakai di penjadwal pusat sehingga antrean massal/otomatis menunggu hingga jumlah slot aktif turun di bawah batas. Pada lebar tengah sempit (`< 680 px`, mis. jendela minimum `840x500`), tombol otomatis tampil sebagai ikon kompak sambil mempertahankan tooltip penuh *"Mulai semua unduhan dalam antrean"* / *"Start all queued downloads"*.
-  - Tombol Hamburger (`☰`) — Tooltip: *"Klik kiri: buka/tutup bilah sisi, Klik kanan: menu"* / *"Left click: toggle sidebar, Right click: menu"* (`Pause all`, `Resume all`, `Stop all`).
-- **Tabel Unduhan**: Nama file, Ukuran, Status (dengan tooltip alasan *resume/restart*), Persentase Progress, Transfer Rate (Speed/s), dan URL.
-- **Kategori**: All Downloads, Compressed, Documents, Programs, Video, Music, Pictures, Finished, In Progress, Failed.
-- **Add URL & New Download Dialog**: Input URL dengan clipboard auto-detection, opsi *Start* atau *Download later* (`Queued`), browse lokasi simpan, dan koneksi paralel (8/16/24/32 bagian).
-
-### Pintasan Keyboard & Interaksi Tabel (ID / EN)
-| Tombol / Aksi | Perilaku pada Tabel Unduhan (ID / EN) |
-|---|---|
-| `Space` | `Jeda` / `Lanjutkan` / `Mulai` (`Pause` / `Resume` / `Start`) mengikuti aturan toolbar kontekstual, termasuk seleksi campuran |
-| `Enter` / Klik dua kali (`Completed`) | Membuka berkas hasil unduhan (*Open File*) |
-| `Enter` / Klik dua kali (`Queued`) | Memulai unduhan terpilih (`Mulai` / `Start`) |
-| `Enter` / Klik dua kali (`Paused` / `Failed`) | Melanjutkan atau mencoba ulang unduhan (`Lanjutkan` / `Coba lagi` — `Resume` / `Retry`) |
-| `Enter` / Klik dua kali (`Downloading`) | Membuka atau menutup panel `Details` (tidak membuka folder tujuan) |
-| `Delete` | Menghapus unduhan terpilih dari daftar (`Hapus` / `Remove`) |
-| `Ctrl+A` / `Esc` | Memilih semua baris / menghapus seleksi & menutup panel `Details` |
-| `Ctrl+N` / `Ctrl+,` | Membuka dialog *Unduhan baru* (*New download*) / *Pengaturan* (*Settings*) |
-
-### 2. Pasang Ekstensi Browser (Chrome / Edge / Firefox)
-1. Daftarkan host ke Windows Registry dengan mengklik dua kali:
-   ```text
-   register_browser.bat
-   ```
-2. Buka `chrome://extensions/` atau `edge://extensions/`.
-3. Aktifkan **Developer mode** di pojok kanan atas.
-4. Klik **Load unpacked** dan pilih folder:
-   ```text
-   <repo-root>\dist\extension-chromium
-   ```
-5. Ekstensi aktif dengan tombol melayang *"Download Video"* (Full Edition) dan klik kanan *"Download dengan JPD"*.
+| Main Window | New Download — Program Info Banner | New Download — High-Risk 2-Step Confirmation |
+| :---: | :---: | :---: |
+| ![Main Window](docs/images/main_window.png) | ![Info Tier Banner](docs/images/new_download_info.png) | ![Hard Tier Armed Confirmation](docs/images/new_download_hard.png) |
 
 ---
 
-## CLI Usage
+## Key Features
 
-### 1. Multi-Part Segmented Download (Parallel HTTP Range Chunks)
-```bash
-uv run jpd-cli download https://example.com/largefile.zip -o myfile.zip -p 8
-```
-- `-p, --parts`: Number of concurrent connections/threads (default: 4).
-- Checks whether remote server supports HTTP Range; automatically falls back to single-stream if not supported.
+- **Parallel HTTP Range Engine:** Splits supported downloads into up to 32 concurrent segments with atomic reassembly, automatic single-stream fallback when `Accept-Ranges` is unsupported, and crash-safe pause/resume with ETag / `Last-Modified` validation.
+- **Central Slot Scheduler:** Configurable simultaneous download limit (`1–5`) for queued and batch starts, while explicit single-item starts run immediately.
+- **Multi-Browser Integration:** Companion MV3 extension for **Chrome, Edge, Brave, Firefox, and Opera** in two editions (**Full** and **Store-Safe**), backed by Native Messaging and an authenticated loopback IPC server.
+- **Two-Tier File Security Warnings & MOTW:**
+  - **Info tier** (`.exe`, `.msi`, `.msix`, `.dll`, `.jar`, etc.): subtle single-line notice without blocking normal workflows.
+  - **Hard tier** (scripts/shortcuts such as `.bat`, `.ps1`, `.vbs`, `.lnk`, `.hta`, double extensions like `.pdf.exe`, RTLO/bidi overrides, or trailing dots/spaces): amber warning banner, never auto-started silently, and 2-step confirmation (`Download anyway` / `Open anyway`).
+  - Automatically writes NTFS **Mark of the Web** (`:Zone.Identifier`) with sanitized host/referrer URLs (no query strings or credentials).
+- **Hardened Local IPC:** Loopback-only (`127.0.0.1:19900`, `SO_EXCLUSIVEADDRUSE`), per-browser HMAC tokens (`X-JPD-Token`), cryptographic HMAC server-ownership handshake (`/api/ping?nonce=...`) before transmitting cookies/URLs, strict extension allowlist, and zero CORS/PNA wildcard headers.
+- **Bilingual UI & Accessibility:** Full English and Indonesian UI (`EN`/`ID`), High-DPI aware (100% / 125% / 150%), keyboard navigation, Reduced Motion, and Opaque Mode.
+- **Stream Media Support:** Optional HLS/DASH and `yt-dlp` stream downloading (requires external `ffmpeg` on `PATH` for audio/video muxing).
 
-### 2. Stream Media Download (HLS & MPEG-DASH)
-```bash
-uv run jpd-cli stream https://example.com/live/playlist.m3u8 -o movie.ts
-```
-- Automatically parses all segments from `.m3u8` or `.mpd` manifests.
-- Downloads segments concurrently and concatenates them using `StreamMuxer`.
+### Keyboard Shortcuts
 
-### 3. Native Messaging Broker Mode (For Browser Extensions)
-```bash
-uv run jpd-cli broker
-```
-- Runs in stdio mode listening for binary length-prefixed JSON packets from Chrome, Edge, or Firefox.
-
-### 4. Register Browser Integration
-```bash
-uv run python scripts/register_extension.py
-```
-- Registers `com.justpressdownload.host` in Windows Registry (`HKCU\Software\Google\Chrome\NativeMessagingHosts`, `HKCU\Software\Microsoft\Edge\NativeMessagingHosts`, `HKCU\Software\BraveSoftware\Brave-Browser\NativeMessagingHosts`, `HKCU\Software\Vivaldi\NativeMessagingHosts`, and `HKCU\Software\Mozilla\NativeMessagingHosts`).
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl+N` | Open **Add URL** dialog |
+| `Ctrl+,` | Open **Settings** |
+| `Space` | Start / Pause / Resume / Retry selected download(s) |
+| `Enter` / Double-click | Open completed file, start queued, resume paused/failed, or toggle Details while downloading |
+| `Delete` | Remove selected download(s) |
+| `Ctrl+A` / `Esc` | Select all rows / clear selection & close Details panel |
 
 ---
 
-## 🧪 Test-Driven Development (TDD) Verification
+## Installation
 
-All seams were tested red-to-green:
-- `tests/test_download_engine.py`: Unit tests for range probing, multipart chunks, and data integrity against mock HTTP server.
-- `tests/test_stream_media.py`: Unit tests for HLS m3u8 and MPEG-DASH manifest parsing and segment concatenation.
-- `tests/test_native_broker.py`: Unit tests for 32-bit length prefix encoding/decoding and IPC command dispatching.
-- `tests/test_scheduler_queue.py`: Unit tests for priority queueing, task status tracking, and engine integration.
-- `tests/test_integration.py`: End-to-end integration test verifying Browser Command -> Queue -> Engine -> Assembly.
-- `tests/test_cli.py`: CLI parsing and command execution tests.
-- **Verifikasi Klik Nyata Desktop Interaktif (Satu Perintah):**
-  ```powershell
-  uv run python repro_s3b_real_clicks.py
-  ```
-  Lihat panduan lengkap (prasyarat, jaminan keamanan `settings.json` asli, cara membaca laporan, dan checklist uji manual 10 langkah) di [`docs/REPRO_S3B_README.md`](docs/REPRO_S3B_README.md).
+### 1. Desktop App (Windows 10 / 11)
+
+**Option A — Prebuilt Unsigned Binary (`.zip`):**
+1. Download the latest `JustPressDownload-windows-x64.zip` from GitHub Releases.
+2. Extract the archive (keep `JustPressDownload.exe`, `JustPressDownloadHost.exe`, and `_internal/` together).
+3. Run `JustPressDownload.exe`.
+
+**Option B — Run from Source:**
+```powershell
+git clone <REPO_URL>
+cd just-press-download
+python -m venv .venv
+.venv\Scripts\pip install -e .
+.venv\Scripts\python.exe main_app.py
+```
+
+Or launch via the CLI (`jpd-cli`):
+```powershell
+.venv\Scripts\jpd-cli.exe download https://example.com/file.zip -o file.zip -p 8
+```
+
+### 2. Browser Extension (Chrome, Edge, Brave, Firefox, Opera)
+
+Just Press Download ships **two extension editions** built from a single codebase (`extension/`):
+- **Full Edition (`dist/extension-chromium`, `dist/extension-firefox`):** Includes download interception, right-click context menu, and the floating video download button.
+- **Store-Safe Edition (`dist/extension-store-chromium`, `dist/extension-store-firefox`):** Minimal-permission edition designed for official browser web stores (no `<all_urls>` content scripts or `webRequest` sniffer; optional site cookies requested only on user click).
+
+Build the packages and register the Native Messaging host + protocol handler:
+```powershell
+.venv\Scripts\python.exe scripts\build_extensions.py
+.venv\Scripts\python.exe scripts\register_extension.py
+```
+
+For step-by-step browser loading instructions and the automated vs. manual browser verification matrix, see [`docs/EXTENSION_INSTALL.md`](docs/EXTENSION_INSTALL.md).
+
+---
+
+## Known Limitations
+
+- **Windows-only:** Built around Win32 High-DPI, DWM dark titlebars, Windows Registry Native Messaging/protocol registration, and NTFS `:Zone.Identifier` streams.
+- **Unsigned Executables (SmartScreen):** Prebuilt CI release binaries are currently **unsigned**, so Windows Defender SmartScreen may display an *"Unknown publisher"* prompt until open-source code signing (e.g. SignPath Foundation) is enabled. You can always verify SHA-256 checksums or build from source.
+- **Firefox Minimum Version (`142.0`):** Because the Firefox MV3 manifest declares `data_collection_permissions` per Mozilla's linter requirements, **`strict_min_version` is `142.0`** — **Firefox ESR 140 is not supported**.
+- **Optional `ffmpeg`:** Stream HD audio/video muxing requires `ffmpeg` and `ffprobe` on your system `PATH` (not bundled in this source repository).
+- **Firefox Add-on ID:** The temporary Gecko ID in `manifests/extension_allowlist.json` is marked `TODO(firefox-id)` pending final AMO listing.
+
+---
+
+## Architecture Overview
+
+| Package | Responsibility |
+| --- | --- |
+| `src/jpd_core/` | HTTP Range engine, crash-safe fragment resume, two-tier file & path security, MOTW, HMAC token/proof auth, extension packager |
+| `src/jpd_gui/` | Desktop UI (`JPDApp`), dialogs (`New download`, `Progress`, `Complete`, `Settings`), dark liquid-glass theme, EN/ID localization |
+| `src/jpd_scheduler/` | Thread-safe download queue, state persistence, orphan temp cleanup |
+| `src/jpd_server/` | Hardened loopback HTTP IPC server (`127.0.0.1:19900`) |
+| `src/jpd_broker/` | WebExtension Native Messaging stdio protocol broker |
+| `src/jpd_media/` | HLS/MPEG-DASH manifest parser and media muxer |
+| `src/jpd_cli/` | Command-line interface (`jpd-cli`) |
+| `extension/` | Single-source MV3 WebExtension (Chromium & Firefox × Full & Store-Safe) |
+
+---
+
+## Dependencies & Licenses
+
+Just Press Download is released under the **[MIT License](LICENSE)**.
+
+| Dependency | License | Role |
+| --- | --- | --- |
+| `Pillow` | MIT-CMU | High-DPI icon/UI compositing |
+| `requests` (+ `urllib3`, `charset-normalizer`, `idna`, `certifi`) | Apache-2.0 / MIT / BSD-3-Clause / MPL-2.0 | HTTP Range & streaming client |
+| `yt-dlp` | The Unlicense | Optional streaming media extraction |
+| `pystray` | **LGPL-3.0-or-later** | System tray icon (binary releases use `--onedir` layout for LGPLv3 relinkability) |
+| `FFmpeg` *(optional external CLI)* | LGPL-2.1+ / LGPL-3.0+ *(unbundled)* | External subprocess media muxing |
+
+See [`THIRD_PARTY_NOTICES.txt`](THIRD_PARTY_NOTICES.txt) for complete attributions and license obligations.
+
+---
+
+## Security & Privacy
+
+- Security policy & private vulnerability reporting: [`SECURITY.md`](SECURITY.md)
+- Technical security architecture: [`docs/SECURITY.md`](docs/SECURITY.md)
+- Privacy policy (local-only operation, zero telemetry): [`docs/PRIVACY.md`](docs/PRIVACY.md)
+- Contributing & running tests: [`CONTRIBUTING.md`](CONTRIBUTING.md)

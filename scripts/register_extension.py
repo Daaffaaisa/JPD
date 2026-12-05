@@ -19,28 +19,24 @@ BROWSER_HOST_PARENTS: tuple[str, ...] = (
 
 OWNED_LEGACY_HOST = "com.idmclone.host"
 ACTIVE_HOST = "com.justpressdownload.host"
-STALE_PATH_MARKERS: tuple[str, ...] = (
-    r"f:\hermes project\rea\idm_clone",
-    r"f:/hermes project/rea/idm_clone",
-)
 
 
 def _is_owned_legacy_or_stale_entry(subkey_name: str, default_value: str) -> bool:
-    """Returns True ONLY for keys belonging to this app (`com.idmclone.host` or stale `F:\\Hermes Project`).
+    """Returns True ONLY for keys belonging to this app (`com.idmclone.host` or stale missing `com.justpressdownload.host` paths).
 
     NEVER matches third-party keys (`com.tonec.idm`, `org.keepassxc.*`, `com.google.*`, etc.).
     """
     low_name = (subkey_name or "").strip().lower()
-    low_val = (default_value or "").strip().lower()
+    raw_val = (default_value or "").strip().strip('"')
+    low_val = raw_val.lower()
     if low_name == OWNED_LEGACY_HOST:
         return (
             "idm_clone" in low_val
             or "idmclone" in low_val
             or "justpressdownload" in low_val
-            or any(m in low_val for m in STALE_PATH_MARKERS)
         )
     if low_name == ACTIVE_HOST:
-        return any(m in low_val for m in STALE_PATH_MARKERS)
+        return bool(raw_val) and not os.path.exists(raw_val)
     return False
 
 
@@ -59,7 +55,7 @@ def cleanup_legacy_registry(
     *,
     export_fn: Optional[Callable[[str, str], bool]] = None,
 ) -> dict[str, Any]:
-    """Exports `.reg` backups first, then removes ONLY `com.idmclone.host` and stale `F:\\Hermes Project` keys."""
+    """Exports `.reg` backups first, then removes ONLY `com.idmclone.host` and stale missing `com.justpressdownload.host` keys."""
     exporter = export_fn or _default_export_reg_key
     os.makedirs(backup_dir, exist_ok=True)
     backed_up: list[str] = []
@@ -211,10 +207,9 @@ def cleanup_invalid_protocol_registration(
     is_bad_script = any(
         ext in low_cmd for ext in (".bat", ".cmd", ".ps1", ".vbs", ".js", ".hta")
     )
-    is_stale_marker = any(m in low_cmd for m in STALE_PATH_MARKERS)
     is_missing_or_non_exe = (not target_bin.lower().endswith(".exe")) or (not os.path.isfile(target_bin))
 
-    if not (is_bad_script or is_stale_marker or is_missing_or_non_exe):
+    if not (is_bad_script or is_missing_or_non_exe):
         return False
 
     if backup_dir is None:

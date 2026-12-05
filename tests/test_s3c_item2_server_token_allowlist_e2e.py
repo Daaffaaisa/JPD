@@ -307,7 +307,7 @@ def test_s3c2_attack3_token_required_and_status_strips_query_and_userinfo(tmp_pa
         output_path=str(dl_dir / "doc.pdf"),
     )
     task = q.get_task(tid)
-    task.error = r"Failed writing C:\Users\daffa\Downloads\doc.pdf from https://files.example.org/priv/doc.pdf?X-Amz-Signature=SECRET123"
+    task.error = r"Failed writing C:\Users\Alice\Downloads\doc.pdf from https://files.example.org/priv/doc.pdf?X-Amz-Signature=SECRET123"
 
     srv = LocalDownloadServer(host="127.0.0.1", port=0, queue=q)
     srv.start()
@@ -360,7 +360,7 @@ def test_s3c2_attack3_token_required_and_status_strips_query_and_userinfo(tmp_pa
         assert sbody["task"]["url"] == "https://files.example.org/priv/doc.pdf"
         assert "SECRET123" not in r_stat_ok.text
         assert "hunter2" not in r_stat_ok.text
-        assert r"C:\Users\daffa" not in r_stat_ok.text
+        assert r"C:\Users\Alice" not in r_stat_ok.text
     finally:
         srv.stop()
 
@@ -542,7 +542,7 @@ def test_s3c2_attack7_parent_process_browser_identification_and_per_browser_chip
 
     # 1. Process-chain classification (direct + launcher hop + fallback)
     assert classify_process_chain([r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe"]) == "brave"
-    assert classify_process_chain([r"C:\Windows\System32\cmd.exe", r"C:\Users\daffa\AppData\Local\Programs\Opera\opera.exe"]) == "opera"
+    assert classify_process_chain([r"C:\Windows\System32\cmd.exe", r"C:\Users\Alice\AppData\Local\Programs\Opera\opera.exe"]) == "opera"
     assert classify_process_chain([r"C:\Windows\System32\conhost.exe", r"C:\Program Files\Vivaldi\Application\vivaldi.exe"]) == "other_chromium"
     assert classify_process_chain([r"C:\Program Files\WindowsApps\TheBrowserCompany.Arc\Arc.exe"]) == "other_chromium"
     assert classify_process_chain([r"C:\Program Files\Mozilla Firefox\firefox.exe"]) == "firefox"

@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-ci:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.14
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Python dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e . pyinstaller
+
+      - name: Run pytest suite (excluding desktop_focus and timing)
+        # Note:
+        # - `desktop_focus` tests enter native Win32 modal SC_SIZE/SetWinEventHook drag loops that require
+        #   an unlocked interactive foreground desktop (unavailable on headless GitHub Actions runners).
+        # - `timing` tests assert strict wall-clock animation/settle windows sensitive to shared runner CPU jitter.
+        # Both markers are verified locally on interactive Windows hardware before release.
+        shell: pwsh
+        run: |
+          python -m pytest tests -m "not desktop_focus and not timing" -q
+
+      - name: Verify yt-dlp hybrid fragment resume contract
+        shell: pwsh
+        run: |
+          python -m pytest tests/test_ytdlp_hybrid_fragment_resume_e2e.py -q
+
+      - name: Build 4 extension packages & run manifest + web-ext lint
+        shell: pwsh
+        run: |
+          python scripts/build_extensions.py
+          python -m pytest tests/test_s3d_multibrowser_extension_e2e.py -k "not real_browser_positive" -q
+          npx --yes web-ext lint --warnings-as-errors --source-dir dist/extension-firefox
+          npx --yes web-ext lint --warnings-as-errors --source-dir dist/extension-store-firefox
+
+      - name: Run public export secret, PII, asset, and license scan
+        shell: pwsh
+        run: |
+          python scripts/export_public_repo.py --out-dir "$env:RUNNER_TEMP\jpd-public-check" --strict

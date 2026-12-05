@@ -1,15 +1,36 @@
-# Python-generated files
+# Python bytecode & packaging
 __pycache__/
 *.py[oc]
-# Executables & Build artifacts
-build/
-dist/
-*.exe
-*.spec
+*.egg-info/
 wheels/
-*.egg-info
+.pytest_cache/
 
 # Virtual environments
-.venv
-_app_cache/
+.venv/
+venv/
+
+# Executables & PyInstaller artifacts
+build/
+dist/
 _internal/
+_app_cache/
+*.exe
+*.spec
+
+# Secrets, keys, local runtime data, backups & databases
+*.pem
+*.key
+ipc_secret.key
+*.reg
+*.db
+registry_backups/
+settings.json
+tasks.json
+*.log
+
+# Machine-generated native host manifests (contain local install paths)
+manifests/com.justpressdownload.host.json
+manifests/com.justpressdownload.host.moz.json
+
+# Local developer screenshots
+screenshots/

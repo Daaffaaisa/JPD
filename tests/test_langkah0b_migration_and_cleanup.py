@@ -360,21 +360,24 @@ def test_l0b_optional_cookie_user_gesture_and_cookieless_download_node_vm():
     assert res.returncode == 0, f"Node VM verification failed:\nSTDOUT:{res.stdout}\nSTDERR:{res.stderr}"
 
 
-def test_l0b_registry_cleanup_predicate_protects_foreign_keys():
+def test_l0b_registry_cleanup_predicate_protects_foreign_keys(tmp_path):
     """Audit D: Registry cleanup helper ONLY targets owned legacy/stale keys, never Tonec IDM or KeepassXC."""
+    existing_manifest = tmp_path / "com.justpressdownload.host.json"
+    existing_manifest.write_text("{}", encoding="utf-8")
+
     assert _is_owned_legacy_or_stale_entry(
         "com.idmclone.host",
-        r"F:\Hermes Project\REA\idm_clone\manifests\com.idmclone.host.json",
+        r"C:\LegacyWorkspace\idm_clone\manifests\com.idmclone.host.json",
     ) is True
     assert _is_owned_legacy_or_stale_entry(
         "com.justpressdownload.host",
-        r"F:\Hermes Project\REA\idm_clone\manifests\com.justpressdownload.host.json",
+        r"C:\NonExistentMovedInstall\manifests\com.justpressdownload.host.json",
     ) is True
 
     # Current valid workspace key and all third-party keys MUST return False
     assert _is_owned_legacy_or_stale_entry(
         "com.justpressdownload.host",
-        r"F:\Antigravity Project\REA\idm_clone\manifests\com.justpressdownload.host.json",
+        str(existing_manifest),
     ) is False
     assert _is_owned_legacy_or_stale_entry(
         "com.tonec.idm",
@@ -382,5 +385,5 @@ def test_l0b_registry_cleanup_predicate_protects_foreign_keys():
     ) is False
     assert _is_owned_legacy_or_stale_entry(
         "org.keepassxc.keepassxc_browser",
-        r"C:\Users\daffa\AppData\Local\KeePassXC\org.keepassxc.keepassxc_browser_brave.json",
+        r"C:\Users\Alice\AppData\Local\KeePassXC\org.keepassxc.keepassxc_browser_brave.json",
     ) is False

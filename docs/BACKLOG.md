@@ -69,3 +69,12 @@ Seluruh kontrol utama di `OptionsDialog` (Tab *General*, *File Types*, *Save To*
     ```
 - **Dialog `About` — Penampil Lisensi Pihak Ketiga (`THIRD_PARTY_NOTICES.txt`)** — Status: **Terjadwal bersama finalisasi nama produk**
   - Tambahkan tombol/tab *"Third-Party Notices / Lisensi Pihak Ketiga"* pada dialog `About` (`JPDApp._show_about`) yang membuka penampil teks `THIRD_PARTY_NOTICES.txt` secara *read-only* beserta versi aplikasi, versi `yt-dlp`, dan status `ffmpeg`.
+
+## 6. Penandatanganan Kode Windows Gratis Sumber Terbuka (SignPath Foundation)
+- **Status:** Menunggu publikasi repositori publik & pemenuhan syarat organisasi
+- **Persyaratan SignPath Foundation untuk proyek OSS:**
+  1. Repositori publik aktif di GitHub dengan lisensi yang disetujui OSI (**MIT** — sudah disiapkan di `LICENSE`).
+  2. Kebijakan keamanan publik (`SECURITY.md`), kebijakan privasi publik (`docs/PRIVACY.md`), dan daftar kode/maintainer yang transparan.
+  3. Alur rilis otomatis dan dapat direproduksi di GitHub Actions (`.github/workflows/release.yml` — saat ini menghasilkan artefak *unsigned* `.zip` + `SHA256SUMS.txt` yang siap dihubungkan ke langkah `signpath/github-action-submit-signing-request` setelah disetujui).
+  4. Kebijakan persetujuan (*approver*) penandatanganan terpisah dari pemicu build CI agar rilis yang ditandatangani diverifikasi oleh maintainer sebelum diterbitkan.
+  5. Catatan: Penandatanganan kode melalui SignPath Foundation secara bertahap membangun reputasi Microsoft Defender SmartScreen untuk `JustPressDownload.exe` dan `JustPressDownloadHost.exe` tanpa biaya sertifikat EV komersial.
