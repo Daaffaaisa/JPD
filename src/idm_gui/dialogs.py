@@ -7,6 +7,10 @@ import tkinter as tk
 from tkinter import ttk, filedialog
 from typing import Any, Callable, Optional
 
+from idm_core.security import (
+    evaluate_filename_security,
+    get_filename_warning_tier,
+)
 from idm_gui.settings import settings
 from idm_gui.i18n import (
     tr,
@@ -46,6 +50,7 @@ from idm_gui.theme import (
 from idm_gui.dialog_widgets import (
     ConnectionTableViewport,
     DialogNoticeRow,
+    FileWarningBanner,
     GlassBrowserChip,
     GlassCardBox,
     GlassCheckBox,
@@ -75,6 +80,30 @@ class DialogAction(str, Enum):
     START = "START"
     LATER = "LATER"
     CANCEL = "CANCEL"
+
+
+def format_file_security_warning(
+    filename: str,
+    *,
+    raw_filename: Optional[str] = None,
+) -> tuple[str, str]:
+    """Single-source localized two-tier warning formatter returning `(tier, message)`.
+
+    `tier` is `"none"`, `"info"`, or `"hard"`.
+    """
+    is_susp, reason_code, params = evaluate_filename_security(filename, raw_filename=raw_filename)
+    tier = get_filename_warning_tier(filename, raw_filename=raw_filename)
+    if not is_susp or tier == "none":
+        return "none", ""
+    if tier == "info":
+        return "info", tr("sec_warn_info_program")
+    if reason_code == "double_ext":
+        return "hard", tr("sec_warn_double_ext", **params)
+    if reason_code == "obfuscated_chars":
+        return "hard", tr("sec_warn_obfuscated_chars")
+    if reason_code == "trailing_dot_space":
+        return "hard", tr("sec_warn_trailing_dot_space")
+    return "hard", tr("sec_warn_risky_ext", **params)
 
 
 WINDOWS_FORBIDDEN_NAME_CHARS = set('<>:"/\\|?*')
@@ -173,13 +202,15 @@ class DownloadInfoDialog:
         on_action: Optional[Callable[[DialogAction, str, str, int], None]] = None,
         is_suspicious: bool = False,
         security_warning: Optional[str] = None,
-        security_severity: str = "danger",
+        security_severity: str = "none",
+        raw_filename: Optional[str] = None,
         is_probing: bool = False,
         probe_meta: Optional[dict[str, Any]] = None,
     ):
         self.parent = parent
         self.url = url
         self.title = title or "download"
+        self.raw_filename = raw_filename
         self.probed_size = probed_size
         self.probe_meta: dict[str, Any] = dict(probe_meta or {})
         self.category = get_canonical_category_key(category)
@@ -187,7 +218,21 @@ class DownloadInfoDialog:
         self.on_action = on_action
         self.is_suspicious = is_suspicious
         self.security_warning = security_warning
-        self.security_severity = "caution" if security_severity == "caution" else "danger"
+        norm_sev = (security_severity or "").strip().lower()
+        if norm_sev in ("danger", "hard"):
+            self.security_severity = "hard"
+        elif norm_sev in ("caution", "info"):
+            self.security_severity = "info"
+        else:
+            self.security_severity = "none"
+        self.warning_tier: str = "none"
+        self._hard_confirm_armed: bool = False
+        self._last_evaluated_filename: str = ""
+        self._explicit_security_override: bool = bool(is_suspicious and security_warning)
+        self._banner_anim_after_id: Optional[str] = None
+        self._banner_cur_h: int = 0
+        self._banner_slot_h: int = 0
+        self._ui_initialized: bool = False
         self.is_probing = is_probing
 
         self._init_base, self._init_ext, self.extension_locked = _split_initial_name_and_ext(self.title, self.url)
@@ -256,36 +301,6 @@ class DownloadInfoDialog:
 
         pad_x = scale_px(22, scale=s)
         row_idx = 0
-
-        # Optional Security Banner (warm amber for standard .exe/.msi installers; red danger for scripts/double-ext)
-        if self.is_suspicious and self.security_warning:
-            is_caution = self.security_severity == "caution"
-            banner_bg = THEME["warning_surface"] if is_caution else THEME["danger_surface"]
-            banner_bd = THEME["warning_border"] if is_caution else THEME["danger_border"]
-            banner_fg = THEME["warning_text"] if is_caution else THEME["danger_text"]
-            banner = tk.Frame(
-                self._root_panel,
-                bg=banner_bg,
-                highlightthickness=1,
-                highlightbackground=banner_bd,
-                padx=scale_px(12, scale=s),
-                pady=scale_px(8, scale=s),
-            )
-            banner.grid(row=row_idx, column=0, sticky=tk.EW, padx=pad_x, pady=(scale_px(16, scale=s), 0))
-            self.lbl_security_warning = tk.Label(
-                banner,
-                text=f"⚠ {self.security_warning}",
-                bg=banner_bg,
-                fg=banner_fg,
-                font=FONT_SMALL,
-                wraplength=scale_px(490, scale=s),
-                justify=tk.LEFT,
-                anchor=tk.W,
-            )
-            self.lbl_security_warning.pack(fill=tk.X)
-            row_idx += 1
-        else:
-            self.lbl_security_warning = None
 
         # 1. Read-Only Link Field (hover/focus reveals subtle right-edge copy icon)
         sec_link = tk.Frame(self._root_panel, bg=bg)
@@ -523,7 +538,37 @@ class DownloadInfoDialog:
         self.cb_remember.grid(row=row_idx, column=0, sticky=tk.EW, padx=pad_x, pady=(0, scale_px(18, scale=s)))
         row_idx += 1
 
-        # 6. Hidden Description widgets kept in code per docs/BACKLOG.md
+        # 6. Two-Tier Security Warning Banner Slot (above footer; fixed height for info<->hard,
+        # smooth short height animation for none<->shown obeying reduced motion)
+        self._banner_slot_h = FileWarningBanner.compute_fixed_slot_height(self.top, scale=s)
+        self._banner_cur_h = 0
+        self._security_banner_slot = tk.Frame(
+            self._root_panel,
+            bg=bg,
+            height=0,
+            bd=0,
+            highlightthickness=0,
+        )
+        self._security_banner_slot.pack_propagate(False)
+        self._security_banner_slot.grid_propagate(False)
+        self._security_banner_slot.grid(
+            row=row_idx,
+            column=0,
+            sticky=tk.EW,
+            padx=pad_x,
+            pady=(0, scale_px(12, scale=s)),
+        )
+        self._security_banner_slot.grid_remove()
+        self._security_banner = FileWarningBanner(
+            self._security_banner_slot,
+            parent_bg=bg,
+            scale=s,
+        )
+        self._security_banner.pack(fill=tk.BOTH, expand=True)
+        self.lbl_security_warning = self._security_banner
+        row_idx += 1
+
+        # 7. Hidden Description widgets kept in code per docs/BACKLOG.md
         self._desc_sec = tk.Frame(self._root_panel, bg=bg)
         self._desc_toggle = tk.Canvas(self._desc_sec, height=1, bg=bg, highlightthickness=0, bd=0, takefocus=False)
         self._desc_wrap = tk.Frame(self._desc_sec, bg=bg)
@@ -591,6 +636,7 @@ class DownloadInfoDialog:
             specular=False,
         )
         self.btn_start.pack(side=tk.LEFT, padx=(scale_px(10, scale=s), 0))
+        self.btn_start.bind("<FocusOut>", lambda _e: self._on_start_btn_focus_out(), add="+")
 
         # Bind traces AFTER all controls exist
         self.name_var.trace_add("write", lambda *_: self._on_fields_changed())
@@ -604,6 +650,7 @@ class DownloadInfoDialog:
         req_w = win_w
         self.top.minsize(win_w, max(min_h, req_h - scale_px(40, scale=s)))
         center_modal_on_parent(self.top, self.parent, req_w, req_h)
+        self._ui_initialized = True
 
         bind_modal_keyboard_focus_navigation(
             self.top,
@@ -630,6 +677,7 @@ class DownloadInfoDialog:
             self._url_box._redraw()
             self._path_box._redraw()
             self._filename_field._redraw()
+            self._security_banner._redraw()
             self.cb_remember._fit_suffix()
             self.top.lift()
             self.top.attributes("-topmost", True)
@@ -852,9 +900,112 @@ class DownloadInfoDialog:
                 self._path_box.set_text(self.output_path)
             if hasattr(self, "cb_remember") and self.cb_remember:
                 self.cb_remember.set_suffix(self.resolved_folder() or self.cat_folder)
+            if self.title != self._last_evaluated_filename:
+                self._reset_hard_confirm()
+                self._last_evaluated_filename = self.title
+            self._update_security_banner()
             self._run_validation()
         except Exception:
             pass
+
+    def _update_security_banner(self):
+        if not hasattr(self, "_security_banner"):
+            return
+        cur_name = self.resolved_filename()
+        raw_hint = self.raw_filename if not self._is_name_modified() else None
+        tier, msg = format_file_security_warning(cur_name, raw_filename=raw_hint)
+        if tier == "none" and self._explicit_security_override and not self._is_name_modified():
+            tier = self.security_severity if self.security_severity in ("hard", "info") else "hard"
+            msg = str(self.security_warning or "")
+        elif (
+            tier == "hard"
+            and self._explicit_security_override
+            and not self._is_name_modified()
+            and self.security_warning
+        ):
+            msg = str(self.security_warning)
+        self.warning_tier = tier
+        self.is_suspicious = tier != "none"
+        self.security_severity = tier
+        self.security_warning = msg
+        self._security_banner.set_banner(tier, msg)
+        target_h = self._banner_slot_h if tier in ("hard", "info") else 0
+        self._animate_banner_slot_height(target_h, immediate=(not self._ui_initialized))
+        if tier != "hard" and self._hard_confirm_armed:
+            self._reset_hard_confirm()
+
+    def _cancel_banner_anim(self):
+        if self._banner_anim_after_id and self._timers:
+            self._timers.cancel(self._banner_anim_after_id)
+            self._banner_anim_after_id = None
+
+    def _apply_banner_slot_height(self, height_px: int):
+        h = max(0, int(height_px))
+        self._banner_cur_h = h
+        s = getattr(self, "_scale", 1.0)
+        try:
+            if h > 0:
+                self.cb_remember.grid_configure(pady=(0, scale_px(10, scale=s)))
+                self._security_banner_slot.configure(height=h)
+                self._security_banner_slot.grid()
+                self._security_banner._redraw()
+            else:
+                self._security_banner_slot.configure(height=0)
+                self._security_banner_slot.grid_remove()
+                self.cb_remember.grid_configure(pady=(0, scale_px(18, scale=s)))
+            if self._ui_initialized:
+                self._fit_window_height()
+        except Exception:
+            pass
+
+    def _animate_banner_slot_height(self, target_h: int, *, immediate: bool = False):
+        self._cancel_banner_anim()
+        target_h = max(0, int(target_h))
+        if target_h == self._banner_cur_h:
+            return
+        if immediate or is_reduced_motion() or not self._timers:
+            self._apply_banner_slot_height(target_h)
+            return
+        start_h = self._banner_cur_h
+        steps = 5
+        step_ms = 22  # ~110ms total smooth ease-out transition
+
+        def _tick(step_idx: int):
+            self._banner_anim_after_id = None
+            if getattr(self, "_closing", False) or not self.top.winfo_exists():
+                return
+            t = (step_idx + 1) / steps
+            eased = 1.0 - (1.0 - t) ** 2
+            cur = int(round(start_h + (target_h - start_h) * eased))
+            self._apply_banner_slot_height(cur)
+            if step_idx + 1 < steps:
+                self._banner_anim_after_id = self._timers.schedule(step_ms, lambda: _tick(step_idx + 1))
+
+        _tick(0)
+
+    def _arm_hard_confirm(self):
+        self._hard_confirm_armed = True
+        if hasattr(self, "btn_start"):
+            self.btn_start.config(text=tr("dlg_info_download_anyway"))
+            self.btn_start.set_confirm_warning(True)
+            try:
+                self.btn_start.focus_set()
+            except Exception:
+                pass
+
+    def _reset_hard_confirm(self):
+        if not self._hard_confirm_armed:
+            return
+        self._hard_confirm_armed = False
+        if hasattr(self, "btn_start"):
+            try:
+                self.btn_start.config(text=tr("dlg_info_start_download"))
+                self.btn_start.set_confirm_warning(False)
+            except Exception:
+                pass
+
+    def _on_start_btn_focus_out(self):
+        self._reset_hard_confirm()
 
     def _bind_tooltip(self, widget: tk.Widget, text: str):
         try:
@@ -1088,6 +1239,9 @@ class DownloadInfoDialog:
             self._filename_field.commit_edit(restore_focus=False)
         if not self._validate_before_finish():
             return
+        if self.warning_tier == "hard" and not self._hard_confirm_armed:
+            self._arm_hard_confirm()
+            return
         self.action = DialogAction.START
         self._finish()
 
@@ -1304,6 +1458,7 @@ class AddUrlDialog:
             self._url_box._redraw()
             self._path_box._redraw()
             self._filename_field._redraw()
+            self._security_banner._redraw()
             self.cb_remember._fit_suffix()
             self.top.lift()
             self.top.attributes("-topmost", True)
@@ -2571,11 +2726,31 @@ class DownloadCompleteDialog:
         )
         self._meta_wrap.bind("<Configure>", lambda _e: self._fit_card_labels(), add="+")
 
+        # 2b. Optional Hard-Tier Security Warning Banner (shown only for hard-tier files)
+        self.warning_tier: str = "none"
+        self._open_confirm_armed: bool = False
+        self._complete_banner_slot_h = FileWarningBanner.compute_fixed_slot_height(self.top, scale=s)
+        self._security_banner_wrap = tk.Frame(
+            self._root_panel,
+            bg=bg,
+            height=self._complete_banner_slot_h,
+            bd=0,
+            highlightthickness=0,
+        )
+        self._security_banner_wrap.pack_propagate(False)
+        self._security_banner_wrap.grid_propagate(False)
+        self._security_banner = FileWarningBanner(
+            self._security_banner_wrap,
+            parent_bg=bg,
+            scale=s,
+        )
+        self._security_banner.pack(fill=tk.BOTH, expand=True)
+
         # 3. Hairline Divider (1px rgba(255,255,255,.10)) + Footer Action Bar (rgba(0,0,0,.20))
-        tk.Frame(self._root_panel, bg=self._pal["divider"], height=1).grid(row=2, column=0, sticky=tk.EW)
+        tk.Frame(self._root_panel, bg=self._pal["divider"], height=1).grid(row=3, column=0, sticky=tk.EW)
 
         self.btn_frame = tk.Frame(self._root_panel, bg=footer_bg, padx=pad_x, pady=scale_px(14, scale=s))
-        self.btn_frame.grid(row=3, column=0, sticky=tk.EW)
+        self.btn_frame.grid(row=4, column=0, sticky=tk.EW)
 
         self.dont_show_var = tk.BooleanVar(master=self.top, value=False)
         self.cb_dont_show = GlassCheckBox(
@@ -2647,6 +2822,7 @@ class DownloadCompleteDialog:
             specular=False,
         )
         self.btn_open.pack(side=tk.LEFT, padx=(btn_gap, 0))
+        self.btn_open.bind("<FocusOut>", lambda _e: self._on_open_btn_focus_out(), add="+")
 
         # Apply 500ms keyboard guard to all footer buttons to prevent accidental key activation on pop-up
         for b in (self.btn_done, self.btn_folder, self.btn_open):
@@ -2820,6 +2996,54 @@ class DownloadCompleteDialog:
         self._fit_window_height()
         return exists
 
+    def _arm_open_confirm(self):
+        self._open_confirm_armed = True
+        if hasattr(self, "btn_open"):
+            self.btn_open.config(text=tr("complete_open_anyway"))
+            self.btn_open.set_confirm_warning(True)
+            try:
+                self.btn_open.focus_set()
+            except Exception:
+                pass
+            self._fit_footer_checkbox()
+
+    def _reset_open_confirm(self):
+        if not self._open_confirm_armed:
+            return
+        self._open_confirm_armed = False
+        if hasattr(self, "btn_open"):
+            try:
+                self.btn_open.config(text=tr("complete_open_file"))
+                self.btn_open.set_confirm_warning(False)
+                self._fit_footer_checkbox()
+            except Exception:
+                pass
+
+    def _on_open_btn_focus_out(self):
+        self._reset_open_confirm()
+
+    def _sync_complete_security_banner(self):
+        self._reset_open_confirm()
+        tier, msg = format_file_security_warning(self.title)
+        self.warning_tier = tier
+        if not hasattr(self, "_security_banner_wrap"):
+            return
+        s = getattr(self, "_scale", 1.0)
+        pad_x = scale_px(22, scale=s)
+        if tier == "hard":
+            self._security_banner.set_banner("hard", msg or tr("complete_hard_warn"))
+            self._security_banner_wrap.grid(
+                row=2,
+                column=0,
+                sticky=tk.EW,
+                padx=pad_x,
+                pady=(0, scale_px(12, scale=s)),
+            )
+            self._security_banner._redraw()
+        else:
+            self._security_banner.set_banner("none", "")
+            self._security_banner_wrap.grid_remove()
+
     def _render_current_item(self, reset_guard: bool = True):
         self._sync_current_attrs()
         self._update_app_icon(self.title)
@@ -2828,6 +3052,7 @@ class DownloadCompleteDialog:
         self._path_tip.set_text(self.folder_display)
         self._fit_card_labels()
         self._sync_queue_controls()
+        self._sync_complete_security_banner()
         exists = self._sync_file_existence_state()
         if reset_guard:
             self._shown_monotonic = time.monotonic()
@@ -2888,6 +3113,9 @@ class DownloadCompleteDialog:
             except Exception:
                 pass
             return
+        if self.warning_tier == "hard" and not self._open_confirm_armed:
+            self._arm_open_confirm()
+            return
         try:
             os.startfile(self.output_path)
         except Exception:
@@ -2918,7 +3146,12 @@ class DownloadCompleteDialog:
         self.lbl_size.config(text=format_size_id(self.total_bytes))
         self.cb_dont_show.config(text=tr("complete_dont_show"))
         self.btn_folder.config(text=tr("complete_open_folder"))
-        self.btn_open.config(text=tr("complete_open_file"))
+        self.btn_open.config(
+            text=tr("complete_open_anyway") if self._open_confirm_armed else tr("complete_open_file")
+        )
+        if self.warning_tier == "hard" and hasattr(self, "_security_banner"):
+            _, msg = format_file_security_warning(self.title)
+            self._security_banner.set_banner("hard", msg or tr("complete_hard_warn"))
         self._sync_queue_controls()
         self._sync_file_existence_state()
         self._fit_card_labels()

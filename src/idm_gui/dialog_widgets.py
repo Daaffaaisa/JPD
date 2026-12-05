@@ -17,6 +17,10 @@ from idm_gui.theme import (
     RADIUS_ROW,
     MODAL_GLASS_RGBA,
     MODAL_BORDER_RGBA,
+    WARN_HARD_FILL_RGBA,
+    WARN_HARD_BORDER_RGBA,
+    WARN_INFO_FILL_RGBA,
+    WARN_INFO_BORDER_RGBA,
     Tooltip,
     composite_rgba_hex,
     dialog_font,
@@ -3840,4 +3844,305 @@ class DialogNoticeRow(tk.Frame):
             self.label.config(text=disp)
         except Exception:
             pass
+
+
+def _render_banner_icon_pil(kind: str, size: int, color_hex: str) -> Optional[Any]:
+    """Renders a crisp 3x supersampled 16px warning triangle or info circle icon."""
+    try:
+        from PIL import Image, ImageDraw
+    except Exception:
+        return None
+    sz = max(12, int(size))
+    ss = 3
+    w = sz * ss
+    img = Image.new("RGBA", (w, w), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    col = color_hex.lstrip("#")
+    rgb = (int(col[0:2], 16), int(col[2:4], 16), int(col[4:6], 16), 255)
+    sw = max(2, int(round(1.6 * ss)))
+
+    if kind == "hard":
+        # Rounded equilateral warning triangle + exclamation mark
+        top_pt = (w * 0.50, w * 0.11)
+        bot_l = (w * 0.10, w * 0.87)
+        bot_r = (w * 0.90, w * 0.87)
+        d.line([top_pt, bot_r, bot_l, top_pt], fill=rgb, width=sw, joint="curve")
+        # Smooth vertex caps
+        cap_r = sw * 0.5
+        for px, py in (top_pt, bot_l, bot_r):
+            d.ellipse([px - cap_r, py - cap_r, px + cap_r, py + cap_r], fill=rgb)
+        # Exclamation stem
+        d.line([(w * 0.50, w * 0.37), (w * 0.50, w * 0.61)], fill=rgb, width=sw)
+        for py in (w * 0.37, w * 0.61):
+            d.ellipse([w * 0.50 - cap_r, py - cap_r, w * 0.50 + cap_r, py + cap_r], fill=rgb)
+        # Exclamation dot
+        dot_r = max(2, int(round(1.1 * ss)))
+        d.ellipse([w * 0.50 - dot_r, w * 0.74 - dot_r, w * 0.50 + dot_r, w * 0.74 + dot_r], fill=rgb)
+    else:
+        # Smooth circle "i" icon
+        pad = sw
+        d.ellipse([pad, pad, w - pad - 1, w - pad - 1], outline=rgb, width=sw)
+        # Top dot of "i"
+        dot_r = max(2, int(round(1.05 * ss)))
+        d.ellipse([w * 0.50 - dot_r, w * 0.31 - dot_r, w * 0.50 + dot_r, w * 0.31 + dot_r], fill=rgb)
+        # Vertical stem of "i"
+        cap_r = sw * 0.48
+        d.line([(w * 0.50, w * 0.47), (w * 0.50, w * 0.72)], fill=rgb, width=sw)
+        for py in (w * 0.47, w * 0.72):
+            d.ellipse([w * 0.50 - cap_r, py - cap_r, w * 0.50 + cap_r, py + cap_r], fill=rgb)
+
+    return img.resize((sz, sz), Image.Resampling.LANCZOS)
+
+
+class FileWarningBanner(tk.Canvas):
+    """Two-tier rounded file security banner (`hard` amber warning vs `info` subtle neutral notice).
+
+    Visual spec (100% DPI scaled with `scale_px`, THEME tokens):
+    - Full dialog content width, padding 9 x 12, radius 12, left 16 px icon, 12 px text.
+    - `hard`: fill rgba(246,189,90,.10), border rgba(246,189,90,.30), triangle #f6bd5a, text #eef2f8, max 2 lines.
+    - `info`: fill rgba(255,255,255,.04), border rgba(255,255,255,.10), circle "i" #8794aa, text #aab5c7, 1 line.
+    - Clean end-ellipsis when exceeding available width + full-text Tooltip.
+    """
+
+    def __init__(
+        self,
+        parent: tk.Widget,
+        *,
+        parent_bg: str = "#0e141f",
+        scale: Optional[float] = None,
+    ):
+        self._scale = float(scale) if scale is not None else get_dpi_scale(parent)
+        self._parent_bg = parent_bg
+        self._font = dialog_font(12, scale=self._scale)
+        self._pad_x = scale_px(12, scale=self._scale)
+        self._pad_y = scale_px(9, scale=self._scale)
+        self._radius = scale_px(12, scale=self._scale)
+        self._icon_size = scale_px(16, scale=self._scale)
+        self._icon_gap = scale_px(10, scale=self._scale)
+
+        try:
+            f_obj = tkfont.Font(root=parent, font=self._font)
+            self._line_h = max(scale_px(16, scale=self._scale), int(f_obj.metrics("linespace")))
+        except Exception:
+            self._line_h = scale_px(17, scale=self._scale)
+
+        self._max_slot_h = self.compute_fixed_slot_height(parent, scale=self._scale)
+
+        self.tier: str = "none"
+        self.fill_rgba: tuple[int, int, int, int] = WARN_INFO_FILL_RGBA
+        self.border_rgba: tuple[int, int, int, int] = WARN_INFO_BORDER_RGBA
+        self.icon_color: str = THEME["text_muted"]
+        self.text_color: str = THEME["text_secondary"]
+        self._bg_hex: str = parent_bg
+        self._border_hex: str = parent_bg
+        self.full_text: str = ""
+        self.display_text: str = ""
+        self._bg_photo: Optional[Any] = None
+        self._icon_photos: dict[tuple[str, int, str], Any] = {}
+        self._cur_h: int = self._max_slot_h
+
+        super().__init__(
+            parent,
+            height=self._max_slot_h,
+            bg=parent_bg,
+            highlightthickness=0,
+            bd=0,
+            takefocus=False,
+        )
+        self.tooltip_obj = Tooltip(self, "")
+        self.bind("<Configure>", lambda _e: self._redraw(), add="+")
+
+    @classmethod
+    def compute_fixed_slot_height(cls, parent: tk.Widget, *, scale: Optional[float] = None) -> int:
+        s = float(scale) if scale is not None else get_dpi_scale(parent)
+        pad_y = scale_px(9, scale=s)
+        font_spec = dialog_font(12, scale=s)
+        try:
+            f_obj = tkfont.Font(root=parent, font=font_spec)
+            line_h = max(scale_px(16, scale=s), int(f_obj.metrics("linespace")))
+        except Exception:
+            line_h = scale_px(17, scale=s)
+        return max(scale_px(54, scale=s), (2 * line_h) + (2 * pad_y) + scale_px(4, scale=s))
+
+    def set_banner(self, tier: str, text: str) -> None:
+        norm = tier if tier in ("hard", "info") else "none"
+        clean_text = " ".join(str(text or "").split()) if norm != "none" else ""
+        self.tier = norm
+        self.full_text = clean_text
+        if norm == "hard":
+            self.fill_rgba = WARN_HARD_FILL_RGBA
+            self.border_rgba = WARN_HARD_BORDER_RGBA
+            self.icon_color = THEME["warning"]       # #f6bd5a
+            self.text_color = THEME["text_primary"]  # #eef2f8
+            self._bg_hex = composite_rgba_hex(self.fill_rgba, self._parent_bg)
+            self._border_hex = composite_rgba_hex(self.border_rgba, self._parent_bg)
+        elif norm == "info":
+            self.fill_rgba = WARN_INFO_FILL_RGBA
+            self.border_rgba = WARN_INFO_BORDER_RGBA
+            self.icon_color = THEME["text_muted"]      # #8794aa
+            self.text_color = THEME["text_secondary"]  # #aab5c7
+            self._bg_hex = composite_rgba_hex(self.fill_rgba, self._parent_bg)
+            self._border_hex = composite_rgba_hex(self.border_rgba, self._parent_bg)
+        else:
+            self._bg_hex = self._parent_bg
+            self._border_hex = self._parent_bg
+
+        self.tooltip_obj.set_text(clean_text)
+        if not clean_text:
+            self.tooltip_obj._hide()
+        self._redraw()
+
+    def _get_icon_photo(self, tier: str) -> Optional[Any]:
+        key = (tier, self._icon_size, self.icon_color)
+        if key in self._icon_photos:
+            return self._icon_photos[key]
+        try:
+            from PIL import ImageTk
+
+            pil_img = _render_banner_icon_pil(tier, self._icon_size, self.icon_color)
+            if pil_img is not None:
+                photo = ImageTk.PhotoImage(pil_img, master=self)
+                self._icon_photos[key] = photo
+                return photo
+        except Exception:
+            pass
+        return None
+
+    def _wrap_text(self, text: str, max_px: int, max_lines: int) -> str:
+        if not text:
+            return ""
+        try:
+            f_obj = tkfont.Font(root=self, font=self._font)
+        except Exception:
+            return text
+        max_px = max(60, int(max_px))
+        if max_lines <= 1 or f_obj.measure(text) <= max_px:
+            return DialogNoticeRow._truncate_line_end(text, max_px, f_obj)
+
+        words = text.split(" ")
+        lines: list[str] = []
+        idx = 0
+        n = len(words)
+        while idx < n and len(lines) < max_lines - 1:
+            cur = words[idx]
+            if f_obj.measure(cur) > max_px:
+                lo, hi, fit_len = 1, len(cur), 1
+                while lo <= hi:
+                    mid = (lo + hi) // 2
+                    if f_obj.measure(cur[:mid]) <= max_px:
+                        fit_len = mid
+                        lo = mid + 1
+                    else:
+                        hi = mid - 1
+                lines.append(cur[:fit_len])
+                words[idx] = cur[fit_len:]
+                continue
+            idx += 1
+            while idx < n:
+                cand = f"{cur} {words[idx]}"
+                if f_obj.measure(cand) <= max_px:
+                    cur = cand
+                    idx += 1
+                else:
+                    break
+            lines.append(cur)
+        if idx < n:
+            rem = " ".join(words[idx:])
+            lines.append(DialogNoticeRow._truncate_line_end(rem, max_px, f_obj))
+        return "\n".join(lines)
+
+    def _redraw(self) -> None:
+        self.delete("all")
+        if self.tier == "none" or not self.full_text:
+            self.display_text = ""
+            self._bg_photo = None
+            return
+
+        w = self.winfo_width()
+        if w <= 24:
+            try:
+                pw = self.master.winfo_width() if self.master is not None else 0
+            except Exception:
+                pw = 0
+            w = pw if pw > 40 else scale_px(524, scale=self._scale)
+
+        max_lines = 1 if self.tier == "info" else 2
+        avail_text_w = max(80, w - (2 * self._pad_x) - self._icon_size - self._icon_gap - 2)
+        disp = self._wrap_text(self.full_text, avail_text_w, max_lines)
+        self.display_text = disp
+
+        n_lines = max(1, len(disp.splitlines()))
+        pill_h = min(
+            self._max_slot_h,
+            max(self._icon_size + (2 * self._pad_y), (n_lines * self._line_h) + (2 * self._pad_y)),
+        )
+        canvas_h = max(self._max_slot_h, self.winfo_height() if self.winfo_height() > 10 else self._max_slot_h)
+        y0 = max(0, (canvas_h - pill_h) // 2)
+
+        photo = render_rounded_rect_photo(
+            self,
+            width=w,
+            height=pill_h,
+            radius=self._radius,
+            fill=self._bg_hex,
+            outline=self._border_hex,
+            outline_width=1,
+            parent_bg=self._parent_bg,
+            supersample=3,
+        )
+        if photo is not None:
+            self._bg_photo = photo
+            self.create_image(0, y0, image=photo, anchor=tk.NW)
+        else:
+            self._bg_photo = None
+            draw_round_rectangle(
+                self,
+                0,
+                y0,
+                max(2, w - 1),
+                y0 + pill_h - 1,
+                r=self._radius,
+                fill=self._bg_hex,
+                outline=self._border_hex,
+                width=1,
+            )
+
+        # Left 16px icon (vertically centered with pill for 1 line, aligned near top line for 2 lines)
+        icon_x = self._pad_x
+        if n_lines == 1:
+            icon_y = y0 + (pill_h - self._icon_size) // 2
+        else:
+            icon_y = y0 + self._pad_y + max(0, (self._line_h - self._icon_size) // 2)
+
+        icon_photo = self._get_icon_photo(self.tier)
+        if icon_photo is not None:
+            self.create_image(icon_x, icon_y, image=icon_photo, anchor=tk.NW)
+        else:
+            cx = icon_x + self._icon_size // 2
+            cy = icon_y + self._icon_size // 2
+            glyph = "!" if self.tier == "hard" else "i"
+            self.create_text(cx, cy, text=glyph, fill=self.icon_color, font=self._font, anchor=tk.CENTER)
+
+        # Text (12px scaled, max 2 lines)
+        text_x = self._pad_x + self._icon_size + self._icon_gap
+        text_cy = y0 + pill_h // 2
+        self.create_text(
+            text_x,
+            text_cy,
+            text=disp,
+            fill=self.text_color,
+            font=self._font,
+            anchor=tk.W,
+            justify=tk.LEFT,
+        )
+
+    def cget(self, key: str) -> Any:
+        if key == "text":
+            return self.full_text
+        if key == "fg":
+            return self.text_color
+        if key == "bg":
+            return self._bg_hex
+        return super().cget(key)
+
 

@@ -106,6 +106,11 @@ TABLE_SURFACE_RGBA = (12, 16, 25, 168)   # rgba(12,16,25,.66)
 SUNKEN_SURFACE_RGBA = (0, 0, 0, 64)      # rgba(0,0,0,.25)
 MODAL_GLASS_RGBA = (15, 20, 32, 224)     # rgba(15,20,32,.88)
 MODAL_BORDER_RGBA = (255, 255, 255, 26)  # rgba(255,255,255,.10)
+# Two-Tier File Security Warning Banner Tokens
+WARN_HARD_FILL_RGBA = (246, 189, 90, 26)    # rgba(246,189,90,.10)
+WARN_HARD_BORDER_RGBA = (246, 189, 90, 77)  # rgba(246,189,90,.30)
+WARN_INFO_FILL_RGBA = (255, 255, 255, 10)   # rgba(255,255,255,.04)
+WARN_INFO_BORDER_RGBA = (255, 255, 255, 26) # rgba(255,255,255,.10)
 
 # Radius Tokens
 RADIUS_XS = 8
@@ -1669,13 +1674,14 @@ class RoundedButton(tk.Canvas):
                     border_draw = None
                 else:
                     fill_draw = fill_color
-                    border_draw = "" if self.kind == "primary" else border_active
+                    border_draw = border_active if (getattr(self, "_force_border_draw", False) or self.kind != "primary") else ""
                 ring_draw = THEME["focus_ring"] if show_focus else None
                 gap_draw = self.bg_parent if (show_focus and self.kind == "primary") else None
                 inset = 3 if (show_focus and self.kind == "primary") else (2 if show_focus else 0)
 
             photo = None
             if fill_draw or border_draw or ring_draw:
+                outline_w = 2 if getattr(self, "_force_border_draw", False) else 1
                 photo = render_rounded_rect_photo(
                     self,
                     width=w,
@@ -1683,7 +1689,7 @@ class RoundedButton(tk.Canvas):
                     radius=r,
                     fill=fill_draw,
                     outline=border_draw,
-                    outline_width=1,
+                    outline_width=outline_w,
                     inset=inset,
                     outer_ring=ring_draw,
                     outer_ring_width=2,
@@ -1883,6 +1889,41 @@ class RoundedButton(tk.Canvas):
                 self._draw(cur_fill, glow_alpha=self._glow_alpha)
             else:
                 self._draw(self.bg_normal, glow_alpha=0.0)
+
+    def set_confirm_warning(self, armed: bool):
+        """Switches button into/out of amber-bordered confirmation state for hard-tier warnings."""
+        if not hasattr(self, "_saved_normal_style"):
+            self._saved_normal_style = (
+                self.bg_normal,
+                self.bg_hover,
+                self.bg_active,
+                self.border_col,
+                self.border_hover,
+                self.fg,
+            )
+        self._confirm_warning_armed = bool(armed)
+        if armed:
+            self._force_border_draw = True
+            self.bg_normal = composite_rgba_hex((246, 189, 90, 44), self.bg_parent)
+            self.bg_hover = composite_rgba_hex((246, 189, 90, 64), self.bg_parent)
+            self.bg_active = composite_rgba_hex((246, 189, 90, 30), self.bg_parent)
+            self.border_col = THEME["warning"]
+            self.border_hover = THEME["warning"]
+            self.fg = THEME["text_primary"]
+        else:
+            self._force_border_draw = False
+            (
+                self.bg_normal,
+                self.bg_hover,
+                self.bg_active,
+                self.border_col,
+                self.border_hover,
+                self.fg,
+            ) = self._saved_normal_style
+        if self.state != "disabled":
+            self._draw(self.bg_hover if self._glow_alpha > 0.5 else self.bg_normal, glow_alpha=self._glow_alpha)
+        else:
+            self._draw(self.bg_normal, glow_alpha=0.0)
 
     def cget(self, key):
         if key == "text":

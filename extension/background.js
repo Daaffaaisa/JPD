@@ -586,29 +586,91 @@ function cancelAndEraseDownload(downloadId) {
   } catch (e) {}
 }
 
-function checkDoubleExtension(filename) {
-  if (!filename) return { isSuspicious: false, warning: "" };
-  const parts = filename.toLowerCase().split(".");
-  if (parts.length >= 3) {
-    const last = parts[parts.length - 1];
-    const prev = parts[parts.length - 2];
-    const execs = ["exe", "scr", "vbs", "bat", "cmd", "pif", "hta", "jar", "ps1"];
-    const docImgs = ["pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "jpg", "jpeg", "png", "mp4", "mp3", "zip"];
-    if (execs.includes(last) && docImgs.includes(prev)) {
+// === BEGIN_GENERATED_SECURITY_RULES ===
+// Auto-generated from security.py — DO NOT EDIT MANUALLY.
+const JPD_SECURITY_RULES = {
+  hardExtensions: new Set(["application", "appref-ms", "bat", "cmd", "com", "cpl", "hta", "inf", "js", "jse", "library-ms", "lnk", "msc", "pif", "ps1", "psm1", "reg", "scf", "scr", "sct", "settingcontent-ms", "shb", "url", "vbe", "vbs", "wsf", "wsh"]),
+  infoExtensions: new Set(["appx", "appxbundle", "dll", "exe", "jar", "msi", "msix", "msixbundle", "msp"]),
+  decoyExtensions: new Set(["7z", "csv", "doc", "docx", "gif", "jpeg", "jpg", "mkv", "mp3", "mp4", "pdf", "png", "ppt", "pptx", "rar", "rtf", "svg", "txt", "wav", "webp", "xls", "xlsx", "zip"]),
+  knownSafeExtensions: new Set(["7z", "aac", "apk", "avi", "avif", "bin", "bmp", "bz2", "csv", "dmg", "doc", "docx", "epub", "flac", "flv", "gif", "gz", "ico", "iso", "jpeg", "jpg", "json", "m4a", "m4v", "mkv", "mov", "mp3", "mp4", "ogg", "opus", "pdf", "png", "ppt", "pptx", "rar", "rtf", "svg", "tar", "ts", "txt", "wav", "webm", "webp", "xls", "xlsx", "xml", "xz", "zip", "zst"])
+};
+// === END_GENERATED_SECURITY_RULES ===
+
+const _BIDI_OR_CONTROL_RE = /[\u200e\u200f\u202a-\u202e\u2066-\u2069\x00-\x1f\x7f-\x9f]/;
+
+function evaluateFilenameSecurity(filename) {
+  if (!filename || typeof filename !== "string") {
+    return { tier: "none", isSuspicious: false, reasonCode: "", warning: "" };
+  }
+  if (_BIDI_OR_CONTROL_RE.test(filename)) {
+    return {
+      tier: "hard",
+      isSuspicious: true,
+      reasonCode: "obfuscated_chars",
+      warning: "Nama berkas mengandung karakter tersembunyi/RTLO yang dapat memalsukan ekstensi. Jangan buka jika ragu."
+    };
+  }
+  const rawParts = filename.split(/[\\/]+/).filter((p) => p !== "");
+  if (rawParts.length > 0) {
+    const rawSeg = rawParts[rawParts.length - 1];
+    if (rawSeg && rawSeg !== rawSeg.replace(/[. ]+$/, "")) {
       return {
+        tier: "hard",
         isSuspicious: true,
-        warning: `Peringatan: Berkas memiliki ekstensi ganda (.${prev}.${last}) yang umum dipakai adware/malware!`
+        reasonCode: "trailing_dot_space",
+        warning: "Nama berkas memiliki titik/spasi tersembunyi di akhir untuk menyamarkan jenis berkas. Jangan buka jika ragu."
       };
     }
   }
-  const dangerousScripts = ["vbs", "scr", "pif", "hta"];
-  if (parts.length >= 2 && dangerousScripts.includes(parts[parts.length - 1])) {
+
+  const lower = filename.trim().toLowerCase();
+  const parts = lower.split(".").filter(Boolean);
+  if (parts.length < 2) {
+    return { tier: "none", isSuspicious: false, reasonCode: "", warning: "" };
+  }
+  const lastExt = parts[parts.length - 1];
+  const isHardExt = JPD_SECURITY_RULES.hardExtensions.has(lastExt);
+  const isInfoExt = JPD_SECURITY_RULES.infoExtensions.has(lastExt);
+  if (!isHardExt && !isInfoExt) {
+    return { tier: "none", isSuspicious: false, reasonCode: "", warning: "" };
+  }
+
+  if (parts.length >= 3) {
+    const prev = parts[parts.length - 2];
+    const isPenultimateSuspicious =
+      JPD_SECURITY_RULES.decoyExtensions.has(prev) ||
+      JPD_SECURITY_RULES.knownSafeExtensions.has(prev) ||
+      JPD_SECURITY_RULES.hardExtensions.has(prev) ||
+      JPD_SECURITY_RULES.infoExtensions.has(prev) ||
+      /^[a-z]{1,12}$/.test(prev);
+    if (isPenultimateSuspicious) {
+      return {
+        tier: "hard",
+        isSuspicious: true,
+        reasonCode: "double_ext",
+        warning: `Berkas ini memakai ekstensi ganda (.${prev}.${lastExt}) yang sering dipakai untuk menyamarkan malware. Jangan buka jika ragu.`
+      };
+    }
+  }
+
+  if (isHardExt) {
     return {
+      tier: "hard",
       isSuspicious: true,
-      warning: `Peringatan: Berkas .${parts[parts.length - 1]} merupakan skrip berisiko tinggi!`
+      reasonCode: "risky_ext",
+      warning: `Berkas .${lastExt} adalah skrip/pintasan sistem berisiko tinggi yang dapat menjalankan perintah otomatis. Jangan buka jika ragu.`
     };
   }
-  return { isSuspicious: false, warning: "" };
+  return {
+    tier: "info",
+    isSuspicious: true,
+    reasonCode: "risky_ext",
+    warning: "Ini berkas program. Jalankan hanya jika kamu percaya sumbernya."
+  };
+}
+
+function checkDoubleExtension(filename) {
+  return evaluateFilenameSecurity(filename);
 }
 
 function handleInterceptedDownloadItem(item) {
@@ -625,7 +687,7 @@ function handleInterceptedDownloadItem(item) {
   }
 
   cancelAndEraseDownload(item.id);
-  const sec = checkDoubleExtension(filename);
+  const sec = evaluateFilenameSecurity(filename);
   const fileSize = (item.fileSize && item.fileSize > 0) ? item.fileSize : (item.totalBytes || 0);
 
   readAuthorizedCookiesForUrl(downloadUrl, (cookieStr) => {
@@ -639,7 +701,8 @@ function handleInterceptedDownloadItem(item) {
       sec.warning,
       fileSize,
       cookieStr,
-      true
+      true,
+      sec.tier
     );
   });
   return true;
@@ -769,7 +832,7 @@ if (_extRaw && _extRaw.runtime && _extRaw.runtime.onMessage) {
   });
 }
 
-async function sendDownloadToHost(url, title, autoStart = false, referer = "", callback = null, isSuspicious = false, securityWarning = "", fileSize = 0, cookie = "", autoIntercept = false) {
+async function sendDownloadToHost(url, title, autoStart = false, referer = "", callback = null, isSuspicious = false, securityWarning = "", fileSize = 0, cookie = "", autoIntercept = false, securityTier = "none") {
   if (typeof autoStart === "function") {
     callback = autoStart;
     autoStart = false;
@@ -778,14 +841,17 @@ async function sendDownloadToHost(url, title, autoStart = false, referer = "", c
     callback = referer;
     referer = "";
   }
+  const effectiveTier = securityTier && securityTier !== "none" ? securityTier : evaluateFilenameSecurity(title || "").tier;
+  const effectiveAutoStart = effectiveTier === "hard" ? false : Boolean(autoStart);
   const payload = {
     url: url,
     title: title || "media_file",
     parts: 32,
-    auto_start: autoStart || false,
+    auto_start: effectiveAutoStart,
     auto_intercept: Boolean(autoIntercept),
     referer: referer || "",
-    is_suspicious: isSuspicious,
+    is_suspicious: Boolean(isSuspicious || effectiveTier !== "none"),
+    security_tier: effectiveTier,
     security_warning: securityWarning || "",
     file_size: fileSize || 0,
     cookie: cookie || "",

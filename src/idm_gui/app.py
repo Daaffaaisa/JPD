@@ -27,6 +27,7 @@ from idm_core.security import (
     detect_download_category,
     evaluate_filename_security,
     get_filename_warning_severity,
+    get_filename_warning_tier,
     resolve_safe_output_path,
     sanitize_client_filename,
     validate_client_category,
@@ -5988,15 +5989,20 @@ class IDMGUIApp:
     def _get_clean_title_with_ext(self, url: str, title: str, category: str) -> str:
         return sanitize_client_filename(title, url=url, category=category)
 
-    def _check_file_security(self, filename: str) -> tuple[bool, str]:
-        """Evaluates dangerous single and double extensions using single-source `idm_core.security`."""
-        is_susp, reason_code, params = evaluate_filename_security(filename)
-        if not is_susp:
+    def _check_file_security(self, filename: str, *, raw_filename: Optional[str] = None) -> tuple[bool, str]:
+        """Evaluates two-tier file security warnings using single-source `idm_core.security`."""
+        is_susp, reason_code, params = evaluate_filename_security(filename, raw_filename=raw_filename)
+        tier = get_filename_warning_tier(filename, raw_filename=raw_filename)
+        if not is_susp or tier == "none":
             return False, ""
+        if tier == "info":
+            return True, tr("sec_warn_info_program")
         if reason_code == "double_ext":
             return True, tr("sec_warn_double_ext", **params)
-        if get_filename_warning_severity(filename) == "caution":
-            return True, tr("sec_warn_installer_ext", **params)
+        if reason_code == "obfuscated_chars":
+            return True, tr("sec_warn_obfuscated_chars")
+        if reason_code == "trailing_dot_space":
+            return True, tr("sec_warn_trailing_dot_space")
         return True, tr("sec_warn_risky_ext", **params)
 
     def _on_server_task_added(self, task_id: str, payload: dict):
@@ -6058,13 +6064,19 @@ class IDMGUIApp:
                 self.queue.delete_task(task_id)
                 return
 
-            # Check file safety
-            is_suspicious, sec_warning = self._check_file_security(clean_title)
-            sec_severity = get_filename_warning_severity(clean_title)
-            if payload.get("is_suspicious"):
+            # Check two-tier file safety (preserving raw_title for RTLO/trailing-dot obfuscation detection)
+            raw_title_hint = str(payload.get("raw_title") or incoming_title or "")
+            is_suspicious, sec_warning = self._check_file_security(clean_title, raw_filename=raw_title_hint)
+            sec_tier = get_filename_warning_tier(clean_title, raw_filename=raw_title_hint)
+            payload_tier = str(payload.get("security_tier") or "").strip().lower()
+            if payload_tier == "hard" and sec_tier != "hard":
+                sec_tier = "hard"
                 is_suspicious = True
                 sec_warning = payload.get("security_warning") or sec_warning
-                sec_severity = "danger"
+            elif payload.get("is_suspicious") and sec_tier == "none":
+                sec_tier = "info" if payload_tier == "info" else "hard"
+                is_suspicious = True
+                sec_warning = payload.get("security_warning") or sec_warning
 
             # If fileSize is already known from browser payload, use it directly (PREVENTS BURNING ONE-TIME TOKENS!)
             payload_size = int(payload.get("file_size", 0))
@@ -6113,7 +6125,8 @@ class IDMGUIApp:
                 on_action=on_dialog_action,
                 is_suspicious=is_suspicious,
                 security_warning=sec_warning,
-                security_severity=sec_severity if sec_severity != "none" else "danger",
+                security_severity=sec_tier,
+                raw_filename=raw_title_hint,
                 is_probing=probed_size <= 0,
             )
             self._last_download_info_dialog = dlg
@@ -8809,7 +8822,7 @@ class IDMGUIApp:
                     self._notify_task_state_changed()
 
         is_susp_manual, warn_manual = self._check_file_security(title)
-        sev_manual = get_filename_warning_severity(title)
+        tier_manual = get_filename_warning_tier(title)
         dlg = DownloadInfoDialog(
             parent=self.root,
             url=url,
@@ -8819,7 +8832,7 @@ class IDMGUIApp:
             on_action=on_action,
             is_suspicious=is_susp_manual,
             security_warning=warn_manual,
-            security_severity=sev_manual if sev_manual != "none" else "danger",
+            security_severity=tier_manual,
             is_probing=not is_yt,
         )
         dlg_ref["dlg"] = dlg

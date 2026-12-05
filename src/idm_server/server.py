@@ -25,6 +25,7 @@ from idm_core.security import (
     UnsafePathError,
     detect_download_category,
     evaluate_filename_security,
+    get_filename_warning_tier,
     resolve_safe_output_path,
     sanitize_client_filename,
     strip_url_for_motw,
@@ -453,13 +454,15 @@ class LocalServerHandler(BaseHTTPRequestHandler):
             return
 
         raw_title = payload.get("title")
+        raw_title_str = raw_title if isinstance(raw_title, str) else ""
         raw_cat = payload.get("category")
         if raw_cat is not None and str(raw_cat).strip() != "":
             category = validate_client_category(raw_cat, default="Umum")
         else:
-            category = detect_download_category(url, str(raw_title or ""))
+            category = detect_download_category(url, raw_title_str)
         clean_title = sanitize_client_filename(raw_title, url=url, category=category)
-        is_susp, sec_code, sec_params = evaluate_filename_security(clean_title)
+        is_susp, sec_code, sec_params = evaluate_filename_security(clean_title, raw_filename=raw_title_str)
+        sec_tier = get_filename_warning_tier(clean_title, raw_filename=raw_title_str)
         try:
             from idm_gui.settings import settings
 
@@ -502,11 +505,17 @@ class LocalServerHandler(BaseHTTPRequestHandler):
         clean_payload["url"] = url
         clean_payload["category"] = category
         clean_payload["title"] = clean_title if raw_title else ""
+        clean_payload["raw_title"] = raw_title_str
         clean_payload["caller_browser"] = caller_browser
+        clean_payload["security_tier"] = sec_tier
         if is_excluded and not auto_intercept:
             clean_payload["auto_start"] = False
-        if is_susp:
+        if sec_tier == "hard":
             clean_payload["auto_start"] = False
+            clean_payload["is_suspicious"] = True
+            clean_payload["security_reason_code"] = sec_code
+            clean_payload["security_reason_params"] = sec_params
+        elif sec_tier == "info":
             clean_payload["is_suspicious"] = True
             clean_payload["security_reason_code"] = sec_code
             clean_payload["security_reason_params"] = sec_params

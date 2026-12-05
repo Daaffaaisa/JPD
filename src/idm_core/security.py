@@ -91,15 +91,11 @@ _CLIENT_CATEGORY_ALIASES: dict[str, str] = {
     "general": "Umum",
 }
 
-# Complete single-source dangerous executable/script/shortcut/installer/shell extension set (Langkah 0 #4).
-# Every extension in this set triggers a security warning (both standalone and in double extensions)
-# and MUST NEVER be hidden or stripped during sanitization.
-DANGEROUS_EXEC_EXTS = frozenset(
+# Complete single-source two-tier file security catalog (UI, server, and extension).
+# HARD tier (27 extensions): scripts, shell shortcuts, Windows control/handler files, and
+# obfuscated/double-extension disguises. Always blocks silent download & requires 2-step confirmation.
+HARD_WARNING_EXTENSIONS = frozenset(
     {
-        "exe",
-        "scr",
-        "com",
-        "pif",
         "bat",
         "cmd",
         "ps1",
@@ -111,16 +107,13 @@ DANGEROUS_EXEC_EXTS = frozenset(
         "wsf",
         "wsh",
         "hta",
-        "msi",
-        "msp",
-        "msix",
-        "appx",
+        "scr",
+        "pif",
+        "com",
         "lnk",
         "url",
         "scf",
         "reg",
-        "dll",
-        "jar",
         "cpl",
         "inf",
         "application",
@@ -133,12 +126,29 @@ DANGEROUS_EXEC_EXTS = frozenset(
     }
 )
 
-# Backwards-compatible alias kept for callers importing RISKY_SCRIPT_OR_SHORTCUT_EXTS
-RISKY_SCRIPT_OR_SHORTCUT_EXTS = DANGEROUS_EXEC_EXTS
+# INFO tier (9 extensions): standard Windows program/installer/library formats.
+# Shown as a non-blocking single-line info banner (unless disguised with double-ext/RTLO/trailing dots).
+INFO_WARNING_EXTENSIONS = frozenset(
+    {
+        "exe",
+        "msi",
+        "msp",
+        "msix",
+        "appx",
+        "appxbundle",
+        "msixbundle",
+        "dll",
+        "jar",
+    }
+)
 
-# Standalone standard Windows program/installer formats shown with warm amber caution (never auto-started),
-# whereas scripts/shortcuts/control files and deceptive double-extensions use high-severity red danger banners.
-INSTALLER_CAUTION_EXTS = frozenset({"exe", "msi", "msp", "msix", "appx"})
+# Complete union of all executable/script/shortcut/installer/shell extensions.
+# Every extension in this set MUST NEVER be hidden or stripped during sanitization.
+DANGEROUS_EXEC_EXTS = HARD_WARNING_EXTENSIONS | INFO_WARNING_EXTENSIONS
+
+# Backwards-compatible aliases kept for legacy callers
+RISKY_SCRIPT_OR_SHORTCUT_EXTS = DANGEROUS_EXEC_EXTS
+INSTALLER_CAUTION_EXTS = INFO_WARNING_EXTENSIONS
 
 DOCUMENT_OR_MEDIA_DECOY_EXTS = frozenset(
     {
@@ -300,14 +310,41 @@ def detect_download_category(url: str, title: str = "") -> str:
     return "Umum"
 
 
-def evaluate_filename_security(filename: str) -> tuple[bool, str, dict[str, str]]:
-    """Single-source dangerous extension & double-extension evaluator for both server and UI.
+def _detect_raw_filename_obfuscation(raw_value: Optional[str]) -> tuple[bool, str]:
+    """Detects RTLO/bidi overrides, control characters, or trailing dots/spaces on a raw filename."""
+    if not isinstance(raw_value, str) or not raw_value:
+        return False, ""
+    if _BIDI_CHARS_RE.search(raw_value) or _CONTROL_CHARS_RE.search(raw_value):
+        return True, "obfuscated_chars"
+    # Extract the final path segment WITHOUT stripping trailing dots or spaces
+    raw_parts = [p for p in re.split(r"[\\/]+", raw_value) if p != ""]
+    if raw_parts:
+        raw_seg = raw_parts[-1]
+        if raw_seg and raw_seg != raw_seg.rstrip(". "):
+            return True, "trailing_dot_space"
+    return False, ""
+
+
+def evaluate_filename_security(
+    filename: str,
+    *,
+    raw_filename: Optional[str] = None,
+) -> tuple[bool, str, dict[str, str]]:
+    """Single-source two-tier filename security evaluator for UI, server, and extension.
 
     Returns `(is_suspicious, reason_code, format_params)` where `reason_code` is:
-    - `"double_ext"` with `{"penultimate_ext": ..., "last_ext": ...}`
-    - `"risky_ext"` with `{"ext": ...}`
+    - `"obfuscated_chars"` (RTLO/bidi override or control characters) -> hard tier
+    - `"trailing_dot_space"` (trailing dots/spaces spoofing file type) -> hard tier
+    - `"double_ext"` with `{"penultimate_ext": ..., "last_ext": ...}` -> hard tier
+    - `"risky_ext"` with `{"ext": ...}` -> hard tier if in `HARD_WARNING_EXTENSIONS`,
+      info tier if in `INFO_WARNING_EXTENSIONS`
     - `""` when benign.
     """
+    for candidate in (raw_filename, filename):
+        is_obf, obf_code = _detect_raw_filename_obfuscation(candidate)
+        if is_obf:
+            return True, obf_code, {"filename": (filename or "").strip()}
+
     lower = (filename or "").strip().lower()
     parts = [p for p in lower.split(".") if p]
     if len(parts) < 2:
@@ -330,14 +367,64 @@ def evaluate_filename_security(filename: str) -> tuple[bool, str, dict[str, str]
     return True, "risky_ext", {"ext": last_ext}
 
 
-def get_filename_warning_severity(filename: str) -> str:
-    """Classifies UI banner severity: `'none'`, `'caution'` (amber installer), or `'danger'` (red script/double-ext)."""
-    is_susp, reason_code, params = evaluate_filename_security(filename)
+def get_filename_warning_tier(
+    filename: str,
+    *,
+    raw_filename: Optional[str] = None,
+) -> str:
+    """Returns canonical two-tier classification: `'none'`, `'info'`, or `'hard'`."""
+    is_susp, reason_code, params = evaluate_filename_security(filename, raw_filename=raw_filename)
     if not is_susp:
         return "none"
-    if reason_code == "risky_ext" and params.get("ext") in INSTALLER_CAUTION_EXTS:
-        return "caution"
-    return "danger"
+    if reason_code in ("double_ext", "obfuscated_chars", "trailing_dot_space"):
+        return "hard"
+    if reason_code == "risky_ext" and params.get("ext") in INFO_WARNING_EXTENSIONS:
+        return "info"
+    return "hard"
+
+
+def get_filename_warning_severity(
+    filename: str,
+    *,
+    raw_filename: Optional[str] = None,
+) -> str:
+    """Canonical alias for `get_filename_warning_tier` (`'none'`, `'info'`, or `'hard'`)."""
+    return get_filename_warning_tier(filename, raw_filename=raw_filename)
+
+
+_GENERATED_SECURITY_RULES_RE = re.compile(
+    r"// === BEGIN_GENERATED_SECURITY_RULES ===[\s\S]*?// === END_GENERATED_SECURITY_RULES ===",
+    re.MULTILINE,
+)
+
+
+def generate_extension_security_rules_js() -> str:
+    """Generates the single-source JS security rules block consumed by `extension/background.js`."""
+    import json
+
+    hard_js = json.dumps(sorted(HARD_WARNING_EXTENSIONS))
+    info_js = json.dumps(sorted(INFO_WARNING_EXTENSIONS))
+    decoy_js = json.dumps(sorted(DOCUMENT_OR_MEDIA_DECOY_EXTS))
+    safe_js = json.dumps(sorted(KNOWN_SAFE_EXTS))
+    return (
+        "// === BEGIN_GENERATED_SECURITY_RULES ===\n"
+        "// Auto-generated from security.py — DO NOT EDIT MANUALLY.\n"
+        "const JPD_SECURITY_RULES = {\n"
+        f"  hardExtensions: new Set({hard_js}),\n"
+        f"  infoExtensions: new Set({info_js}),\n"
+        f"  decoyExtensions: new Set({decoy_js}),\n"
+        f"  knownSafeExtensions: new Set({safe_js})\n"
+        "};\n"
+        "// === END_GENERATED_SECURITY_RULES ==="
+    )
+
+
+def sync_extension_security_rules(bg_source: str) -> str:
+    """Replaces the generated security rules block in `background.js` with the canonical output from `security.py`."""
+    block = generate_extension_security_rules_js()
+    if not _GENERATED_SECURITY_RULES_RE.search(bg_source):
+        raise ValueError("Missing BEGIN_GENERATED_SECURITY_RULES / END_GENERATED_SECURITY_RULES markers in background.js")
+    return _GENERATED_SECURITY_RULES_RE.sub(lambda _m: block, bg_source, count=1)
 
 
 def validate_download_url(raw_url: Any, *, max_len: int = 4096) -> str:

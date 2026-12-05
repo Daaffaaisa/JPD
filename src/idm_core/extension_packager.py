@@ -22,6 +22,7 @@ from idm_core.extension_allowlist import (
     get_allowed_firefox_extension_ids,
     load_extension_allowlist,
 )
+from idm_core.security import sync_extension_security_rules
 
 _SNIFFER_BLOCK_RE = re.compile(
     r"// === BEGIN_FULL_EDITION_SNIFFER ===[\s\S]*?// === END_FULL_EDITION_SNIFFER ===\r?\n?",
@@ -93,9 +94,9 @@ def build_extension_package(
     for fname in _COMMON_FILES:
         shutil.copy2(os.path.join(abs_src, fname), os.path.join(abs_out, fname))
 
-    # 2. Prepare background.js (and content.js for Full Edition)
+    # 2. Prepare background.js (sync single-source security rules from security.py; copy content.js for Full Edition)
     with open(os.path.join(abs_src, "background.js"), "r", encoding="utf-8") as _bg_fh:
-        bg_raw = _bg_fh.read()
+        bg_raw = sync_extension_security_rules(_bg_fh.read())
     if norm_edition == "store":
         bg_out = _SNIFFER_BLOCK_RE.sub("", bg_raw)
         bg_out = _MEDIA_MSG_BLOCK_RE.sub("", bg_out)

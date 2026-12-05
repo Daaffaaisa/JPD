@@ -12,6 +12,19 @@ if SRC_DIR not in sys.path:
     sys.path.insert(0, SRC_DIR)
 
 from idm_core.extension_packager import build_all_extension_packages
+from idm_core.security import sync_extension_security_rules
+
+
+def _sync_source_background_rules() -> None:
+    bg_path = os.path.join(REPO_ROOT, "extension", "background.js")
+    if not os.path.isfile(bg_path):
+        return
+    with open(bg_path, "r", encoding="utf-8") as fh:
+        raw = fh.read()
+    synced = sync_extension_security_rules(raw)
+    if synced != raw:
+        with open(bg_path, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(synced)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -28,6 +41,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    _sync_source_background_rules()
     built = build_all_extension_packages(args.out_dir, create_zips=not args.no_zip)
     for name, info in built.items():
         id_label = info["derived_chromium_id"] or info["gecko_id"] or "(store-assigned)"
