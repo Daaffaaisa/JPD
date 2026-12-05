@@ -1,6 +1,6 @@
 @echo off
 title JustPressDownload (JPD) Desktop App
-cd /d "%~dp0"
+cd /d "%~dp0.."
 
 if exist "JustPressDownload.exe" (
     start "" "JustPressDownload.exe"

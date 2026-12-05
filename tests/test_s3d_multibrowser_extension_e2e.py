@@ -540,6 +540,7 @@ def test_s3d_extension_install_md_exists_and_keeps_honest_support_matrix():
             assert "di luar lingkup" in low, f"Safari must be marked out of scope: {line}"
 
 
+@pytest.mark.local_only
 def test_s3d_dist_chromium_loads_in_real_installed_edge_with_fixed_id(tmp_path):
     """Automated load smoke test of built Chromium MV3 package against real installed Microsoft Edge."""
     edge_exe = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
@@ -711,6 +712,7 @@ def _find_testing_chromium_binary() -> str | None:
     return None
 
 
+@pytest.mark.local_only
 @pytest.mark.parametrize("browser_kind", ["chromium_for_testing", "edge"])
 def test_s3d_real_browser_positive_download_flow_chromium_and_edge(tmp_path, browser_kind):
     """S3d-5(c): Real browser (--load-extension) clicks a download link -> extension intercepts via

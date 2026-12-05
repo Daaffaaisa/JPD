@@ -16,6 +16,7 @@ from jpd_gui.settings import (
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
+@pytest.mark.local_only
 def test_standalone_executable_exists():
     assert APP_EXECUTABLE_NAME == "JustPressDownload.exe"
     assert HOST_EXECUTABLE_NAME == "JustPressDownloadHost.exe"
@@ -40,6 +41,7 @@ def test_main_app_entrypoint_exists():
     assert "from jpd_gui.app import main" in content
 
 
+@pytest.mark.local_only
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows HKCU registry check")
 def test_hkcu_registry_entries_point_to_existing_canonical_binaries():
     """Reads actual HKCU protocol, startup Run, and Native Messaging keys and verifies every target file exists."""

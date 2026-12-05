@@ -168,6 +168,45 @@ def test_single_source_extension_sets_and_two_tier_classification():
         assert is_susp is False and code == ""
 
 
+def test_com_domain_url_without_file_path_is_not_flagged_as_hard_executable(tk_root):
+    """Domain TLD `.com` (e.g. https://www.google.com without file path) MUST NOT trigger `.com` hard warning,
+    whereas an actual `.com` file path (https://example.org/payload.com) MUST trigger hard tier."""
+    from jpd_core.security import sanitize_client_filename
+
+    eng = DownloadEngine()
+    try:
+        for url in ("https://www.google.com", "https://www.google.com/", "https://example.com?q=hello"):
+            derived_from_empty = sanitize_client_filename("", url=url, category="Umum")
+            derived_from_url_title = sanitize_client_filename(url, url=url, category="Umum")
+            derived_from_host_title = sanitize_client_filename("www.google.com", url="https://www.google.com", category="Umum")
+            derived_from_engine = sanitize_client_filename(eng.get_filename(url), url=url, category="Umum")
+
+            for derived in (derived_from_empty, derived_from_url_title, derived_from_host_title, derived_from_engine):
+                assert not derived.lower().endswith(".com"), f"Domain TLD leaked into filename for {url}: {derived}"
+                assert get_filename_warning_tier(derived) == "none", f"False positive warning for {url} -> {derived}"
+
+            dlg = DownloadInfoDialog(
+                parent=tk_root,
+                url=url,
+                title=derived_from_engine,
+                category="Umum",
+            )
+            assert dlg.warning_tier == "none"
+            dlg.top.destroy()
+
+        # Genuine .com file in URL path or explicit filename MUST still trigger hard tier
+        for real_com_url, raw_t in (
+            ("https://example.org/payload.com", ""),
+            ("https://cdn.example.org/bin/tool.com", "tool.com"),
+            ("https://example.org/download?id=1", "runner.com"),
+        ):
+            derived_com = sanitize_client_filename(raw_t, url=real_com_url, category="Program")
+            assert derived_com.lower().endswith(".com")
+            assert get_filename_warning_tier(derived_com) == "hard"
+    finally:
+        eng.close()
+
+
 def test_extension_uses_single_source_security_rules_and_matches_python(tmp_path):
     """Extension background.js and all 4 built packages match security.py single source in Node VM."""
     generated_block = generate_extension_security_rules_js()

@@ -531,7 +531,33 @@ def sanitize_client_filename(
 ) -> str:
     """Produces a safe, single-segment Windows filename<=`max_len` without hiding dangerous extensions."""
     raw_str = str(raw_title) if raw_title is not None else ""
+    url_str = str(url or "")
+    parsed_url_host = ""
+    parsed_url_path_seg = ""
+    if url_str:
+        try:
+            _pu = urllib.parse.urlsplit(url_str)
+            parsed_url_host = (_pu.hostname or "").strip().lower()
+            parsed_url_path_seg = _extract_safe_single_segment(urllib.parse.unquote(_pu.path or ""))
+        except Exception:
+            parsed_url_host = ""
+            parsed_url_path_seg = ""
+
+    # If raw_title itself is an HTTP(S) URL (e.g. a bare domain like `https://www.google.com`),
+    # extract ONLY its path component so a `.com` TLD in the hostname is never treated as a `.com` executable.
+    raw_trimmed = raw_str.strip()
+    if re.match(r"^https?://", raw_trimmed, re.IGNORECASE):
+        try:
+            _rt = urllib.parse.urlsplit(raw_trimmed)
+            raw_str = urllib.parse.unquote(_rt.path or "")
+        except Exception:
+            raw_str = ""
+
     clean = _extract_safe_single_segment(raw_str)
+    # Likewise, if raw_title is simply the bare hostname of a pathless URL (e.g. "www.google.com"),
+    # do not turn the domain name into a `.com` executable filename.
+    if clean and parsed_url_host and not parsed_url_path_seg and clean.lower() == parsed_url_host:
+        clean = ""
     norm_cat = validate_client_category(category, default="") if category else ""
 
     has_recognized_ext = False

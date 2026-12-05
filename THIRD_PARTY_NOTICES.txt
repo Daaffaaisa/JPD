@@ -100,7 +100,7 @@ LGPLv3 COMPLIANCE & RELINKING OBLIGATIONS:
                  and Tcl/Tk BSD-style License
    Project URL : https://www.python.org/
 --------------------------------------------------------------------------------
-See `python_license.txt` in the repository root and https://docs.python.org/3/license.html.
+See `docs/python_license.txt` in the repository and https://docs.python.org/3/license.html.
 
 ================================================================================
 B. OPTIONAL EXTERNAL SUBPROCESS UTILITIES (NOT BUNDLED IN SOURCE REPO)

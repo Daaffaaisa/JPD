@@ -62,6 +62,7 @@ def _send_tab(widget: tk.Widget, root: tk.Misc, backward: bool = False):
     root.update()
 
 
+@pytest.mark.local_only
 def test_f1a_rest_state_pixel_parity_with_reference_commit():
     repo_root = pathlib.Path(__file__).resolve().parents[1]
     py_exe = sys.executable

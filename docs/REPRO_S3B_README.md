@@ -1,4 +1,4 @@
-# Panduan `repro_s3b_real_clicks.py` & Checklist Uji Manual 10 Langkah
+# Panduan `scripts/repro_s3b_real_clicks.py` & Checklist Uji Manual 10 Langkah
 
 Dokumen ini menjelaskan cara menjalankan skrip verifikasi klik nyata satu perintah di desktop Windows interaktif serta daftar periksa uji manual 10 langkah untuk perilaku **Pause / Resume / Antrean / Pemberitahuan (S3b Kelompok 1–5)**.
 
@@ -9,10 +9,10 @@ Dokumen ini menjelaskan cara menjalankan skrip verifikasi klik nyata satu perint
 Dari root repositori:
 
 ```powershell
-uv run python repro_s3b_real_clicks.py
+uv run python scripts/repro_s3b_real_clicks.py
 ```
 
-*(Atau langsung dengan virtualenv lokal: `.\.venv\Scripts\python.exe repro_s3b_real_clicks.py`. Bila sedang tanpa internet, tambahkan `--offline-only`.)*
+*(Atau langsung dengan virtualenv lokal: `.\.venv\Scripts\python.exe scripts\repro_s3b_real_clicks.py`. Bila sedang tanpa internet, tambahkan `--offline-only`.)*
 
 ---
 

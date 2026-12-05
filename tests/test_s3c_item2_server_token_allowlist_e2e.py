@@ -79,6 +79,7 @@ def _terminate_browser_tree_win32(proc: subprocess.Popen, wait_s: float = 5.0) -
         time.sleep(0.35)
 
 
+@pytest.mark.local_only
 def test_s3c2_attack1_real_headless_chrome_brave_edge_cross_origin_webpage_blocked(tmp_path):
     """Real headless Chrome, Brave, and Edge loading an evil cross-origin page MUST fail to queue downloads or read /api/status."""
     dl_dir = tmp_path / "VictimDownloads"
@@ -403,8 +404,13 @@ def test_s3c2_attack5_single_source_allowlist_and_manifest_hygiene(tmp_path, mon
     for cat in ("Umum", "Video", "Musik", "Gambar", "Program", "Dokumen", "Berkas Terkompresi"):
         settings.set_category_path(cat, str(dl_dir))
 
-    chrom_manifest = json.load(open(os.path.join(REPO_ROOT, "manifests", "com.justpressdownload.host.json"), encoding="utf-8"))
-    moz_manifest = json.load(open(os.path.join(REPO_ROOT, "manifests", "com.justpressdownload.host.moz.json"), encoding="utf-8"))
+    from scripts.register_extension import generate_native_host_manifests
+
+    fake_host = tmp_path / "JustPressDownloadHost.exe"
+    fake_host.write_bytes(b"MZ-stub")
+    chrom_m_path, moz_m_path = generate_native_host_manifests(str(tmp_path / "manifests"), str(fake_host))
+    chrom_manifest = json.load(open(chrom_m_path, encoding="utf-8"))
+    moz_manifest = json.load(open(moz_m_path, encoding="utf-8"))
     ext_manifest = json.load(open(os.path.join(REPO_ROOT, "extension", "manifest.json"), encoding="utf-8"))
 
     # 1. Verify zero Tonec or legacy placeholder/path-hash IDs in host manifests

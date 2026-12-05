@@ -7950,7 +7950,6 @@ class JPDApp:
         start_ca = max(0.0, min(1.0, float(panel.content_alpha)))
         panel.target_width = end_w
         panel._animating = True
-        t0 = time.perf_counter()
         frame_times: list[float] = []
 
         det_ov = getattr(self, "_details_overlay", None)
@@ -7960,6 +7959,8 @@ class JPDApp:
         )
         is_dock_sync = bool(used_overlay and det_ov._place_mode == "dock_sync")
         slide_ms = 240.0 if (is_dock_sync or not used_overlay) else 225.0
+        # Anchor slide clock AFTER one-time overlay snapshot setup so frame 0 never skips the 80ms fade-in delay
+        t0 = time.perf_counter()
 
         def _finish():
             self._details_slide_after_id = None

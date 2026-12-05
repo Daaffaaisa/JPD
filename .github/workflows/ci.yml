@@ -34,15 +34,17 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e . pyinstaller
 
-      - name: Run pytest suite (excluding desktop_focus and timing)
+      - name: Run pytest suite (excluding desktop_focus, timing, and local_only)
         # Note:
         # - `desktop_focus` tests enter native Win32 modal SC_SIZE/SetWinEventHook drag loops that require
         #   an unlocked interactive foreground desktop (unavailable on headless GitHub Actions runners).
         # - `timing` tests assert strict wall-clock animation/settle windows sensitive to shared runner CPU jitter.
-        # Both markers are verified locally on interactive Windows hardware before release.
+        # - `local_only` tests depend on prebuilt local .exe artifacts, live HKCU registration keys,
+        #   deep git history (ff1aa6b pixel parity), or locally installed Chrome/Brave/Edge/Playwright binaries.
+        # All three markers are verified locally on interactive Windows hardware before release.
         shell: pwsh
         run: |
-          python -m pytest tests -m "not desktop_focus and not timing" -q
+          python -m pytest tests -m "not desktop_focus and not timing and not local_only" -q
 
       - name: Verify yt-dlp hybrid fragment resume contract
         shell: pwsh
@@ -53,7 +55,7 @@ jobs:
         shell: pwsh
         run: |
           python scripts/build_extensions.py
-          python -m pytest tests/test_s3d_multibrowser_extension_e2e.py -k "not real_browser_positive" -q
+          python -m pytest tests/test_s3d_multibrowser_extension_e2e.py -m "not local_only" -q
           npx --yes web-ext lint --warnings-as-errors --source-dir dist/extension-firefox
           npx --yes web-ext lint --warnings-as-errors --source-dir dist/extension-store-firefox
 

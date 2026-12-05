@@ -262,6 +262,57 @@ def register_protocol(
         return False
 
 
+def generate_native_host_manifests(
+    manifests_dir: str,
+    host_exe_path: str,
+) -> tuple[str, str]:
+    """Generates both Chromium and Firefox Native Messaging manifests from scratch using single-source allowlist IDs.
+
+    Returns `(chromium_manifest_path, firefox_manifest_path)`.
+    """
+    import sys as _sys
+
+    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    src_dir = os.path.join(base_dir, "src")
+    if os.path.isdir(src_dir) and src_dir not in _sys.path:
+        _sys.path.insert(0, src_dir)
+    from jpd_core.extension_allowlist import (
+        get_allowed_chromium_origins,
+        get_allowed_firefox_extension_ids,
+    )
+
+    abs_dir = os.path.abspath(manifests_dir)
+    os.makedirs(abs_dir, exist_ok=True)
+    abs_host = os.path.abspath(host_exe_path)
+
+    chromium_path = os.path.join(abs_dir, f"{ACTIVE_HOST}.json")
+    firefox_path = os.path.join(abs_dir, f"{ACTIVE_HOST}.moz.json")
+
+    chromium_data = {
+        "name": ACTIVE_HOST,
+        "description": "Just Press Download (JPD) Native Messaging Host",
+        "path": abs_host,
+        "type": "stdio",
+        "allowed_origins": list(get_allowed_chromium_origins(trailing_slash=True)),
+    }
+    firefox_data = {
+        "name": ACTIVE_HOST,
+        "description": "Just Press Download (JPD) Native Messaging Host for Firefox",
+        "path": abs_host,
+        "type": "stdio",
+        "allowed_extensions": sorted(get_allowed_firefox_extension_ids()),
+    }
+
+    with open(chromium_path, "w", encoding="utf-8", newline="\n") as fh:
+        json.dump(chromium_data, fh, indent=2)
+        fh.write("\n")
+    with open(firefox_path, "w", encoding="utf-8", newline="\n") as fh:
+        json.dump(firefox_data, fh, indent=2)
+        fh.write("\n")
+
+    return chromium_path, firefox_path
+
+
 def verify_registration_status() -> int:
     """Read-only diagnostic helper for manual Chrome/Edge/Brave/Opera/Vivaldi/Firefox checks."""
     print("=== Native Messaging Host Registry Diagnostic (HKCU) ===")
@@ -322,12 +373,8 @@ def main() -> None:
     if mig["removed"]:
         print(f"[✔] Membersihkan {len(mig['removed'])} kunci registri lama (cadangan di {backup_dir})")
 
-    chromium_manifest = os.path.join(base_dir, "manifests", "com.justpressdownload.host.json")
-    firefox_manifest = os.path.join(base_dir, "manifests", "com.justpressdownload.host.moz.json")
-
-    for m in (chromium_manifest, firefox_manifest):
-        if os.path.exists(m) and os.path.isfile(host_exe):
-            update_manifest_target_path(m, host_exe)
+    manifests_dir = os.path.join(base_dir, "manifests")
+    chromium_manifest, firefox_manifest = generate_native_host_manifests(manifests_dir, host_exe)
 
     for browser in ("chrome", "edge", "brave", "vivaldi"):
         register_host(browser, ACTIVE_HOST, chromium_manifest)

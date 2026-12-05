@@ -1,11 +1,11 @@
 """One-command interactive desktop real-click verification for Just Press Download (S3b / Kelompok 1–5).
 
-Usage (from jpd_cli directory):
-    uv run python repro_s3b_real_clicks.py
+Usage (from repository root):
+    uv run python scripts/repro_s3b_real_clicks.py
     # or:
-    .\\.venv\\Scripts\\python.exe repro_s3b_real_clicks.py
+    .\\.venv\\Scripts\\python.exe scripts\\repro_s3b_real_clicks.py
     # optional offline-only mode (skips ~5.6 MB public Ubuntu mirror check):
-    uv run python repro_s3b_real_clicks.py --offline-only
+    uv run python scripts/repro_s3b_real_clicks.py --offline-only
 
 Safety guarantees:
 1. NEVER reads or writes the user's real ~/.idm_clone/settings.json or tasks.json
@@ -30,8 +30,8 @@ import time
 import tkinter as tk
 from typing import Any, Callable, Optional
 
-# Ensure local src/ is importable when invoked directly via `python repro_s3b_real_clicks.py`
-REPO_DIR = os.path.dirname(os.path.abspath(__file__))
+# Ensure local src/ is importable when invoked directly via `python scripts/repro_s3b_real_clicks.py`
+REPO_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC_DIR = os.path.join(REPO_DIR, "src")
 if SRC_DIR not in sys.path:
     sys.path.insert(0, SRC_DIR)

@@ -159,18 +159,53 @@ def test_host_app_native_messaging_handling(monkeypatch):
     assert resp_data.get("status") == "ok"
 
 
+def test_register_extension_generates_native_host_manifests_from_scratch(tmp_path):
+    """Generates both Chromium and Firefox Native Messaging manifests from scratch in an empty temp dir
+    using the active binary path and single-source extension_allowlist.json IDs (without touching HKCU)."""
+    import os
+    from jpd_core.extension_allowlist import (
+        get_allowed_chromium_origins,
+        get_allowed_firefox_extension_ids,
+    )
+    from scripts.register_extension import ACTIVE_HOST, generate_native_host_manifests
+
+    fake_host_exe = tmp_path / "JustPressDownloadHost.exe"
+    fake_host_exe.write_bytes(b"MZ-stub")
+    out_manifests = tmp_path / "manifests_fresh"
+    assert not out_manifests.exists()
+
+    cr_path, ff_path = generate_native_host_manifests(str(out_manifests), str(fake_host_exe))
+    assert os.path.isfile(cr_path)
+    assert os.path.isfile(ff_path)
+
+    cr_data = json.loads(open(cr_path, "r", encoding="utf-8").read())
+    ff_data = json.loads(open(ff_path, "r", encoding="utf-8").read())
+
+    assert cr_data["name"] == ACTIVE_HOST
+    assert cr_data["type"] == "stdio"
+    assert os.path.normcase(cr_data["path"]) == os.path.normcase(str(fake_host_exe))
+    assert cr_data["allowed_origins"] == list(get_allowed_chromium_origins(trailing_slash=True))
+
+    assert ff_data["name"] == ACTIVE_HOST
+    assert ff_data["type"] == "stdio"
+    assert os.path.normcase(ff_data["path"]) == os.path.normcase(str(fake_host_exe))
+    assert ff_data["allowed_extensions"] == sorted(get_allowed_firefox_extension_ids())
+
+
+@pytest.mark.local_only
 def test_brave_browser_native_messaging_registration(tmp_path):
     import os
-    import shutil
     import winreg
-    from scripts.register_extension import register_host, update_manifest_target_path
+    from scripts.register_extension import (
+        generate_native_host_manifests,
+        register_host,
+        update_manifest_target_path,
+    )
 
     base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    src_manifest = os.path.join(base_dir, "manifests", "com.justpressdownload.host.json")
-    tmp_manifest = str(tmp_path / "com.justpressdownload.host.json")
-    shutil.copy2(src_manifest, tmp_manifest)
     host_exe = os.path.join(base_dir, "JustPressDownloadHost.exe")
     ext_dir = os.path.join(base_dir, "extension")
+    tmp_manifest, _ = generate_native_host_manifests(str(tmp_path), host_exe)
 
     key_paths = (
         r"Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\com.justpressdownload.host",

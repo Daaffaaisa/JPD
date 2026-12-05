@@ -26,6 +26,7 @@ testpaths = ["tests"]
 markers = [
     "desktop_focus: Win32 SC_SIZE / SetWinEventHook tests that enter OS modal drag loops and depend on active foreground desktop focus",
     "timing: wall-clock animation and settle latency tests sensitive to concurrent desktop CPU/GPU load (excluded in headless CI alongside desktop_focus)",
+    "local_only: tests requiring prebuilt local binaries, live HKCU installation keys, deep git history (ff1aa6b), or locally installed browsers/Playwright (excluded in CI)",
     "unit_stub: isolated unit test using callback/app stubs paired with a real-app E2E test",
 ]
 
