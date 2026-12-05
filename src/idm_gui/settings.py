@@ -36,7 +36,29 @@ except ImportError:
 REG_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 APP_RUN_NAME = "Just Press Download"
 APP_DATA_FOLDER_NAME = "JustPressDownload"
+APP_EXECUTABLE_NAME = "JustPressDownload.exe"
+HOST_EXECUTABLE_NAME = "JustPressDownloadHost.exe"
 LEGACY_MIGRATION_MARKER = ".migrated_from_legacy.json"
+
+
+def get_registry_backup_dir() -> str:
+    """Single canonical directory for `.reg` backups before deleting/modifying HKCU keys."""
+    return os.path.join(get_default_app_data_dir(), "registry_backups")
+
+
+def resolve_app_executable(base_dir: Optional[str] = None) -> Optional[str]:
+    """Resolves the canonical GUI executable (`JustPressDownload.exe`) if built on disk."""
+    if getattr(sys, "frozen", False):
+        return os.path.abspath(sys.executable)
+    root = os.path.abspath(base_dir) if base_dir else os.path.abspath(".")
+    for cand in (
+        os.path.join(root, APP_EXECUTABLE_NAME),
+        os.path.join(root, "dist", "JustPressDownload", APP_EXECUTABLE_NAME),
+        os.path.join(root, "dist", APP_EXECUTABLE_NAME),
+    ):
+        if os.path.isfile(cand):
+            return os.path.abspath(cand)
+    return None
 
 
 def get_legacy_config_dir() -> str:
@@ -134,24 +156,11 @@ def set_windows_startup(enabled: bool) -> bool:
             winreg.HKEY_CURRENT_USER, REG_RUN_KEY, 0, winreg.KEY_SET_VALUE
         ) as key:
             if enabled:
-                if getattr(sys, "frozen", False):
-                    target_exe = sys.executable
+                target_exe = resolve_app_executable()
+                if not target_exe:
+                    cmd = f'"{sys.executable}" "{os.path.abspath("main_app.py")}" --autostart'
                 else:
-                    candidates = [
-                        os.path.abspath("Just Press Download.exe"),
-                        os.path.abspath("JustPressDownload.exe"),
-                        os.path.abspath("dist/Just Press Download.exe"),
-                        os.path.abspath("dist/JustPressDownload.exe"),
-                    ]
-                    target_exe = None
-                    for c in candidates:
-                        if os.path.exists(c):
-                            target_exe = c
-                            break
-                    if not target_exe:
-                        cmd = f'"{sys.executable}" "{os.path.abspath("main_app.py")}" --autostart'
-                    else:
-                        cmd = f'"{target_exe}" --autostart'
+                    cmd = f'"{target_exe}" --autostart'
                 winreg.SetValueEx(key, APP_RUN_NAME, 0, winreg.REG_SZ, cmd)
             else:
                 try:

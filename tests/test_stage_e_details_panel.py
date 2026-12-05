@@ -245,6 +245,7 @@ def test_details_narrow_overlay_mode_close_x_and_reopen():
         _close_app(root, app)
 
 
+@pytest.mark.timing
 def test_details_animations_slide_delay_crossfade_stress_and_reduced_motion(monkeypatch):
     # Enable real timed animations inside this test
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)

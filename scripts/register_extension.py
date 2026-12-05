@@ -217,11 +217,16 @@ def cleanup_invalid_protocol_registration(
     if not (is_bad_script or is_stale_marker or is_missing_or_non_exe):
         return False
 
-    bdir = backup_dir or os.path.join(
-        os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"),
-        "JustPressDownload",
-        "registry_backups",
-    )
+    if backup_dir is None:
+        base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        src_dir = os.path.join(base_dir, "src")
+        if os.path.isdir(src_dir) and src_dir not in __import__("sys").path:
+            __import__("sys").path.insert(0, src_dir)
+        from idm_gui.settings import get_registry_backup_dir
+
+        bdir = get_registry_backup_dir()
+    else:
+        bdir = backup_dir
     exporter = export_fn or _default_export_reg_key
     safe_slug = key_root.replace("\\", "__")
     reg_file = os.path.join(bdir, f"{safe_slug}.reg")
@@ -301,16 +306,23 @@ def main() -> None:
         raise SystemExit(0)
 
     base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    gui_exe = os.path.join(base_dir, "JustPressDownload.exe")
-    host_exe = os.path.join(base_dir, "JustPressDownloadHost.exe")
+    src_dir = os.path.join(base_dir, "src")
+    if os.path.isdir(src_dir) and src_dir not in sys.path:
+        sys.path.insert(0, src_dir)
+    from idm_gui.settings import (
+        APP_EXECUTABLE_NAME,
+        HOST_EXECUTABLE_NAME,
+        get_registry_backup_dir,
+        set_windows_startup,
+        get_windows_startup_status,
+    )
+
+    gui_exe = os.path.join(base_dir, APP_EXECUTABLE_NAME)
+    host_exe = os.path.join(base_dir, HOST_EXECUTABLE_NAME)
     if not os.path.exists(host_exe):
         host_exe = gui_exe
 
-    backup_dir = os.path.join(
-        os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"),
-        "JustPressDownload",
-        "registry_backups",
-    )
+    backup_dir = get_registry_backup_dir()
     mig = cleanup_legacy_registry(backup_dir)
     if mig["removed"]:
         print(f"[✔] Membersihkan {len(mig['removed'])} kunci registri lama (cadangan di {backup_dir})")
@@ -327,6 +339,9 @@ def main() -> None:
 
     register_host("firefox", ACTIVE_HOST, firefox_manifest)
     register_protocol(gui_exe)
+    # Keep HKCU Run key aligned with canonical JustPressDownload.exe if startup was already enabled
+    if get_windows_startup_status() and os.path.isfile(gui_exe):
+        set_windows_startup(True)
 
 
 if __name__ == "__main__":

@@ -595,6 +595,7 @@ def test_real_modal_drag_settled_matches_fresh_render_pixel_diff():
 
 
 @pytest.mark.desktop_focus
+@pytest.mark.timing
 @pytest.mark.skipif(sys.platform != "win32", reason="Win32 SetWinEventHook modal drag and watchdog test")
 def test_native_sizemove_hook_and_300ms_watchdog():
     import ctypes
@@ -904,6 +905,7 @@ def test_overlay_parity_scenarios():
 
 
 @pytest.mark.desktop_focus
+@pytest.mark.timing
 @pytest.mark.skipif(sys.platform != "win32", reason="Win32 SC_SIZE long live modal drag test")
 def test_long_modal_drag_5s_live_download_and_selection_changes():
     import ctypes

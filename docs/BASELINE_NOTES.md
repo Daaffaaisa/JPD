@@ -69,8 +69,10 @@ During pre-commit full-suite verification after Kelompok 4 (`c9eac98`), several 
   - Run 2: `288 passed, 1 xfailed` — `358.29s` (`exit=0`)
   - Run 3: `288 passed, 1 xfailed` — `358.98s` (`exit=0`)
 
-## Protocol If Flakiness Recurs
+## Protocol If Flakiness Recurs & `@pytest.mark.timing`
+- **Marker `@pytest.mark.timing` (`pyproject.toml`):** Tes berbasis jam dinding ketat (*wall-clock*) — misalnya sampel animasi `< 75 ms` pada `test_details_animations_slide_delay_crossfade_stress_and_reduced_motion`, watchdog `300 ms` pada `test_native_sizemove_hook_and_300ms_watchdog`, dan batas *settle* `< 250 ms` pada `test_long_modal_drag_5s_live_download_and_selection_changes` — ditandai `@pytest.mark.timing` tanpa melonggarkan asersi perilakunya. Pada CI *headless* (`windows-latest`), marker `desktop_focus` dan `timing` dapat dikecualikan (`-m "not desktop_focus and not timing"`), sedangkan verifikasi rilis lokal tetap menjalankan suite penuh tanpa pengecualian dalam kondisi desktop tidak terbebani aplikasi GPU/CPU berat.
+
 If any timing-sensitive or desktop-focus test fails intermittently in future runs:
 1. Capture the exact run number, command, failing test name, assertion values, and timestamp.
-2. Record machine load / active foreground window state (Win32 `SC_SIZE` / `SetWinEventHook` tests are marked `@pytest.mark.desktop_focus`).
-3. Re-check `-m desktop_focus` vs `-m "not desktop_focus"` before modifying thresholds.
+2. Record machine load / active foreground window state (Win32 `SC_SIZE` / `SetWinEventHook` tests are marked `@pytest.mark.desktop_focus`; strict wall-clock frame/settle tests are marked `@pytest.mark.timing`).
+3. Re-check `-m desktop_focus` / `-m timing` vs `-m "not desktop_focus and not timing"` before modifying thresholds.

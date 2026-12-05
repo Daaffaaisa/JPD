@@ -178,7 +178,9 @@ def main() -> None:
         }
     )
 
-    gui_exe = os.path.join(base_dir, "JustPressDownload.exe")
+    from idm_gui.settings import APP_EXECUTABLE_NAME
+
+    gui_exe = os.path.join(base_dir, APP_EXECUTABLE_NAME)
 
     dispatched = False
     if verified_srv:

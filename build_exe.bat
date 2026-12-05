@@ -25,11 +25,9 @@ if errorlevel 8 goto :build_failed
 robocopy "dist\JustPressDownloadHost\_internal" "_internal" /E /NFL /NDL /NJH /NJS /nc /ns /np >nul
 if errorlevel 8 goto :build_failed
 
-copy /Y "dist\JustPressDownload\JustPressDownload.exe" "Just Press Download.exe" >nul
-if errorlevel 1 goto :build_failed
+if exist "Just Press Download.exe" del /Q "Just Press Download.exe" >nul 2>&1
+if exist "dist\JustPressDownload\Just Press Download.exe" del /Q "dist\JustPressDownload\Just Press Download.exe" >nul 2>&1
 copy /Y "dist\JustPressDownload\JustPressDownload.exe" "JustPressDownload.exe" >nul
-if errorlevel 1 goto :build_failed
-copy /Y "dist\JustPressDownload\JustPressDownload.exe" "dist\JustPressDownload\Just Press Download.exe" >nul
 if errorlevel 1 goto :build_failed
 copy /Y "dist\JustPressDownloadHost\JustPressDownloadHost.exe" "JustPressDownloadHost.exe" >nul
 if errorlevel 1 goto :build_failed
@@ -42,7 +40,7 @@ copy /Y "icon.png" "_internal\icon.png" >nul
 
 echo.
 echo =================================================================
-echo SUCCESS: "Just Press Download.exe" and JustPressDownloadHost.exe created ^(ONEDIR INSTANT LAUNCH, HIGH-DPI AWARE^)
+echo SUCCESS: JustPressDownload.exe and JustPressDownloadHost.exe created ^(ONEDIR INSTANT LAUNCH, HIGH-DPI AWARE^)
 echo =================================================================
 goto :done
 

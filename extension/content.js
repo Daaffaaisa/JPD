@@ -398,151 +398,179 @@
       opacity: 0;
     `;
 
-    panel.innerHTML = `
-      <div id="jpd-panel-container" style="
-        display: inline-flex !important;
-        align-items: center !important;
-        background: rgba(15, 19, 29, 0.94) !important;
-        border: 1px solid rgba(255, 255, 255, 0.18) !important;
-        border-radius: 6px !important;
-        box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5) !important;
-        backdrop-filter: blur(8px) !important;
-        overflow: hidden !important;
-      ">
-        <div id="jpd-drag-handle" title="${tr("drag_tooltip")}" style="
-          display: inline-flex !important;
-          align-items: center !important;
-          justify-content: center !important;
-          padding: 6px 6px !important;
-          background: rgba(255, 255, 255, 0.06) !important;
-          cursor: grab !important;
-          color: #94a3b8 !important;
-          border-right: 1px solid rgba(255, 255, 255, 0.1) !important;
-        ">
-          <svg width="10" height="12" viewBox="0 0 10 12" fill="currentColor">
-            <circle cx="2.5" cy="2" r="1.2"/>
-            <circle cx="7.5" cy="2" r="1.2"/>
-            <circle cx="2.5" cy="6" r="1.2"/>
-            <circle cx="7.5" cy="6" r="1.2"/>
-            <circle cx="2.5" cy="10" r="1.2"/>
-            <circle cx="7.5" cy="10" r="1.2"/>
-          </svg>
-        </div>
-        <div id="idm-dl-action-btn" style="
-          display: inline-flex !important;
-          align-items: center !important;
-          gap: 6px !important;
-          background: #2563eb !important;
-          color: #ffffff !important;
-          padding: 5px 11px !important;
-          cursor: pointer !important;
-          font-size: 11px !important;
-          font-weight: 600 !important;
-          line-height: 1.2 !important;
-        ">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
-            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-            <polyline points="7 10 12 15 17 10"></polyline>
-            <line x1="12" y1="15" x2="12" y2="3"></line>
-          </svg>
-          <span id="idm-dl-btn-text">${tr("btn_download")}</span>
-        </div>
-        <div id="jpd-close-btn" class="jpd-close-btn" title="${tr("dismiss_title")}" style="
-          display: inline-flex !important;
-          align-items: center !important;
-          justify-content: center !important;
-          padding: 6px 7px !important;
-          background: rgba(255, 255, 255, 0.08) !important;
-          cursor: pointer !important;
-          color: #cbd5e1 !important;
-          border-left: 1px solid rgba(255, 255, 255, 0.12) !important;
-          transition: background 0.15s ease, color 0.15s ease !important;
-        ">
-          <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
-            <line x1="18" y1="6" x2="6" y2="18"></line>
-            <line x1="6" y1="6" x2="18" y2="18"></line>
-          </svg>
-        </div>
-      </div>
-      <div id="jpd-dismiss-popover" class="jpd-dismiss-popover" style="
-        display: none;
-        position: absolute !important;
-        top: calc(100% + 6px) !important;
-        right: 0 !important;
-        min-width: 220px !important;
-        background: #0f131d !important;
-        border: 1px solid rgba(255, 255, 255, 0.18) !important;
-        border-radius: 8px !important;
-        box-shadow: 0 10px 25px rgba(0, 0, 0, 0.7) !important;
-        backdrop-filter: blur(10px) !important;
-        padding: 5px !important;
-        z-index: 2147483647 !important;
-        font-size: 11px !important;
-      ">
-        <div id="jpd-popover-header-title" style="padding: 4px 8px 6px; font-weight: 700; color: #94a3b8; font-size: 10px; text-transform: uppercase; letter-spacing: 0.5px; border-bottom: 1px solid rgba(255,255,255,0.08); margin-bottom: 4px;">
-          ${tr("dismiss_title")}
-        </div>
-        <div id="jpd-opt-session" class="jpd-popover-item" style="
-          display: flex !important;
-          align-items: center !important;
-          gap: 7px !important;
-          padding: 6px 8px !important;
-          color: #f1f5f9 !important;
-          border-radius: 5px !important;
-          cursor: pointer !important;
-          transition: background 0.15s ease !important;
-        ">
-          <span style="color: #38bdf8;">⏳</span>
-          <span>${tr("dismiss_session")}</span>
-        </div>
-        <div id="jpd-opt-page" class="jpd-popover-item" style="
-          display: flex !important;
-          align-items: center !important;
-          gap: 7px !important;
-          padding: 6px 8px !important;
-          color: #f1f5f9 !important;
-          border-radius: 5px !important;
-          cursor: pointer !important;
-          transition: background 0.15s ease !important;
-        ">
-          <span style="color: #f59e0b;">📄</span>
-          <span>${tr("dismiss_page")}</span>
-        </div>
-        <div id="jpd-opt-domain" class="jpd-popover-item" style="
-          display: flex !important;
-          align-items: center !important;
-          gap: 7px !important;
-          padding: 6px 8px !important;
-          color: #f1f5f9 !important;
-          border-radius: 5px !important;
-          cursor: pointer !important;
-          transition: background 0.15s ease !important;
-        ">
-          <span style="color: #ef4444;">🌐</span>
-          <span>${tr("dismiss_domain")}</span>
-        </div>
-        <div style="display: flex; align-items: center; justify-content: space-between; padding: 6px 8px 3px; border-top: 1px solid rgba(255,255,255,0.08); margin-top: 5px;">
-          <span style="font-size: 10px; color: #94a3b8; font-weight: 600;">🌐 Bahasa / Lang:</span>
-          <div style="display: inline-flex; gap: 4px;">
-            <button type="button" id="jpd-popover-lang-id" class="jpd-popover-lang-btn" style="background: ${currentLang === 'id' ? '#2563eb' : 'rgba(255,255,255,0.08)'}; color: #ffffff; border: none; border-radius: 4px; padding: 2px 7px; font-size: 9px; font-weight: bold; cursor: pointer;">ID 🇮🇩</button>
-            <button type="button" id="jpd-popover-lang-en" class="jpd-popover-lang-btn" style="background: ${currentLang === 'en' ? '#2563eb' : 'rgba(255,255,255,0.08)'}; color: #ffffff; border: none; border-radius: 4px; padding: 2px 7px; font-size: 9px; font-weight: bold; cursor: pointer;">EN 🇬🇧</button>
-          </div>
-        </div>
-      </div>
-      <div id="jpd-pos-toast" style="
-        display: none;
-        margin-top: 4px;
-        background: #0f131d;
-        color: #60a5fa;
-        font-size: 10px;
-        font-weight: bold;
-        text-align: center;
-        padding: 3px 8px;
-        border-radius: 4px;
-        border: 1px solid #2563eb;
-        box-shadow: 0 4px 10px rgba(0,0,0,0.4);
-      "></div>
-    `;
+    const SVG_NS = "http://www.w3.org/2000/svg";
+    function _makeEl(tag, opts) {
+      const el = document.createElement(tag);
+      if (opts) {
+        if (opts.id) el.id = opts.id;
+        if (opts.className) el.className = opts.className;
+        if (opts.title) el.title = opts.title;
+        if (opts.type) el.type = opts.type;
+        if (opts.style) el.style.cssText = opts.style;
+        if (typeof opts.text === "string") el.textContent = opts.text;
+      }
+      return el;
+    }
+    function _makeSvg(attrs, children) {
+      const makeNode = (t) =>
+        typeof document.createElementNS === "function"
+          ? document.createElementNS(SVG_NS, t)
+          : document.createElement(t);
+      const svg = makeNode("svg");
+      Object.keys(attrs).forEach((k) => svg.setAttribute(k, attrs[k]));
+      children.forEach(([tag, cAttrs]) => {
+        const node = makeNode(tag);
+        Object.keys(cAttrs).forEach((k) => node.setAttribute(k, cAttrs[k]));
+        svg.appendChild(node);
+      });
+      return svg;
+    }
+
+    const panelContainer = _makeEl("div", {
+      id: "jpd-panel-container",
+      style:
+        "display: inline-flex !important; align-items: center !important; background: rgba(15, 19, 29, 0.94) !important; " +
+        "border: 1px solid rgba(255, 255, 255, 0.18) !important; border-radius: 6px !important; " +
+        "box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5) !important; backdrop-filter: blur(8px) !important; overflow: hidden !important;"
+    });
+
+    const dragHandleEl = _makeEl("div", {
+      id: "jpd-drag-handle",
+      title: tr("drag_tooltip"),
+      style:
+        "display: inline-flex !important; align-items: center !important; justify-content: center !important; " +
+        "padding: 6px 6px !important; background: rgba(255, 255, 255, 0.06) !important; cursor: grab !important; " +
+        "color: #94a3b8 !important; border-right: 1px solid rgba(255, 255, 255, 0.1) !important;"
+    });
+    dragHandleEl.appendChild(
+      _makeSvg(
+        { width: "10", height: "12", viewBox: "0 0 10 12", fill: "currentColor" },
+        [
+          ["circle", { cx: "2.5", cy: "2", r: "1.2" }],
+          ["circle", { cx: "7.5", cy: "2", r: "1.2" }],
+          ["circle", { cx: "2.5", cy: "6", r: "1.2" }],
+          ["circle", { cx: "7.5", cy: "6", r: "1.2" }],
+          ["circle", { cx: "2.5", cy: "10", r: "1.2" }],
+          ["circle", { cx: "7.5", cy: "10", r: "1.2" }]
+        ]
+      )
+    );
+
+    const dlBtnEl = _makeEl("div", {
+      id: "idm-dl-action-btn",
+      style:
+        "display: inline-flex !important; align-items: center !important; gap: 6px !important; " +
+        "background: #2563eb !important; color: #ffffff !important; padding: 5px 11px !important; " +
+        "cursor: pointer !important; font-size: 11px !important; font-weight: 600 !important; line-height: 1.2 !important;"
+    });
+    dlBtnEl.appendChild(
+      _makeSvg(
+        { width: "13", height: "13", viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "2.5" },
+        [
+          ["path", { d: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" }],
+          ["polyline", { points: "7 10 12 15 17 10" }],
+          ["line", { x1: "12", y1: "15", x2: "12", y2: "3" }]
+        ]
+      )
+    );
+    dlBtnEl.appendChild(_makeEl("span", { id: "idm-dl-btn-text", text: tr("btn_download") }));
+
+    const closeBtnEl = _makeEl("div", {
+      id: "jpd-close-btn",
+      className: "jpd-close-btn",
+      title: tr("dismiss_title"),
+      style:
+        "display: inline-flex !important; align-items: center !important; justify-content: center !important; " +
+        "padding: 6px 7px !important; background: rgba(255, 255, 255, 0.08) !important; cursor: pointer !important; " +
+        "color: #cbd5e1 !important; border-left: 1px solid rgba(255, 255, 255, 0.12) !important; " +
+        "transition: background 0.15s ease, color 0.15s ease !important;"
+    });
+    closeBtnEl.appendChild(
+      _makeSvg(
+        { width: "10", height: "10", viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "2.5" },
+        [
+          ["line", { x1: "18", y1: "6", x2: "6", y2: "18" }],
+          ["line", { x1: "6", y1: "6", x2: "18", y2: "18" }]
+        ]
+      )
+    );
+
+    panelContainer.appendChild(dragHandleEl);
+    panelContainer.appendChild(dlBtnEl);
+    panelContainer.appendChild(closeBtnEl);
+
+    const dismissPopoverEl = _makeEl("div", {
+      id: "jpd-dismiss-popover",
+      className: "jpd-dismiss-popover",
+      style:
+        "display: none; position: absolute !important; top: calc(100% + 6px) !important; right: 0 !important; " +
+        "min-width: 220px !important; background: #0f131d !important; border: 1px solid rgba(255, 255, 255, 0.18) !important; " +
+        "border-radius: 8px !important; box-shadow: 0 10px 25px rgba(0, 0, 0, 0.7) !important; " +
+        "backdrop-filter: blur(10px) !important; padding: 5px !important; z-index: 2147483647 !important; font-size: 11px !important;"
+    });
+    dismissPopoverEl.appendChild(
+      _makeEl("div", {
+        id: "jpd-popover-header-title",
+        text: tr("dismiss_title"),
+        style:
+          "padding: 4px 8px 6px; font-weight: 700; color: #94a3b8; font-size: 10px; text-transform: uppercase; " +
+          "letter-spacing: 0.5px; border-bottom: 1px solid rgba(255,255,255,0.08); margin-bottom: 4px;"
+      })
+    );
+
+    const itemStyle =
+      "display: flex !important; align-items: center !important; gap: 7px !important; padding: 6px 8px !important; " +
+      "color: #f1f5f9 !important; border-radius: 5px !important; cursor: pointer !important; transition: background 0.15s ease !important;";
+    const optSpecs = [
+      ["jpd-opt-session", "#38bdf8", "⏳", tr("dismiss_session")],
+      ["jpd-opt-page", "#f59e0b", "📄", tr("dismiss_page")],
+      ["jpd-opt-domain", "#ef4444", "🌐", tr("dismiss_domain")]
+    ];
+    optSpecs.forEach(([id, color, glyph, label]) => {
+      const row = _makeEl("div", { id, className: "jpd-popover-item", style: itemStyle });
+      row.appendChild(_makeEl("span", { style: `color: ${color};`, text: glyph }));
+      row.appendChild(_makeEl("span", { text: label }));
+      dismissPopoverEl.appendChild(row);
+    });
+
+    const langRow = _makeEl("div", {
+      style:
+        "display: flex; align-items: center; justify-content: space-between; padding: 6px 8px 3px; " +
+        "border-top: 1px solid rgba(255,255,255,0.08); margin-top: 5px;"
+    });
+    langRow.appendChild(_makeEl("span", { style: "font-size: 10px; color: #94a3b8; font-weight: 600;", text: "🌐 Bahasa / Lang:" }));
+    const langBtns = _makeEl("div", { style: "display: inline-flex; gap: 4px;" });
+    langBtns.appendChild(
+      _makeEl("button", {
+        type: "button",
+        id: "jpd-popover-lang-id",
+        className: "jpd-popover-lang-btn",
+        text: "ID 🇮🇩",
+        style: `background: ${currentLang === "id" ? "#2563eb" : "rgba(255,255,255,0.08)"}; color: #ffffff; border: none; border-radius: 4px; padding: 2px 7px; font-size: 9px; font-weight: bold; cursor: pointer;`
+      })
+    );
+    langBtns.appendChild(
+      _makeEl("button", {
+        type: "button",
+        id: "jpd-popover-lang-en",
+        className: "jpd-popover-lang-btn",
+        text: "EN 🇬🇧",
+        style: `background: ${currentLang === "en" ? "#2563eb" : "rgba(255,255,255,0.08)"}; color: #ffffff; border: none; border-radius: 4px; padding: 2px 7px; font-size: 9px; font-weight: bold; cursor: pointer;`
+      })
+    );
+    langRow.appendChild(langBtns);
+    dismissPopoverEl.appendChild(langRow);
+
+    const posToastEl = _makeEl("div", {
+      id: "jpd-pos-toast",
+      style:
+        "display: none; margin-top: 4px; background: #0f131d; color: #60a5fa; font-size: 10px; font-weight: bold; " +
+        "text-align: center; padding: 3px 8px; border-radius: 4px; border: 1px solid #2563eb; box-shadow: 0 4px 10px rgba(0,0,0,0.4);"
+    });
+
+    panel.appendChild(panelContainer);
+    panel.appendChild(dismissPopoverEl);
+    panel.appendChild(posToastEl);
 
     panel.addEventListener("mouseenter", () => {
       if (hideTimeout) clearTimeout(hideTimeout);
@@ -1036,59 +1064,93 @@
       user-select: none !important;
     `;
 
-    modal.innerHTML = `
-      <div style="
-        background: #ffffff !important;
-        width: 480px !important;
-        max-width: 90vw !important;
-        border-radius: 8px !important;
-        box-shadow: 0 12px 35px rgba(0, 0, 0, 0.5) !important;
-        overflow: hidden !important;
-        border: 1px solid #c0c6cc !important;
-        color: #212529 !important;
-      ">
-        <div style="
-          background: linear-gradient(180deg, #2b78e4 0%, #1555b5 100%) !important;
-          color: white !important;
-          padding: 10px 16px !important;
-          display: flex !important;
-          justify-content: space-between !important;
-          align-items: center !important;
-          font-weight: bold !important;
-          font-size: 14px !important;
-        ">
-          <span>⚡ JustPressDownload (JPD) - Unduh Berkas</span>
-          <span id="idm-close-modal" style="cursor: pointer; font-size: 18px; line-height: 1;">&times;</span>
-        </div>
-        <div style="padding: 18px 20px !important; font-size: 13px !important;">
-          <div style="margin-bottom: 12px !important;">
-            <label style="font-weight: bold; display: block; margin-bottom: 4px; color: #495057;">Judul / Nama Berkas:</label>
-            <input type="text" id="idm-modal-title" value="" style="
-              width: 100%; box-sizing: border-box; padding: 7px 10px; border: 1px solid #ced4da; border-radius: 4px; font-size: 13px;\
-            "/>
-          </div>
-          <div style="margin-bottom: 14px !important;">
-            <label style="font-weight: bold; display: block; margin-bottom: 4px; color: #495057;">Alamat Sumber (URL):</label>
-            <input type="text" id="idm-modal-url" value="" readonly style="
-              width: 100%; box-sizing: border-box; padding: 6px 10px; border: 1px solid #e9ecef; background: #f8f9fa; border-radius: 4px; font-size: 12px; color: #6c757d;\
-            "/>
-          </div>
-          <div style="display: flex; gap: 10px; align-items: center; margin-bottom: 16px; font-size: 12px; color: #495057;">
-            <span>⚡ Mode Akselerasi: <b>Multi-Koneksi Paralel (Maks. 32 Jalur)</b></span>
-            <span style="color: #28a745; font-weight: bold;">● Kecepatan Maksimum</span>
-          </div>
-          <div id="idm-modal-status" style="display: none; padding: 8px 12px; border-radius: 4px; margin-bottom: 14px; font-size: 12px;"></div>
-          <div style="display: flex; justify-content: flex-end; gap: 10px;">
-            <button id="idm-modal-cancel-btn" style="
-              padding: 7px 16px; border: 1px solid #ced4da; background: #e9ecef; border-radius: 4px; cursor: pointer; font-size: 13px; font-weight: 600; color: #495057;\
-            ">Batal</button>
-            <button id="idm-modal-start-btn" style="
-              padding: 7px 20px; border: 1px solid #1555b5; background: linear-gradient(180deg, #2b78e4 0%, #1555b5 100%); color: white; border-radius: 4px; cursor: pointer; font-size: 13px; font-weight: bold; box-shadow: 0 2px 6px rgba(0,0,0,0.2);\
-            ">Mulai Unduh</button>
-          </div>
-        </div>
-      </div>
-    `;
+    const card = document.createElement("div");
+    card.style.cssText =
+      "background: #ffffff !important; width: 480px !important; max-width: 90vw !important; border-radius: 8px !important; " +
+      "box-shadow: 0 12px 35px rgba(0, 0, 0, 0.5) !important; overflow: hidden !important; border: 1px solid #c0c6cc !important; color: #212529 !important;";
+
+    const hdr = document.createElement("div");
+    hdr.style.cssText =
+      "background: linear-gradient(180deg, #2b78e4 0%, #1555b5 100%) !important; color: white !important; padding: 10px 16px !important; " +
+      "display: flex !important; justify-content: space-between !important; align-items: center !important; font-weight: bold !important; font-size: 14px !important;";
+    const hdrTitle = document.createElement("span");
+    hdrTitle.textContent = "⚡ JustPressDownload (JPD) - Unduh Berkas";
+    const hdrClose = document.createElement("span");
+    hdrClose.id = "idm-close-modal";
+    hdrClose.style.cssText = "cursor: pointer; font-size: 18px; line-height: 1;";
+    hdrClose.textContent = "×";
+    hdr.appendChild(hdrTitle);
+    hdr.appendChild(hdrClose);
+
+    const body = document.createElement("div");
+    body.style.cssText = "padding: 18px 20px !important; font-size: 13px !important;";
+
+    const grpTitle = document.createElement("div");
+    grpTitle.style.cssText = "margin-bottom: 12px !important;";
+    const lblTitle = document.createElement("label");
+    lblTitle.style.cssText = "font-weight: bold; display: block; margin-bottom: 4px; color: #495057;";
+    lblTitle.textContent = "Judul / Nama Berkas:";
+    const inpTitle = document.createElement("input");
+    inpTitle.type = "text";
+    inpTitle.id = "idm-modal-title";
+    inpTitle.value = "";
+    inpTitle.style.cssText = "width: 100%; box-sizing: border-box; padding: 7px 10px; border: 1px solid #ced4da; border-radius: 4px; font-size: 13px;";
+    grpTitle.appendChild(lblTitle);
+    grpTitle.appendChild(inpTitle);
+
+    const grpUrl = document.createElement("div");
+    grpUrl.style.cssText = "margin-bottom: 14px !important;";
+    const lblUrl = document.createElement("label");
+    lblUrl.style.cssText = "font-weight: bold; display: block; margin-bottom: 4px; color: #495057;";
+    lblUrl.textContent = "Alamat Sumber (URL):";
+    const inpUrl = document.createElement("input");
+    inpUrl.type = "text";
+    inpUrl.id = "idm-modal-url";
+    inpUrl.value = "";
+    inpUrl.readOnly = true;
+    inpUrl.style.cssText = "width: 100%; box-sizing: border-box; padding: 6px 10px; border: 1px solid #e9ecef; background: #f8f9fa; border-radius: 4px; font-size: 12px; color: #6c757d;";
+    grpUrl.appendChild(lblUrl);
+    grpUrl.appendChild(inpUrl);
+
+    const infoRow = document.createElement("div");
+    infoRow.style.cssText = "display: flex; gap: 10px; align-items: center; margin-bottom: 16px; font-size: 12px; color: #495057;";
+    const modeSpan = document.createElement("span");
+    modeSpan.textContent = "⚡ Mode Akselerasi: ";
+    const modeBold = document.createElement("b");
+    modeBold.textContent = "Multi-Koneksi Paralel (Maks. 32 Jalur)";
+    modeSpan.appendChild(modeBold);
+    const spdSpan = document.createElement("span");
+    spdSpan.style.cssText = "color: #28a745; font-weight: bold;";
+    spdSpan.textContent = "● Kecepatan Maksimum";
+    infoRow.appendChild(modeSpan);
+    infoRow.appendChild(spdSpan);
+
+    const statusBoxEl = document.createElement("div");
+    statusBoxEl.id = "idm-modal-status";
+    statusBoxEl.style.cssText = "display: none; padding: 8px 12px; border-radius: 4px; margin-bottom: 14px; font-size: 12px;";
+
+    const btnRow = document.createElement("div");
+    btnRow.style.cssText = "display: flex; justify-content: flex-end; gap: 10px;";
+    const cancelBtnEl = document.createElement("button");
+    cancelBtnEl.id = "idm-modal-cancel-btn";
+    cancelBtnEl.style.cssText = "padding: 7px 16px; border: 1px solid #ced4da; background: #e9ecef; border-radius: 4px; cursor: pointer; font-size: 13px; font-weight: 600; color: #495057;";
+    cancelBtnEl.textContent = "Batal";
+    const startBtnEl = document.createElement("button");
+    startBtnEl.id = "idm-modal-start-btn";
+    startBtnEl.style.cssText = "padding: 7px 20px; border: 1px solid #1555b5; background: linear-gradient(180deg, #2b78e4 0%, #1555b5 100%); color: white; border-radius: 4px; cursor: pointer; font-size: 13px; font-weight: bold; box-shadow: 0 2px 6px rgba(0,0,0,0.2);";
+    startBtnEl.textContent = "Mulai Unduh";
+    btnRow.appendChild(cancelBtnEl);
+    btnRow.appendChild(startBtnEl);
+
+    body.appendChild(grpTitle);
+    body.appendChild(grpUrl);
+    body.appendChild(infoRow);
+    body.appendChild(statusBoxEl);
+    body.appendChild(btnRow);
+
+    card.appendChild(hdr);
+    card.appendChild(body);
+    modal.appendChild(card);
 
     document.documentElement.appendChild(modal);
 

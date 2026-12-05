@@ -9,15 +9,25 @@ Ekstensi **JPD Integration Module (`v1.3.0`)** dibangun dari satu basis kode (`e
 
 ## 1. Status Dukungan Browser (Matriks Kejujuran Verifikasi — `2026-12-05`)
 
-| Browser | Mesin & Target Paket | ID Ekstensi / Add-on | Status Verifikasi | Versi Terpasang & Bukti Uji |
+> **Pembagian Jujur Otomatis vs Manual (`2026-12-05`):**
+> - **Otomatis jalur positif (klik tautan → dialog *New download* → unduhan selesai SHA-256):** **Chrome for Testing / Playwright Chromium (`chromium-1223`)** dan **Microsoft Edge (`158.0.4370.45`)**. *(Catatan: Chrome bermerek sejak versi `137` tidak lagi menerima flag `--load-extension`, sehingga jalur positif otomatis dijalankan pada Chrome for Testing/Chromium dan Edge).*
+> - **Otomatis tes serangan lintas-origin & keamanan IPC:** **Google Chrome (`158.0.8127.108`)**, **Brave (`158.1.100.62`)**, **Microsoft Edge (`158.0.4370.45`)**, dan **Chrome for Testing (`chromium-1223`)**.
+> - **Manual oleh pemelihara (`2026-12-05`, versi terpasang di mesin pengembangan):** **Google Chrome (`158.0.8127.108`)**, **Brave (`158.1.100.62`)**, **Microsoft Edge (`158.0.4370.45`)**, **Mozilla Firefox (`161.0.1`)**, dan **Opera (`141.0.6089.55`)** — termasuk jalur positif penangkapan unduhan klik pertama di **Firefox** dan **Opera**.
+> - **Belum terverifikasi:** **Vivaldi** dan **Arc**. **Di luar lingkup:** **Safari** dan browser mobile.
+
+| Browser | Mesin & Target Paket | ID Ekstensi / Add-on | Status Verifikasi | Versi Terpasang & Cakupan Uji (`2026-12-05`) |
 |---|---|---|---|---|
-| **Google Chrome** | Chromium MV3 (`dist/extension-chromium`) | `kajaphghkilckiohejdgmogjkhamomnb` | **Terverifikasi Otomatis & Manual** | **Chrome `158.0.8127.108`** (uji lintas-origin & keamanan IPC otomatis; muat & persistensi manual). Catatan: Chrome bermerek ≥ 137 menonaktifkan `--load-extension` otomatis, sehingga uji E2E muat ekstensi otomatis dijalankan pada Chromium for Testing / Playwright Chromium (`chromium-1223`). |
-| **Microsoft Edge** | Chromium MV3 (`dist/extension-chromium`) | `kajaphghkilckiohejdgmogjkhamomnb` | **Terverifikasi Otomatis & Manual** | **Edge `158.0.4370.45`** (uji muat otomatis `--load-extension`, klik tautan unduhan → dialog *New download* → selesai SHA-256, & Native Messaging HKCU). |
-| **Brave** | Chromium MV3 (`dist/extension-chromium`) | `kajaphghkilckiohejdgmogjkhamomnb` | **Terverifikasi Otomatis & Manual** | **Brave `158.1.100.62`** (uji lintas-origin otomatis; muat dari `dist/extension-chromium/` & bertahan lintas restart manual). |
-| **Mozilla Firefox** | Firefox MV3 (`dist/extension-firefox`) | `justpressdownload@extensions.org` *(TODO)* | **Terverifikasi Manual oleh Pemelihara** (`2026-12-04`) | **Firefox `161.0.1`** — diuji langsung oleh pemelihara via `about:debugging` + izin situs MV3 (`downloads.onCreated`, Native Messaging, popup, penangkapan unduhan klik pertama, & tombol video); juga lulus simulasi Node VM & `web-ext lint` (0 errors). |
-| **Opera / Opera GX** | Chromium MV3 (`dist/extension-chromium`) | `kajaphghkilckiohejdgmogjkhamomnb` | **Terverifikasi Manual oleh Pemelihara** (`2026-12-04`) | **Opera `141.0.6089.55`** — diuji langsung oleh pemelihara via `opera://extensions` (*Load unpacked* `dist/extension-chromium`): penangkapan unduhan, Native Messaging, dan klik pertama berjalan normal. |
+| **Chrome for Testing / Chromium** | Chromium MV3 (`dist/extension-chromium`) | `kajaphghkilckiohejdgmogjkhamomnb` | **Terverifikasi Otomatis** | **`chromium-1223`** — jalur positif penuh otomatis (`--load-extension`: klik tautan → *New download* → selesai SHA-256) & keamanan lintas-origin. |
+| **Microsoft Edge** | Chromium MV3 (`dist/extension-chromium`) | `kajaphghkilckiohejdgmogjkhamomnb` | **Terverifikasi Otomatis & Manual** | **Edge `158.0.4370.45`** — jalur positif penuh otomatis (`--load-extension` → *New download* → SHA-256), serangan lintas-origin otomatis, & uji manual pemelihara. |
+| **Google Chrome** | Chromium MV3 (`dist/extension-chromium`) | `kajaphghkilckiohejdgmogjkhamomnb` | **Terverifikasi Otomatis (Keamanan) & Manual (Jalur Positif)** | **Chrome `158.0.8127.108`** — tes serangan lintas-origin otomatis + uji manual pemelihara (muat, persistensi restart, penangkapan unduhan). Chrome bermerek ≥ 137 menolak `--load-extension`. |
+| **Brave** | Chromium MV3 (`dist/extension-chromium`) | `kajaphghkilckiohejdgmogjkhamomnb` | **Terverifikasi Otomatis (Keamanan) & Manual (Jalur Positif)** | **Brave `158.1.100.62`** — tes serangan lintas-origin otomatis + uji manual pemelihara (muat dari `dist/extension-chromium/`, bertahan lintas restart, penangkapan unduhan). |
+| **Mozilla Firefox** | Firefox MV3 (`dist/extension-firefox`) | `justpressdownload@extensions.org` *(TODO)* | **Terverifikasi Manual oleh Pemelihara** | **Firefox `161.0.1`** (`2026-12-05`) — uji manual jalur positif (`about:debugging`, `downloads.onCreated`, Native Messaging, popup, penangkapan unduhan klik pertama, tombol video) + simulasi Node VM + `web-ext lint` (**0 errors, 0 warnings**). |
+| **Opera / Opera GX** | Chromium MV3 (`dist/extension-chromium`) | `kajaphghkilckiohejdgmogjkhamomnb` | **Terverifikasi Manual oleh Pemelihara** | **Opera `141.0.6089.55`** (`2026-12-05`) — uji manual jalur positif (`opera://extensions`, penangkapan unduhan klik pertama, Native Messaging). |
 | **Vivaldi / Arc** | Chromium MV3 (`dist/extension-chromium`) | `kajaphghkilckiohejdgmogjkhamomnb` | **Belum Terverifikasi** | Kompatibel arsitektur Chromium MV3 (`other_chromium`); **belum diuji di instalasi nyata**. |
 | **Safari / Browser Mobile** | WebKit / iOS / Android | — | **Di Luar Lingkup** | Tidak mendukung Native Messaging Windows & loopback desktop JPD. |
+
+> **Catatan `strict_min_version: "142.0"` untuk Firefox:**  
+> Nilai `"strict_min_version": "142.0"` ditetapkan karena `web-ext lint` (AMO linter) mewajibkan minimum `142.0` saat kunci `browser_specific_settings.gecko.data_collection_permissions` dideklarasikan agar validasi lintas-target bersih (`0 errors, 0 warnings`). **Konsekuensi:** **Firefox ESR 140 tidak didukung** (pengguna memerlukan Firefox `142.0` atau lebih baru).
 
 ---
 
@@ -108,7 +118,7 @@ Firefox **Release** mewajibkan add-on permanen ditandatangani Mozilla Add-ons (A
 |---|---|---|
 | **Hijau — Terhubung** | `Just Press Download (JPD) Terhubung (Port 19900)` / `Connected (Port 19900)` | Aplikasi desktop berjalan, bukti kepemilikan HMAC sah, token valid, dan versi ekstensi sesuai. |
 | **Hijau — Aplikasi belum berjalan (Host siap)** | `Aplikasi belum berjalan (Native Host siap membuka JPD)` / `App not running (Native Host ready to launch JPD)` | Aplikasi desktop sedang tertutup, namun Native Host terdaftar dan akan meluncurkan JPD otomatis saat unduhan dimulai. |
-| **Merah — Aplikasi tidak berjalan** | `Aplikasi Belum Aktif (Buka Just Press Download)` / `Application Offline (Launch Just Press Download)` | Aplikasi desktop tidak berjalan dan Native Host tidak merespons. Jalankan `Just Press Download.exe`. |
+| **Merah — Aplikasi tidak berjalan** | `Aplikasi Belum Aktif (Buka Just Press Download)` / `Application Offline (Launch Just Press Download)` | Aplikasi desktop tidak berjalan dan Native Host tidak merespons. Jalankan `JustPressDownload.exe`. |
 | **Merah — Token belum ada** | `Token belum ada — Muat ulang ekstensi (Reload the extension)` / `Token missing — Reload the extension` | Handshake token tidak menghasilkan token sah atau ID ekstensi tidak cocok allowlist. Klik **Reload** (atau *Remove → Load unpacked*). |
 | **Merah — Server tidak terverifikasi** | `Server tidak terverifikasi — Port 19900 sedang dipakai program lain` / `Unverified server — Port 19900 is in use by another program` | Port `19900` dipakai proses lain; pengiriman URL/Cookie diblokir keras. |
 | **Merah — Browser dinonaktifkan** | `Integrasi browser ini dinonaktifkan di Pengaturan JPD` / `Integration for this browser is disabled in JPD Settings` | Chip browser terkait sedang dimatikan di *Settings → General → Browser Integration*. |
