@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import time
 import zipfile
@@ -67,7 +68,11 @@ def test_s3d_build_all_2x2_extension_packages_and_strict_target_manifests(tmp_pa
             assert manifest["background"]["scripts"] == ["compat.js", "background.js"]
             gecko = manifest["browser_specific_settings"]["gecko"]
             assert gecko["id"] == expected_gecko_id
-            assert gecko["data_collection_permissions"] == {"required": ["none"]}
+            assert gecko["strict_min_version"] == "140.0"
+            assert gecko["data_collection_permissions"] == {
+                "required": ["browsingActivity", "websiteContent"],
+                "optional": ["authenticationInfo"],
+            }
         else:
             assert manifest["background"] == {"service_worker": "background.js"}
             assert "browser_specific_settings" not in manifest
@@ -475,7 +480,15 @@ def test_s3d_dist_chromium_loads_in_real_installed_edge_with_fixed_id(tmp_path):
             errors="replace",
         )
         time.sleep(3.5)
-        proc.terminate()
+        if sys.platform == "win32":
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+            )
+        else:
+            proc.terminate()
         try:
             _, stderr_text = proc.communicate(timeout=5)
         except subprocess.TimeoutExpired:

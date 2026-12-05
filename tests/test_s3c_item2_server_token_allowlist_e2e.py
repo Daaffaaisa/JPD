@@ -163,9 +163,17 @@ def test_s3c2_attack1_real_headless_chrome_brave_edge_cross_origin_webpage_block
                 try:
                     assert report_ev.wait(timeout=20.0), f"Headless {bname} did not execute attack page in time"
                 finally:
-                    proc.terminate()
+                    if sys.platform == "win32":
+                        subprocess.run(
+                            ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            timeout=5,
+                        )
+                    else:
+                        proc.terminate()
                     try:
-                        proc.wait(timeout=3.0)
+                        proc.wait(timeout=5.0)
                     except Exception:
                         proc.kill()
 

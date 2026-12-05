@@ -590,12 +590,12 @@ def apply_window_icon(window: Any):
     if png and os.path.exists(png) and not getattr(window, "_icon_photo_applied", False):
         try:
             from PIL import Image, ImageTk
-            img = Image.open(png)
-            master_w = window if isinstance(window, (tk.Tk, tk.Toplevel)) else None
-            p16 = ImageTk.PhotoImage(img.resize((16, 16), Image.Resampling.LANCZOS), master=master_w)
-            p24 = ImageTk.PhotoImage(img.resize((24, 24), Image.Resampling.LANCZOS), master=master_w)
-            p32 = ImageTk.PhotoImage(img.resize((32, 32), Image.Resampling.LANCZOS), master=master_w)
-            p48 = ImageTk.PhotoImage(img.resize((48, 48), Image.Resampling.LANCZOS), master=master_w)
+            with Image.open(png) as img:
+                master_w = window if isinstance(window, (tk.Tk, tk.Toplevel)) else None
+                p16 = ImageTk.PhotoImage(img.resize((16, 16), Image.Resampling.LANCZOS), master=master_w)
+                p24 = ImageTk.PhotoImage(img.resize((24, 24), Image.Resampling.LANCZOS), master=master_w)
+                p32 = ImageTk.PhotoImage(img.resize((32, 32), Image.Resampling.LANCZOS), master=master_w)
+                p48 = ImageTk.PhotoImage(img.resize((48, 48), Image.Resampling.LANCZOS), master=master_w)
             window.iconphoto(True, p16, p24, p32, p48)  # type: ignore[arg-type]
             setattr(window, "_app_icon_photo", p32)
             setattr(window, "_app_icon_photos", (p16, p24, p32, p48))

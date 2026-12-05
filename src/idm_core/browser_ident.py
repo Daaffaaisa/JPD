@@ -242,7 +242,8 @@ def get_or_create_ipc_secret() -> bytes:
 
         if os.path.isfile(secret_path):
             try:
-                raw = open(secret_path, "rb").read().strip()
+                with open(secret_path, "rb") as _fh:
+                    raw = _fh.read().strip()
                 if len(raw) >= 32:
                     _CACHED_SECRET = (norm_path, raw)
                     return raw

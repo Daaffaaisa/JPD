@@ -91,6 +91,31 @@ class _TokenBucketLimiter:
             return False
 
 
+class _NonceReplayGuard:
+    """Bounded thread-safe single-use nonce tracker with short TTL for `/api/ping?nonce=...`."""
+
+    def __init__(self, ttl_s: float = 60.0, max_entries: int = 4096):
+        self._ttl_s = max(1.0, float(ttl_s))
+        self._max_entries = max(64, int(max_entries))
+        self._seen: dict[str, float] = {}
+        self._lock = threading.Lock()
+
+    def register_once(self, nonce: str) -> bool:
+        """Returns True if `nonce` is fresh and records it; returns False on replay within TTL."""
+        now = time.monotonic()
+        with self._lock:
+            expired = [k for k, exp in self._seen.items() if exp <= now]
+            for k in expired:
+                self._seen.pop(k, None)
+            if nonce in self._seen:
+                return False
+            if len(self._seen) >= self._max_entries:
+                oldest_k = min(self._seen, key=self._seen.get)  # type: ignore[arg-type]
+                self._seen.pop(oldest_k, None)
+            self._seen[nonce] = now + self._ttl_s
+            return True
+
+
 class PortInUseError(OSError):
     """Raised when the configured loopback IPC port is already occupied by another program."""
 
@@ -116,6 +141,7 @@ class _BoundedThreadingHTTPServer(socketserver.ThreadingMixIn, HTTPServer):
         request_timeout_s: float = IPC_SOCKET_TIMEOUT_S,
     ):
         self.rate_limiter = rate_limiter or _TokenBucketLimiter()
+        self.nonce_guard = _NonceReplayGuard(ttl_s=60.0, max_entries=4096)
         self._conn_sem = threading.BoundedSemaphore(max(1, int(max_connections)))
         self._request_timeout_s = float(request_timeout_s)
         super().__init__(server_address, RequestHandlerClass)
@@ -315,6 +341,13 @@ class LocalServerHandler(BaseHTTPRequestHandler):
             if raw_nonce:
                 if not (8 <= len(raw_nonce) <= 128) or not raw_nonce.isalnum():
                     self._write_json(400, {"status": "error", "code": "invalid_nonce", "message": "Malformed nonce"})
+                    return
+                guard = getattr(self.server, "nonce_guard", None)
+                if guard is not None and not guard.register_once(raw_nonce):
+                    self._write_json(
+                        403,
+                        {"status": "error", "code": "nonce_replayed", "message": "Ping nonce has already been used"},
+                    )
                     return
                 resp_body["nonce"] = raw_nonce
                 resp_body["proof"] = compute_server_ping_proof(raw_nonce)

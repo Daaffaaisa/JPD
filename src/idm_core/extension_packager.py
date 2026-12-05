@@ -94,7 +94,8 @@ def build_extension_package(
         shutil.copy2(os.path.join(abs_src, fname), os.path.join(abs_out, fname))
 
     # 2. Prepare background.js (and content.js for Full Edition)
-    bg_raw = open(os.path.join(abs_src, "background.js"), "r", encoding="utf-8").read()
+    with open(os.path.join(abs_src, "background.js"), "r", encoding="utf-8") as _bg_fh:
+        bg_raw = _bg_fh.read()
     if norm_edition == "store":
         bg_out = _SNIFFER_BLOCK_RE.sub("", bg_raw)
         bg_out = _MEDIA_MSG_BLOCK_RE.sub("", bg_out)
@@ -106,7 +107,8 @@ def build_extension_package(
         fh.write(bg_out)
 
     # 3. Emit target- and edition-specific manifest.json
-    manifest: dict[str, Any] = json.load(open(os.path.join(abs_src, "manifest.json"), "r", encoding="utf-8"))
+    with open(os.path.join(abs_src, "manifest.json"), "r", encoding="utf-8") as _mf_fh:
+        manifest: dict[str, Any] = json.load(_mf_fh)
     allowlist = load_extension_allowlist()
 
     if norm_edition == "store":
@@ -136,14 +138,16 @@ def build_extension_package(
     if norm_target == "firefox":
         manifest.pop("key", None)
         manifest["background"] = {"scripts": ["compat.js", "background.js"]}
+        # TODO(firefox-id): ID Firefox ditahan sementara; ubah hanya di manifests/extension_allowlist.json
         gecko_ids = sorted(get_allowed_firefox_extension_ids())
-        gecko_id = gecko_ids[0] if gecko_ids else "justpressdownload@extensions.org"
+        gecko_id = gecko_ids[0]
         manifest["browser_specific_settings"] = {
             "gecko": {
                 "id": gecko_id,
                 "strict_min_version": "140.0",
                 "data_collection_permissions": {
-                    "required": ["none"],
+                    "required": ["browsingActivity", "websiteContent"],
+                    "optional": ["authenticationInfo"],
                 },
             }
         }
@@ -189,7 +193,8 @@ def build_all_extension_packages(
             src_ext_dir=src_ext_dir,
         )
         zip_path = _zip_directory(built_dir, os.path.join(abs_root, f"{pkg_name}.zip")) if create_zips else None
-        manifest = json.load(open(os.path.join(built_dir, "manifest.json"), "r", encoding="utf-8"))
+        with open(os.path.join(built_dir, "manifest.json"), "r", encoding="utf-8") as _bm_fh:
+            manifest = json.load(_bm_fh)
         derived_id = (
             derive_chromium_extension_id_from_key(manifest["key"])
             if (target == "chromium" and manifest.get("key"))

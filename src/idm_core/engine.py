@@ -461,6 +461,15 @@ class DownloadEngine:
     def __init__(self, session: Optional[requests.Session] = None):
         self.session = session or self._create_session()
 
+    def close(self) -> None:
+        """Closes the engine's pooled HTTP session deterministically to avoid socket/handle leaks."""
+        sess = getattr(self, "session", None)
+        if sess is not None:
+            try:
+                sess.close()
+            except Exception:
+                pass
+
     def get_filename(self, url: str) -> str:
         """Determines proper filename from Content-Disposition, URL path, query params, or MIME type."""
         try:

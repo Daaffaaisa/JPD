@@ -218,10 +218,11 @@ def _execute_loopback_fragment_self_test(yt_dlp_mod: Any) -> tuple[bool, str]:
         pass
 
     srv = _MiniHLSServer(("127.0.0.1", 0), _Handler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    srv_th = threading.Thread(target=srv.serve_forever, daemon=True)
+    srv_th.start()
     url = f"http://127.0.0.1:{srv.server_address[1]}/index.m3u8"
-    try:
-        with tempfile.TemporaryDirectory(prefix="jpd_ytdlp_selftest_") as td:
+    with tempfile.TemporaryDirectory(prefix="jpd_ytdlp_selftest_") as td:
+        try:
             out_file = os.path.join(td, "probe.ts")
             sess1 = StreamFragSession(
                 stop_event=stop_ev,
@@ -284,9 +285,22 @@ def _execute_loopback_fragment_self_test(yt_dlp_mod: Any) -> tuple[bool, str]:
             if assembled != expected_full:
                 return False, f"self-test byte mismatch ({len(assembled)} != {len(expected_full)})"
             return True, "self-test passed"
-    finally:
-        srv.shutdown()
-        srv.server_close()
+        finally:
+            try:
+                srv.shutdown()
+            except Exception:
+                pass
+            try:
+                srv.server_close()
+            except Exception:
+                pass
+            try:
+                srv_th.join(timeout=2.0)
+            except Exception:
+                pass
+            import gc as _gc
+
+            _gc.collect()
 
 
 def resolve_fragment_concurrency(desired: int = 4) -> tuple[int, Optional[str]]:

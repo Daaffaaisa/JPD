@@ -154,17 +154,27 @@ def _cleanup_orphan_tk_toplevels(pre_existing: set[int]) -> None:
                 pass
 
 
+def _alloc_free_loopback_port() -> int:
+    import socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
 @pytest.fixture(autouse=True)
 def isolate_test_settings(monkeypatch, tmp_path):
     """
     Guarantees that no test execution ever reads from or writes to the user's
     actual production settings in ~/.idm_clone/settings.json or tasks.json,
+    binds an isolated OS-chosen ephemeral IPC port (never colliding with real port 19900),
     and ensures any orphan modal Toplevel/grab is always torn down even on failure.
     """
     pre_existing: set[int] = {id(w) for w in list(_LIVE_TK_WINDOWS)}
 
     from idm_gui.theme import AmbientMeshEngine, drain_deferred_tk_gc
 
+    monkeypatch.setenv("JPD_IPC_PORT", str(_alloc_free_loopback_port()))
     test_appdata = tmp_path / "_isolated_localappdata"
     test_appdata.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("LOCALAPPDATA", str(test_appdata))

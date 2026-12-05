@@ -697,22 +697,64 @@ if (_extRaw && _extRaw.contextMenus && _extRaw.contextMenus.onClicked) {
   });
 }
 
+function isValidHttpUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== "string") return false;
+  try {
+    const u = new URL(rawUrl.trim());
+    return u.protocol === "http:" || u.protocol === "https:";
+  } catch (e) {
+    return false;
+  }
+}
+
+function sanitizeReplyForCaller(data) {
+  if (!data || typeof data !== "object") return { status: "ok" };
+  const safe = {};
+  const allowedKeys = ["status", "taskId", "code", "error", "action", "uri", "message"];
+  for (const k of allowedKeys) {
+    if (Object.prototype.hasOwnProperty.call(data, k) && typeof data[k] !== "undefined") {
+      safe[k] = data[k];
+    }
+  }
+  return Object.keys(safe).length > 0 ? safe : { status: "ok" };
+}
+
 // Handle messages from content script or popup
 if (_extRaw && _extRaw.runtime && _extRaw.runtime.onMessage) {
   _extRaw.runtime.onMessage.addListener((request, sender, sendResponse) => {
+    const ownId = _extRaw && _extRaw.runtime && _extRaw.runtime.id;
+    if (ownId && sender && sender.id && sender.id !== ownId) {
+      if (sendResponse) sendResponse({ status: "error", code: "forbidden_sender", error: "Untrusted message sender" });
+      return false;
+    }
+
     if (request && request.action === "download") {
-      const targetUrl = request.url || "";
+      const targetUrl = typeof request.url === "string" ? request.url.trim() : "";
+      if (!isValidHttpUrl(targetUrl)) {
+        if (sendResponse) sendResponse({ status: "error", code: "invalid_url", error: "Only http/https download URLs are permitted" });
+        return false;
+      }
+      const rawRef = typeof request.referer === "string" ? request.referer.trim() : "";
+      const safeReferer = isValidHttpUrl(rawRef) ? rawRef : "";
+      // Messages originating from web-page content scripts (sender.tab present) are untrusted for security decisions:
+      // NEVER let a content script force silent auto_start=true.
+      const isFromContentScript = Boolean(sender && sender.tab);
+      const safeAutoStart = isFromContentScript ? false : Boolean(request.auto_start);
+
       readAuthorizedCookiesForUrl(targetUrl, (cookieStr) => {
         sendDownloadToHost(
           targetUrl,
-          request.title,
-          request.auto_start,
-          request.referer || "",
-          sendResponse,
+          typeof request.title === "string" ? request.title : "",
+          safeAutoStart,
+          safeReferer,
+          (resp) => {
+            if (sendResponse) sendResponse(sanitizeReplyForCaller(resp));
+          },
           false,
           "",
           0,
-          cookieStr
+          cookieStr,
+          false
         );
       });
       return true;
@@ -754,7 +796,7 @@ async function sendDownloadToHost(url, title, autoStart = false, referer = "", c
   function reply(data) {
     if (!responded) {
       responded = true;
-      if (callback) callback(data);
+      if (callback) callback(sanitizeReplyForCaller(data));
     }
   }
 

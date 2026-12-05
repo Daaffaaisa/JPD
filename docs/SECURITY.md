@@ -24,13 +24,18 @@ Ancaman yang dimitigasi secara berlapis:
 - `LocalDownloadServer` hanya mengikat ke `127.0.0.1` dengan `allow_reuse_address = False` dan `SO_EXCLUSIVEADDRUSE = 1` di Windows sehingga dua proses tidak pernah dapat berbagi port `19900` secara diam-diam.
 - **Tidak ada fallback ke port acak:** Bila `127.0.0.1:19900` sedang dipakai proses lain (bukan instans Just Press Download milik pengguna), server melempar `PortInUseError`, aplikasi tetap berjalan dalam mode aman terdegradasi, dan menampilkan peringatan merah di bilah status:
   - EN: `Port 19900 is in use by another program`
-  - ID: `Port 19900 dipakai program lain`
+  - ID: `Port 19900 sedang dipakai program lain`
 
 ### 2.2 Bukti Kepemilikan Server HMAC (`/api/ping?nonce=...`) Sebelum Mengirim Cookie
 Untuk mencegah server palsu di `19900` mencuri `Cookie` maupun `X-JPD-Token`:
-1. Rahasia per instalasi `%LOCALAPPDATA%\JustPressDownload\ipc_secret.key` (dibuat atomik dengan ACL khusus SID pengguna saat ini) menurunkan kunci bukti terpisah `proofKey = HMAC-SHA256(ipc_secret, "jpd-server-proof-v1")` yang diberikan hanya melalui saluran Native Messaging (`get_token`).
-2. Sebelum mengirim `Cookie`, URL, atau `X-JPD-Token`, ekstensi (`background.js`, `popup.js`), `host_app.py`, dan peluncur single-instance `main_app.py` memanggil `GET /api/ping?nonce=<128-bit-random-hex>` **tanpa** menyertakan rahasia apa pun.
-3. Klien memverifikasi bahwa respons JSON memuat `proof == hex(HMAC-SHA256(proofKey, "jpd-pong-v1|" + nonce))`. Bila verifikasi gagal, pengiriman unduhan dibatalkan keras dan popup menampilkan peringatan merah `Port 19900 is occupied by another program! Refusing to send cookies or URLs.`
+1. **Pemisahan Domain Kriptografis (*Domain Separation*):** Rahasia per instalasi `%LOCALAPPDATA%\JustPressDownload\ipc_secret.key` (dibuat atomik dengan ACL khusus SID pengguna saat ini) menurunkan `proofKey` secara terpisah dari token otentikasi:
+   - `proofKey = HMAC-SHA256(ipc_secret, "jpd-server-proof-v1")` (khusus verifikasi kepemilikan server `/api/ping`, tidak pernah dapat dipakai sebagai `X-JPD-Token`).
+   - `X-JPD-Token` diturunkan dengan domain berbeda `HMAC-SHA256(ipc_secret, "jpd-ipc-v1|<browser>|<ts_hex>")`.
+   - `proofKey` hanya dibagikan melalui saluran Native Messaging (`get_token`) dan **tidak pernah** dikirim ke *content script* maupun halaman web.
+2. **Nonce Acak Sekali Pakai Berumur Singkat (*Single-Use Nonce + TTL 60 dtk*):** Sebelum mengirim `Cookie`, URL, atau `X-JPD-Token`, ekstensi (`background.js`, `popup.js`), `host_app.py`, dan peluncur single-instance `main_app.py` membangkitkan nonce acak 128-bit (`16` byte CSPRNG) dan memanggil `GET /api/ping?nonce=<random_hex>` **tanpa** menyertakan rahasia apa pun.
+3. **Penolakan Replay Nonce di Sisi Server:** `LocalDownloadServer` menyimpan cache nonce terikat (`_NonceReplayGuard`, TTL `60` detik, batas `4096` entri) dan **menolak pengiriman ulang nonce yang sama dengan HTTP `403 nonce_replayed`**.
+4. **Pengiriman Token & Cookie Hanya Setelah Bukti Valid:** Klien memverifikasi bahwa respons JSON memuat `proof == hex(HMAC-SHA256(proofKey, "jpd-pong-v1|" + nonce))` dalam waktu konstan. Hanya setelah bukti server valid, `X-JPD-Token`, URL, dan cookie (bila diizinkan per situs) dikirim ke `POST /api/download`. Bila verifikasi gagal, pengiriman dibatalkan keras dan popup menampilkan peringatan merah `Port 19900 is occupied by another program! Refusing to send cookies or URLs.`
+5. **Isolasi *Content Script* (Full Edition):** Token IPC, `proofKey`, bukti server, dan cookie hanya disimpan di *background service worker / event page* dan tidak pernah diteruskan ke `content.js` atau halaman web (balasan `runtime.onMessage` disaring dengan daftar izin ketat). Seluruh pesan dari *content script* divalidasi `sender.id === runtime.id`, skema URL ketat `http:`/`https:`, dan tidak pernah dipercaya untuk memaksa `auto_start = true`.
 
 ### 2.3 Kontrak Endpoint, Header, Ukuran Body, & Rate Limit
 

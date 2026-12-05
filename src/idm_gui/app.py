@@ -5594,7 +5594,7 @@ class _DetailsTransitionOverlay:
 
 
 class IDMGUIApp:
-    def __init__(self, root: tk.Tk):
+    def __init__(self, root: tk.Tk, *, ipc_port: Optional[int] = None):
         self.root = root
         self.root.title(tr("app_name"))
         self.root.geometry("1040x620")
@@ -5700,10 +5700,13 @@ class IDMGUIApp:
         self._blocking_modal_depth: int = 0
 
         # Start loopback server for Browser Extension communication (no silent port fallback!)
-        try:
-            configured_ipc_port = int(os.environ.get("JPD_IPC_PORT") or 19900)
-        except ValueError:
-            configured_ipc_port = 19900
+        if ipc_port is not None:
+            configured_ipc_port = int(ipc_port)
+        else:
+            try:
+                configured_ipc_port = int(os.environ.get("JPD_IPC_PORT") or 19900)
+            except ValueError:
+                configured_ipc_port = 19900
         self._ipc_port: int = configured_ipc_port
         self._ipc_bind_failed: bool = False
         self.server = LocalDownloadServer(
@@ -5714,6 +5717,8 @@ class IDMGUIApp:
         )
         try:
             self.server.start()
+            if self.server.port:
+                self._ipc_port = int(self.server.port)
         except OSError as e:
             self._ipc_bind_failed = True
             logger.error("Port %d is in use by another program (%s)", configured_ipc_port, e)
@@ -6189,7 +6194,8 @@ class IDMGUIApp:
 
             png_p = get_app_png_path() or os.path.abspath("icon.png")
             if os.path.exists(png_p):
-                tray_img = Image.open(png_p).resize((32, 32))
+                with Image.open(png_p) as _tray_im:
+                    tray_img = _tray_im.resize((32, 32))
             else:
                 tray_img = Image.new("RGBA", (32, 32), color=THEME["accent_primary"])
 
@@ -11026,6 +11032,11 @@ class IDMGUIApp:
         if hasattr(self, "_cancel_details_animations"):
             try:
                 self._cancel_details_animations(commit=False)
+            except Exception:
+                pass
+        if hasattr(self, "engine") and hasattr(self.engine, "close"):
+            try:
+                self.engine.close()
             except Exception:
                 pass
         for attr in ("_tick_ui_id", "_clipboard_after_id", "_complete_wait_after_id", "_resize_glass_sync_id"):

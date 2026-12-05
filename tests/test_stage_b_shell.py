@@ -233,10 +233,10 @@ def test_stage_b_contextual_toolbar_states_and_statusbar(gui_app):
     assert app.lbl_selection_count.cget("text") == "2 selected"
     assert app.btn_toggle_pause_resume.cget("text") == "Resume"
 
-    # Statusbar 28px with IPC badge (or explicit busy-port warning when another desktop instance holds 19900)
+    # Statusbar 28px with IPC badge (always bound cleanly to an isolated test port — never depends on real 19900)
     assert app.statusbar_container.winfo_height() >= 26
     assert "3 downloads" in app.statusbar.cget("text")
-    if getattr(app, "_ipc_bind_failed", False):
-        assert app.lbl_status_ipc.cget("text") == "Port 19900 is in use by another program"
-    else:
-        assert app.lbl_status_ipc.cget("text") == "IPC 127.0.0.1:19900"
+    assert not getattr(app, "_ipc_bind_failed", False)
+    assert app.server.is_running is True
+    assert app.lbl_status_ipc.cget("text") == f"IPC 127.0.0.1:{app._ipc_port}"
+    assert app.lbl_status_ipc.cget("fg") == THEME["accent_glow"]
