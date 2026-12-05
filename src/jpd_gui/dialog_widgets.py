@@ -2248,8 +2248,67 @@ def render_progress_composite_photo(
     return ImageTk.PhotoImage(out_im, master=master)
 
 
+def render_indeterminate_progress_photo(
+    master: tk.Misc,
+    width: int,
+    height: int,
+    seg_x0: int,
+    seg_x1: int,
+    track_hex: str,
+    fill_left: Any,
+    fill_right: Any,
+    parent_bg: str,
+    supersample: int = 4,
+) -> Optional[Any]:
+    """Renders a 4x-SSAA indeterminate sliding pill segment clipped cleanly inside the rounded track."""
+    try:
+        from PIL import Image, ImageChops, ImageDraw, ImageTk
+        from jpd_gui.theme import parse_rgba
+    except Exception:
+        return None
+    w = max(2, int(width))
+    h = max(2, int(height))
+    ss = max(2, min(4, int(supersample)))
+    sw, sh = w * ss, h * ss
+    sr = max(2, sh // 2)
+    bg_rgba = parse_rgba(parent_bg)
+    trk_rgba = parse_rgba(track_hex)
+
+    base = Image.new("RGBA", (sw, sh), (bg_rgba[0], bg_rgba[1], bg_rgba[2], 255))
+    track_layer = Image.new("RGBA", (sw, sh), (trk_rgba[0], trk_rgba[1], trk_rgba[2], 255))
+    track_mask = Image.new("L", (sw, sh), 0)
+    ImageDraw.Draw(track_mask).rounded_rectangle([0, 0, sw - 1, sh - 1], radius=sr, fill=255)
+    base = Image.composite(track_layer, base, track_mask)
+
+    sx0 = int(seg_x0) * ss
+    sx1 = int(seg_x1) * ss
+    if sx1 > sx0 and sx1 > 0 and sx0 < sw:
+        c1 = parse_rgba(fill_left)
+        c2 = parse_rgba(fill_right)
+        seg_mask = Image.new("L", (sw, sh), 0)
+        ImageDraw.Draw(seg_mask).rounded_rectangle([sx0, 0, sx1 - 1, sh - 1], radius=sr, fill=255)
+        clipped_mask = ImageChops.darker(seg_mask, track_mask)
+        if c1[:3] == c2[:3]:
+            fill_layer = Image.new("RGBA", (sw, sh), (c1[0], c1[1], c1[2], 255))
+        else:
+            strip = Image.new("RGBA", (sw, 1))
+            spx = strip.load()
+            seg_span = max(1, sx1 - sx0 - 1)
+            for x in range(sw):
+                t = max(0.0, min(1.0, (x - sx0) / seg_span))
+                r = round(c1[0] + (c2[0] - c1[0]) * t)
+                g = round(c1[1] + (c2[1] - c1[1]) * t)
+                b = round(c1[2] + (c2[2] - c1[2]) * t)
+                spx[x, 0] = (r, g, b, 255)
+            fill_layer = strip.resize((sw, sh), Image.Resampling.NEAREST)
+        base = Image.composite(fill_layer, base, clipped_mask)
+
+    out_im = base.resize((w, h), Image.Resampling.LANCZOS).convert("RGB")
+    return ImageTk.PhotoImage(out_im, master=master)
+
+
 class GlassGradientProgressBar(tk.Canvas):
-    """Supersampled pill progress bar with #3b8bff -> #56ccf2 gradient fill and zero-allocation updates."""
+    """Supersampled pill progress bar with #3b8bff -> #56ccf2 gradient fill, indeterminate pulse, and zero-allocation updates."""
 
     def __init__(
         self,
@@ -2264,6 +2323,10 @@ class GlassGradientProgressBar(tk.Canvas):
         self._fraction = 0.0
         self._fill_start = "#3b8bff"
         self._fill_end = "#56ccf2"
+        self._indeterminate = False
+        self._ind_phase = 0.0
+        self._ind_after_id: Optional[str] = None
+        self._ind_timers: Optional[ModalAfterTracker] = None
         self._track_hex = composite_rgba_hex((255, 255, 255, 26), self._parent_bg)
         self._bar_photo: Optional[Any] = None
         self._bar_item: Optional[int] = None
@@ -2271,7 +2334,97 @@ class GlassGradientProgressBar(tk.Canvas):
         super().__init__(parent, height=self._h, bg=self._parent_bg, highlightthickness=0, bd=0)
         self.bind("<Configure>", lambda _e: self._render(), add="+")
 
+    @property
+    def fraction(self) -> float:
+        return self._fraction
+
+    @property
+    def fill_start(self) -> str:
+        return self._fill_start
+
+    @property
+    def fill_end(self) -> str:
+        return self._fill_end
+
+    @property
+    def is_indeterminate(self) -> bool:
+        return self._indeterminate
+
+    def stop_animation(self):
+        """Cancels any scheduled indeterminate animation tick cleanly."""
+        aid = self._ind_after_id
+        self._ind_after_id = None
+        if aid is not None:
+            if self._ind_timers is not None:
+                try:
+                    self._ind_timers.cancel(aid)
+                except Exception:
+                    pass
+            else:
+                try:
+                    self.after_cancel(aid)
+                except Exception:
+                    pass
+
+    def set_indeterminate(
+        self,
+        active: bool,
+        *,
+        timers: Optional[ModalAfterTracker] = None,
+        fill_start: str = "#3b8bff",
+        fill_end: str = "#56ccf2",
+    ):
+        """Enables or disables smooth indeterminate sliding pulse, obeying Reduced Motion."""
+        self._fill_start = fill_start
+        self._fill_end = fill_end
+        if timers is not None:
+            self._ind_timers = timers
+        if not active:
+            self._indeterminate = False
+            self.stop_animation()
+            self._render()
+            return
+        self._indeterminate = True
+        if is_reduced_motion():
+            self.stop_animation()
+            self._render()
+            return
+        self._render()
+        self._schedule_indeterminate_tick()
+
+    def _schedule_indeterminate_tick(self):
+        if not self._indeterminate or is_reduced_motion() or self._ind_after_id is not None:
+            return
+        try:
+            if not self.winfo_exists():
+                return
+        except Exception:
+            return
+        if self._ind_timers is not None:
+            self._ind_after_id = self._ind_timers.schedule(55, self._on_indeterminate_tick)
+        else:
+            try:
+                self._ind_after_id = self.after(55, self._on_indeterminate_tick)
+            except Exception:
+                self._ind_after_id = None
+
+    def _on_indeterminate_tick(self):
+        self._ind_after_id = None
+        if not self._indeterminate or is_reduced_motion():
+            return
+        try:
+            if not self.winfo_exists():
+                return
+        except Exception:
+            return
+        self._ind_phase = (self._ind_phase + 0.045) % 1.0
+        self._render()
+        self._schedule_indeterminate_tick()
+
     def set_progress(self, fraction: float, fill_start: str = "#3b8bff", fill_end: str = "#56ccf2"):
+        if self._indeterminate or self._ind_after_id is not None:
+            self._indeterminate = False
+            self.stop_animation()
         self._fraction = max(0.0, min(1.0, float(fraction)))
         self._fill_start = fill_start
         self._fill_end = fill_end
@@ -2282,24 +2435,49 @@ class GlassGradientProgressBar(tk.Canvas):
         if w <= 8:
             w = scale_px(574, scale=self._scale)
         h = self._h
-        fill_w = round(w * self._fraction) if self._fraction > 0.001 else 0
-        if fill_w > 0:
-            fill_w = max(h, min(w, fill_w))
-        key = (w, h, fill_w, self._fill_start, self._fill_end, self._track_hex)
-        if key == self._last_key:
-            return
-        self._last_key = key
-        photo = render_progress_composite_photo(
-            self,
-            width=w,
-            height=h,
-            fill_w=fill_w,
-            track_hex=self._track_hex,
-            fill_left=self._fill_start,
-            fill_right=self._fill_end,
-            parent_bg=self._parent_bg,
-            supersample=4,
-        )
+        if self._indeterminate:
+            seg_w = max(h * 3, int(round(w * 0.28)))
+            if is_reduced_motion():
+                seg_x0 = (w - seg_w) // 2
+            else:
+                # Smooth linear sweep across [-seg_w, w]
+                seg_x0 = int(round(-seg_w + (w + seg_w) * self._ind_phase))
+            seg_x1 = seg_x0 + seg_w
+            key = ("ind", w, h, seg_x0, seg_x1, self._fill_start, self._fill_end, self._track_hex)
+            if key == self._last_key:
+                return
+            self._last_key = key
+            photo = render_indeterminate_progress_photo(
+                self,
+                width=w,
+                height=h,
+                seg_x0=seg_x0,
+                seg_x1=seg_x1,
+                track_hex=self._track_hex,
+                fill_left=self._fill_start,
+                fill_right=self._fill_end,
+                parent_bg=self._parent_bg,
+                supersample=4,
+            )
+        else:
+            fill_w = round(w * self._fraction) if self._fraction > 0.001 else 0
+            if fill_w > 0:
+                fill_w = max(h, min(w, fill_w))
+            key = ("det", w, h, fill_w, self._fill_start, self._fill_end, self._track_hex)
+            if key == self._last_key:
+                return
+            self._last_key = key
+            photo = render_progress_composite_photo(
+                self,
+                width=w,
+                height=h,
+                fill_w=fill_w,
+                track_hex=self._track_hex,
+                fill_left=self._fill_start,
+                fill_right=self._fill_end,
+                parent_bg=self._parent_bg,
+                supersample=4,
+            )
         if photo is not None:
             self._bar_photo = photo
             if self._bar_item is None:

@@ -144,7 +144,12 @@ def test_k2_item4_progress_dialog_notice_row_visible_non_jumping_no_overlap_and_
         try:
             h_initial = dlg.top.winfo_height()
             exp_h = int(round(672 * scale))
-            assert h_initial == exp_h
+            assert dlg._expanded_h == exp_h
+            screen_h = dlg.top.winfo_screenheight()
+            if exp_h + 48 <= screen_h:
+                assert h_initial == exp_h
+            else:
+                assert h_initial >= min(exp_h, screen_h - 60)
 
             short_msg = (
                 "Resumed from 42.5%"

@@ -430,7 +430,17 @@ def test_real_modal_drag_settled_matches_fresh_render_pixel_diff():
     VK_LEFT = 0x25
     VK_UP = 0x26
 
-    root_drag, app_drag = _create_isolated_app("1280x800+50+50")
+    # Fit initial geometry inside active display height so Win32 PrintWindow never clips
+    # the bottom statusbar on 1366x768 displays or 1024x768 CI runners.
+    _tmp_probe = tk.Tk()
+    _tmp_probe.withdraw()
+    _sw = max(800, int(_tmp_probe.winfo_screenwidth() or 1280))
+    _sh = max(600, int(_tmp_probe.winfo_screenheight() or 800))
+    _tmp_probe.destroy()
+    _init_w = min(1280, max(760, _sw - 60))
+    _init_h = min(800, max(540, _sh - 108))
+    _pos_xy = "+20+10"
+    root_drag, app_drag = _create_isolated_app(f"{_init_w}x{_init_h}{_pos_xy}")
     during_imgs = []
     settled_snapshots = []
     worker_err = []
@@ -459,7 +469,7 @@ def test_real_modal_drag_settled_matches_fresh_render_pixel_diff():
                 # Pattern 1: Fast shrink burst -> clamped minimum -> capture DURING + release
                 user32.PostMessageW(hwnd, WM_SYSCOMMAND, SC_SIZE_BR, 0)
                 time.sleep(0.05)
-                for cw, ch in ((1100, 700), (880, 560), (740, 480), (640, 430)):
+                for cw, ch in ((min(1100, _init_w), min(700, _init_h)), (880, min(560, _init_h)), (740, 480), (640, 430)):
                     user32.SetWindowPos(hwnd, 0, 0, 0, cw + nc_dx, ch + nc_dy, 0x0016)
                     time.sleep(0.012)
                 during_imgs.append(("fast_shrink", _capture_client_printwindow(root_drag)))
@@ -527,7 +537,7 @@ def test_real_modal_drag_settled_matches_fresh_render_pixel_diff():
             try:
                 user32.PostMessageW(hwnd, WM_SYSCOMMAND, SC_SIZE_BR, 0)
                 time.sleep(0.05)
-                for cw, ch in ((980, 620), (680, 450), (1180, 740), (840, 500)):
+                for cw, ch in ((min(980, _init_w), min(620, _init_h)), (680, 450), (min(1180, _init_w), min(740, _init_h)), (840, 500)):
                     user32.SetWindowPos(hwnd, 0, 0, 0, cw + nc_dx, ch + nc_dy, 0x0016)
                     time.sleep(0.014)
                 during_imgs.append(("zigzag", _capture_client_printwindow(root_drag)))
@@ -573,7 +583,7 @@ def test_real_modal_drag_settled_matches_fresh_render_pixel_diff():
 
     # Pixel-diff each settled PrintWindow screenshot against a fresh render at exact same (w, h)
     for label, (fw, fh), dragged_im in settled_snapshots:
-        root_f, app_f = _create_isolated_app(f"{fw}x{fh}+50+50")
+        root_f, app_f = _create_isolated_app(f"{fw}x{fh}{_pos_xy}")
         try:
             _populate_deterministic_tasks(app_f)
             for _ in range(6):

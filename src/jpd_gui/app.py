@@ -8468,13 +8468,7 @@ class JPDApp:
         if task_id in self.progress_dialogs:
             try:
                 dlg = self.progress_dialogs[task_id]
-                if hasattr(dlg, "set_status_state"):
-                    dlg.set_status_state("paused")
-                else:
-                    dlg.lbl_status.config(text=tr("prog_status_paused"))
-                dlg.lbl_speed.config(text=f"0 B/{tr('prog_sec_unit')}")
-                dlg.lbl_eta.config(text=tr("prog_status_paused"))
-                dlg.btn_pause.config(text=tr("prog_resume"), icon="resume")
+                dlg.set_paused()
             except Exception:
                 pass
         self._persist_queue(force=True)
@@ -8618,11 +8612,7 @@ class JPDApp:
                 # instead of wiping resume_notice before worker() reads prior state.
                 if dlg:
                     try:
-                        dlg.btn_pause.config(text=tr("prog_pause"), icon="pause")
-                        if hasattr(dlg, "set_status_state"):
-                            dlg.set_status_state("receiving")
-                        else:
-                            dlg.lbl_status.config(text=tr("prog_status_receiving"))
+                        dlg.set_status_state("receiving")
                     except Exception:
                         pass
                 saved_ranges = getattr(task, "part_ranges", None)
@@ -8638,8 +8628,7 @@ class JPDApp:
         if queued_for_slot:
             if dlg:
                 try:
-                    dlg.lbl_status.config(text=tr("status_queued"))
-                    dlg.set_notice(tr("tip_waiting_for_slot"), raw_message="Waiting for a free slot")
+                    dlg.set_queued(tr("tip_waiting_for_slot"))
                 except Exception:
                     pass
             self._persist_queue(force=True)
@@ -8769,6 +8758,11 @@ class JPDApp:
             patch["probed_at"] = float(info["probed_at"])
         if patch:
             self.queue.update_task_metadata(task_id, **patch)
+            if "resume_supported" in patch:
+                pd = self.progress_dialogs.get(task_id)
+                if pd is not None:
+                    rs_val = patch["resume_supported"]
+                    self._post_to_main(lambda d=pd, v=rs_val: d.set_resume_supported(v))
 
     def _show_download_info_for_url(self, url: str):
         raw_title = self.engine.get_filename(url)
@@ -8979,7 +8973,7 @@ class JPDApp:
             prev_b = self.last_bytes.get(task_id, int(task.bytes_downloaded or 0))
             prev_t = self.last_time.get(task_id, now)
             dt = now - prev_t
-            if dt >= 0.25:
+            if dt >= 0.15:
                 speed = max(0.0, (task.bytes_downloaded - prev_b) / dt) if dt > 0 else 0.0
                 self.task_speeds[task_id] = speed
                 self.last_bytes[task_id] = task.bytes_downloaded
@@ -9234,8 +9228,70 @@ class JPDApp:
                         on_drained_bytes=_on_drained_fragment_bytes,
                     )
 
+                    stream_track_labels: dict[str, str] = {}
+                    last_stream_ui_t = 0.0
+
+                    def _infer_stream_track_name(fn: str, d_info: Optional[dict], idx: int) -> str:
+                        if fn and fn in stream_track_labels:
+                            return stream_track_labels[fn]
+                        info_d = d_info if isinstance(d_info, dict) else {}
+                        vc = str(info_d.get("vcodec") or "").lower()
+                        ac = str(info_d.get("acodec") or "").lower()
+                        low_fn = os.path.basename(fn).lower() if fn else ""
+                        if (vc and vc != "none" and (not ac or ac == "none")) or ".f13" in low_fn or "video" in low_fn:
+                            lbl = tr("prog_track_video")
+                        elif (ac and ac != "none" and (not vc or vc == "none")) or low_fn.endswith((".m4a", ".webm", ".aac", ".opus")) or "audio" in low_fn:
+                            lbl = tr("prog_track_audio")
+                        elif idx == 1:
+                            lbl = tr("prog_track_video")
+                        elif idx == 2:
+                            lbl = tr("prog_track_audio")
+                        else:
+                            lbl = tr("prog_track_stream", idx=idx)
+                        if fn:
+                            stream_track_labels[fn] = lbl
+                        return lbl
+
+                    def _build_stream_track_rows(
+                        cur_fn_arg: str,
+                        cur_dl_arg: int,
+                        cur_tot_arg: int,
+                        cur_status: str,
+                        info_d: Optional[dict],
+                    ) -> list[dict]:
+                        rows_out: list[dict] = []
+                        seen: set[str] = set()
+                        idx_c = 1
+                        for fn_k, sz_k in completed_tracks.items():
+                            seen.add(fn_k)
+                            rows_out.append({
+                                "id": idx_c,
+                                "name": _infer_stream_track_name(fn_k, None, idx_c),
+                                "downloaded": int(sz_k),
+                                "total": int(sz_k),
+                                "status": "done",
+                            })
+                            idx_c += 1
+                        if cur_fn_arg and cur_fn_arg not in seen:
+                            rows_out.append({
+                                "id": idx_c,
+                                "name": _infer_stream_track_name(cur_fn_arg, info_d, idx_c),
+                                "downloaded": int(cur_dl_arg),
+                                "total": int(cur_tot_arg),
+                                "status": cur_status,
+                            })
+                        elif not rows_out:
+                            rows_out.append({
+                                "id": 1,
+                                "name": _infer_stream_track_name(cur_fn_arg, info_d, 1),
+                                "downloaded": int(cur_dl_arg),
+                                "total": int(cur_tot_arg),
+                                "status": cur_status,
+                            })
+                        return rows_out
+
                     def ydl_hook(d):
-                        nonlocal resumed_notice_emitted
+                        nonlocal resumed_notice_emitted, last_stream_ui_t
                         if frag_session.should_abort_in_hook(is_paused_status=(task.status == TaskStatus.PAUSED)):
                             raise DownloadAborted("Download stopped by user")
                         if stop_event.is_set() or task.status == TaskStatus.PAUSED:
@@ -9243,6 +9299,7 @@ class JPDApp:
 
                         cur_fn = os.path.abspath(d.get("filename") or "") if d.get("filename") else ""
                         done_other_bytes = sum(sz for fn, sz in completed_tracks.items() if fn != cur_fn)
+                        info_d = d.get("info_dict") if isinstance(d.get("info_dict"), dict) else None
 
                         if d.get("status") == "downloading":
                             cur_total = int(d.get("total_bytes") or d.get("total_bytes_estimate") or 0)
@@ -9279,11 +9336,18 @@ class JPDApp:
 
                             speed = d.get("speed") or 0.0
                             self.task_speeds[task_id] = float(speed)
-                            if progress_dlg:
+                            now_s = time.monotonic()
+                            if progress_dlg and (now_s - last_stream_ui_t >= 0.15 or last_stream_ui_t == 0.0):
+                                last_stream_ui_t = now_s
                                 curr_b = task.bytes_downloaded
                                 tot_b = task.total_bytes
                                 dlg = progress_dlg
-                                self._post_to_main(lambda b=curr_b, t=tot_b, s=float(speed), dl=dlg: dl.update_progress(b, t, s))
+                                track_rows = _build_stream_track_rows(cur_fn, cur_dl, cur_total, "receiving", info_d)
+                                self._post_to_main(
+                                    lambda b=curr_b, t=tot_b, s=float(speed), dl=dlg, trs=track_rows: dl.update_progress(
+                                        b, t, s, part_progress=trs
+                                    )
+                                )
                         elif d.get("status") == "finished":
                             if cur_fn and os.path.isfile(cur_fn):
                                 try:
@@ -9294,6 +9358,16 @@ class JPDApp:
                             if done_sum > 0:
                                 task.bytes_downloaded = max(int(task.bytes_downloaded or 0), done_sum)
                                 task.total_bytes = max(int(task.total_bytes or 0), done_sum)
+                            if progress_dlg:
+                                track_rows = _build_stream_track_rows(cur_fn, completed_tracks.get(cur_fn, 0), completed_tracks.get(cur_fn, 0), "done", info_d)
+                                curr_b = task.bytes_downloaded
+                                tot_b = task.total_bytes
+                                dlg = progress_dlg
+                                self._post_to_main(
+                                    lambda b=curr_b, t=tot_b, dl=dlg, trs=track_rows: dl.update_progress(
+                                        b, t, 0.0, part_progress=trs
+                                    )
+                                )
 
                     def ydl_pp_hook(d):
                         if _is_stale() or task.status == TaskStatus.CANCELLED:
@@ -9305,10 +9379,7 @@ class JPDApp:
                                     if _is_stale():
                                         return
                                     try:
-                                        if hasattr(dl, "set_status_state"):
-                                            dl.set_status_state("merging")
-                                        else:
-                                            dl.lbl_status.config(text=tr("status_merging"))
+                                        dl.set_merging()
                                     except Exception:
                                         pass
                                 self._post_to_main(_set_merging_ui)
@@ -9432,10 +9503,7 @@ class JPDApp:
                             if not _is_stale():
                                 if task.status == TaskStatus.PAUSED and d is not None:
                                     try:
-                                        if hasattr(d, "set_status_state"):
-                                            d.set_status_state("paused")
-                                        else:
-                                            d.lbl_status.config(text=f"{tr('status_paused')}")
+                                        d.set_paused()
                                     except Exception:
                                         pass
                             self._advance_slot_scheduler()
@@ -9463,10 +9531,7 @@ class JPDApp:
                         self._advance_slot_scheduler()
                         if not _is_stale() and d is not None:
                             try:
-                                if hasattr(d, "set_status_state"):
-                                    d.set_status_state("failed", err)
-                                else:
-                                    d.lbl_status.config(text=f"{tr('status_failed')}: {err}")
+                                d.set_failed(err)
                             except Exception:
                                 pass
                         self._notify_task_state_changed()
@@ -9477,6 +9542,8 @@ class JPDApp:
             else:
                 if getattr(task, "_needs_initial_probe_explicit", False):
                     task._needs_initial_probe_explicit = False  # type: ignore[attr-defined]
+                    if progress_dlg is not None:
+                        self._post_to_main(lambda d=progress_dlg: d.set_probing())
                     try:
                         pinfo_init = self.engine.probe_info(task.url)
                         if not _is_stale() and not stop_event.is_set():
@@ -9586,10 +9653,7 @@ class JPDApp:
                                         pass
                             if task.status == TaskStatus.PAUSED and d is not None:
                                 try:
-                                    if hasattr(d, "set_status_state"):
-                                        d.set_status_state("paused")
-                                    else:
-                                        d.lbl_status.config(text=f"{tr('status_paused')}")
+                                    d.set_paused()
                                 except Exception:
                                     pass
                         self._notify_task_state_changed()
@@ -9634,10 +9698,7 @@ class JPDApp:
                                         pass
                             if d is not None:
                                 try:
-                                    if hasattr(d, "set_status_state"):
-                                        d.set_status_state("failed", err)
-                                    else:
-                                        d.lbl_status.config(text=f"{tr('status_failed')}: {err}")
+                                    d.set_failed(err)
                                 except Exception:
                                     pass
                         self._notify_task_state_changed()
@@ -9857,9 +9918,12 @@ class JPDApp:
             self._sync_contextual_toolbar()
             if progress_dlg:
                 try:
-                    progress_dlg.close()
+                    progress_dlg.set_complete(task.total_bytes, auto_close=True)
                 except Exception:
-                    pass
+                    try:
+                        progress_dlg.close()
+                    except Exception:
+                        pass
             fname = os.path.basename(task.output_path)
 
             # Play sound alert if enabled in Options (even when complete dialog is disabled)

@@ -64,8 +64,15 @@ def test_c1_progress_dialog_visual_skeleton_dpi_i18n_opaque_and_dwm(tk_root, mon
 
                         exp_w = max(1, int(round(620 * scale)))
                         exp_h = max(1, int(round(672 * scale)))
+                        assert dlg._expanded_h == exp_h
                         assert dlg.top.winfo_width() == exp_w
-                        assert dlg.top.winfo_height() == exp_h
+                        # Win32 WM_GETMINMAXINFO physically clamps window client height to monitor height
+                        # (e.g. 1366x768 laptop display or 1024x768 GitHub Actions runner clamps 840/1008px).
+                        screen_h = dlg.top.winfo_screenheight()
+                        if exp_h + 48 <= screen_h:
+                            assert dlg.top.winfo_height() == exp_h
+                        else:
+                            assert dlg.top.winfo_height() >= min(exp_h, screen_h - 60)
 
                         # Mockup sample state checks
                         assert dlg.lbl_pct.cget("text") == "38%"
