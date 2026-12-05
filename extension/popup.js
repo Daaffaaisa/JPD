@@ -52,11 +52,14 @@ document.addEventListener("DOMContentLoaded", () => {
     id: {
       status_checking: "Memeriksa koneksi host...",
       status_connected_http: "Just Press Download (JPD) Terhubung (Port 19900)",
-      status_connected_native: "Just Press Download (JPD) Host Terhubung (Native IPC)",
+      status_connected_native: "Aplikasi belum berjalan (Native Host siap membuka JPD)",
       status_disconnected: "Aplikasi Belum Aktif (Buka Just Press Download)",
+      status_token_missing: "Token belum ada — Muat ulang ekstensi (Reload the extension)",
       status_host_missing: "Native Host Belum Terdaftar — Jalankan register_extension.py / Installer JPD",
-      status_port_in_use: "Port 19900 sedang dipakai program lain",
+      status_port_in_use: "Server tidak terverifikasi — Port 19900 sedang dipakai program lain",
       status_browser_disabled: "Integrasi browser ini dinonaktifkan di Pengaturan JPD",
+      status_loopback_revoked: "Izin akses lokal (127.0.0.1) dicabut — Aktifkan kembali izin situs di halaman ekstensi",
+      status_ext_outdated: "Ekstensi usang — Perbarui atau muat ulang ekstensi JPD",
       label_url: "Unduh Tautan Langsung:",
       btn_send: "+ Kirim ke Just Press Download",
       btn_sending: "Mengirim...",
@@ -82,11 +85,14 @@ document.addEventListener("DOMContentLoaded", () => {
     en: {
       status_checking: "Checking host connection...",
       status_connected_http: "Just Press Download (JPD) Connected (Port 19900)",
-      status_connected_native: "Just Press Download (JPD) Host Connected (Native IPC)",
+      status_connected_native: "App not running (Native Host ready to launch JPD)",
       status_disconnected: "Application Offline (Launch Just Press Download)",
+      status_token_missing: "Token missing — Reload the extension",
       status_host_missing: "Native Host Not Registered — Run JPD Installer / register_extension.py",
-      status_port_in_use: "Port 19900 is in use by another program",
+      status_port_in_use: "Unverified server — Port 19900 is in use by another program",
       status_browser_disabled: "Integration for this browser is disabled in JPD Settings",
+      status_loopback_revoked: "Loopback permission (127.0.0.1) revoked — Re-enable site access in extension settings",
+      status_ext_outdated: "Extension outdated — Update or reload the JPD extension",
       label_url: "Direct Download URL:",
       btn_send: "+ Send to Just Press Download",
       btn_sending: "Sending...",
@@ -545,69 +551,142 @@ document.addEventListener("DOMContentLoaded", () => {
     return diff === 0 ? { ok: true, impostor: false, data } : { ok: false, impostor: true };
   }
 
-  function checkStatus() {
-    const handleNativeResult = (nativeResp, nativeErr) => {
-      if (nativeResp && nativeResp.code === "browser_disabled") {
-        setStatus(false, tr("status_browser_disabled"));
-        return;
-      }
-      const nativeOk = Boolean(!nativeErr && nativeResp && nativeResp.status === "ok");
-      const errMsg = nativeErr ? String(nativeErr.message || nativeErr) : "";
-      const hostMissing = Boolean(nativeErr && /not found|no such native/i.test(errMsg));
-      const proofKey = (nativeOk && nativeResp.proofKey) ? nativeResp.proofKey : "";
+  function compareSemver(a, b) {
+    const pa = String(a || "0.0.0").split(".").map((n) => parseInt(n, 10) || 0);
+    const pb = String(b || "0.0.0").split(".").map((n) => parseInt(n, 10) || 0);
+    for (let i = 0; i < 3; i++) {
+      const va = pa[i] || 0;
+      const vb = pb[i] || 0;
+      if (va < vb) return -1;
+      if (va > vb) return 1;
+    }
+    return 0;
+  }
 
-      verifyPopupPingHmac(proofKey)
-        .then((res) => {
-          if (res.ok) {
-            setStatus(true, tr("status_connected_http"));
-            let hasManual = false;
-            try { hasManual = localStorage.getItem("jpd_language_manual") === "true"; } catch (e) {}
-            if (!hasManual && res.data && res.data.language && res.data.language !== currentLang) {
-              currentLang = res.data.language;
-              try { localStorage.setItem("jpd_language", currentLang); } catch (e) {}
-              if (_jpdExt) {
-                _jpdExt.storageSet({ jpd_language: currentLang });
-              } else if (_extRaw && _extRaw.storage && _extRaw.storage.local) {
-                _extRaw.storage.local.set({ jpd_language: currentLang });
-              }
-              applyLanguage();
-            }
-          } else if (res.impostor) {
-            setStatus(false, tr("status_port_in_use"));
-          } else if (nativeOk) {
-            setStatus(true, tr("status_connected_native"));
-          } else if (hostMissing) {
-            setStatus(false, tr("status_host_missing"));
-          } else {
-            setStatus(false, tr("status_disconnected"));
-          }
-        })
-        .catch(() => {
-          if (nativeOk) {
-            setStatus(true, tr("status_connected_native"));
-          } else if (hostMissing) {
-            setStatus(false, tr("status_host_missing"));
-          } else {
-            setStatus(false, tr("status_disconnected"));
-          }
+  function getCurrentExtensionVersion() {
+    try {
+      const m = _jpdExt
+        ? _jpdExt.getManifest()
+        : (_extRaw && _extRaw.runtime && typeof _extRaw.runtime.getManifest === "function"
+          ? _extRaw.runtime.getManifest()
+          : null);
+      return (m && typeof m.version === "string") ? m.version : "1.3.0";
+    } catch (e) {
+      return "1.3.0";
+    }
+  }
+
+  function checkLoopbackPermission(cb) {
+    if (!_extRaw || !_extRaw.permissions || typeof _extRaw.permissions.contains !== "function") {
+      cb(true);
+      return;
+    }
+    const q = { origins: ["http://127.0.0.1:19900/*"] };
+    try {
+      if (_jpdExt) {
+        _jpdExt.permissionsContains(q, (granted) => cb(Boolean(granted)));
+      } else {
+        _extRaw.permissions.contains(q, (granted) => {
+          cb(Boolean(granted && !(_extRaw.runtime && _extRaw.runtime.lastError)));
         });
+      }
+    } catch (e) {
+      cb(true);
+    }
+  }
+
+  function checkStatus() {
+    const runHandshakeAndPing = () => {
+      const handleNativeResult = (nativeResp, nativeErr) => {
+        if (nativeResp && nativeResp.code === "browser_disabled") {
+          setStatus(false, tr("status_browser_disabled"));
+          return;
+        }
+        if (nativeResp && nativeResp.code === "forbidden_caller") {
+          setStatus(false, tr("status_token_missing"));
+          return;
+        }
+        const nativeOk = Boolean(!nativeErr && nativeResp && nativeResp.status === "ok");
+        const errMsg = nativeErr ? String(nativeErr.message || nativeErr) : "";
+        const hostMissing = Boolean(nativeErr && /not found|no such native/i.test(errMsg));
+        const hasToken = Boolean(nativeOk && typeof nativeResp.token === "string" && nativeResp.token);
+        const proofKey = (nativeOk && nativeResp.proofKey) ? nativeResp.proofKey : "";
+
+        if (nativeOk && (!hasToken || !proofKey)) {
+          setStatus(false, tr("status_token_missing"));
+          return;
+        }
+
+        verifyPopupPingHmac(proofKey)
+          .then((res) => {
+            if (res.ok) {
+              if (!hasToken) {
+                setStatus(false, tr("status_token_missing"));
+                return;
+              }
+              const minVer = res.data && typeof res.data.minExtensionVersion === "string" ? res.data.minExtensionVersion : "";
+              if (minVer && compareSemver(getCurrentExtensionVersion(), minVer) < 0) {
+                setStatus(false, tr("status_ext_outdated"));
+                return;
+              }
+              setStatus(true, tr("status_connected_http"));
+              let hasManual = false;
+              try { hasManual = localStorage.getItem("jpd_language_manual") === "true"; } catch (e) {}
+              if (!hasManual && res.data && res.data.language && res.data.language !== currentLang) {
+                currentLang = res.data.language;
+                try { localStorage.setItem("jpd_language", currentLang); } catch (e) {}
+                if (_jpdExt) {
+                  _jpdExt.storageSet({ jpd_language: currentLang });
+                } else if (_extRaw && _extRaw.storage && _extRaw.storage.local) {
+                  _extRaw.storage.local.set({ jpd_language: currentLang });
+                }
+                applyLanguage();
+              }
+            } else if (res.impostor) {
+              setStatus(false, tr("status_port_in_use"));
+            } else if (nativeOk) {
+              setStatus(true, tr("status_connected_native"));
+            } else if (hostMissing) {
+              setStatus(false, tr("status_host_missing"));
+            } else {
+              setStatus(false, tr("status_disconnected"));
+            }
+          })
+          .catch(() => {
+            if (nativeOk) {
+              setStatus(true, tr("status_connected_native"));
+            } else if (hostMissing) {
+              setStatus(false, tr("status_host_missing"));
+            } else {
+              setStatus(false, tr("status_disconnected"));
+            }
+          });
+      };
+
+      if (_jpdExt && _extRaw && _extRaw.runtime && typeof _extRaw.runtime.sendNativeMessage === "function") {
+        _jpdExt.sendNativeMessage("com.justpressdownload.host", { action: "get_token" }, handleNativeResult);
+      } else if (_extRaw && _extRaw.runtime && typeof _extRaw.runtime.sendNativeMessage === "function") {
+        _extRaw.runtime.sendNativeMessage("com.justpressdownload.host", { action: "get_token" }, (nativeResp) => {
+          handleNativeResult(nativeResp, _extRaw.runtime.lastError || null);
+        });
+      } else {
+        fetch("http://127.0.0.1:19900/api/ping")
+          .then((r) => r.json())
+          .then((data) => {
+            if (data && data.status === "ok") setStatus(true, tr("status_connected_http"));
+            else setStatus(false, tr("status_disconnected"));
+          })
+          .catch(() => setStatus(false, tr("status_disconnected")));
+      }
     };
 
-    if (_jpdExt && _extRaw && _extRaw.runtime && typeof _extRaw.runtime.sendNativeMessage === "function") {
-      _jpdExt.sendNativeMessage("com.justpressdownload.host", { action: "get_token" }, handleNativeResult);
-    } else if (_extRaw && _extRaw.runtime && typeof _extRaw.runtime.sendNativeMessage === "function") {
-      _extRaw.runtime.sendNativeMessage("com.justpressdownload.host", { action: "get_token" }, (nativeResp) => {
-        handleNativeResult(nativeResp, _extRaw.runtime.lastError || null);
-      });
-    } else {
-      fetch("http://127.0.0.1:19900/api/ping")
-        .then((r) => r.json())
-        .then((data) => {
-          if (data && data.status === "ok") setStatus(true, tr("status_connected_http"));
-          else setStatus(false, tr("status_disconnected"));
-        })
-        .catch(() => setStatus(false, tr("status_disconnected")));
-    }
+    checkLoopbackPermission((granted) => {
+      if (!granted) {
+        setStatus(false, tr("status_loopback_revoked"));
+        return;
+      }
+      runHandshakeAndPing();
+    });
   }
 
   downloadBtn.addEventListener("click", () => {

@@ -68,7 +68,7 @@ def test_s3d_build_all_2x2_extension_packages_and_strict_target_manifests(tmp_pa
             assert manifest["background"]["scripts"] == ["compat.js", "background.js"]
             gecko = manifest["browser_specific_settings"]["gecko"]
             assert gecko["id"] == expected_gecko_id
-            assert gecko["strict_min_version"] == "140.0"
+            assert gecko["strict_min_version"] == "142.0"
             assert gecko["data_collection_permissions"] == {
                 "required": ["browsingActivity", "websiteContent"],
                 "optional": ["authenticationInfo"],
@@ -285,7 +285,8 @@ def test_s3d_popup_compat_clear_status_states_and_zero_unhandled_tab_rejections(
       process.exit(1);
     });
 
-    async function runPopupCase(pkgDir, { nativeResp, pingReject, isFirefox }) {
+    async function runPopupCase(pkgDir, { nativeResp, pingReject, pingBody, pingFailHmac, loopbackRevoked, isFirefox, extVersion }) {
+      const cryptoMod = require('crypto');
       const elements = {};
       function mkEl(id) {
         const el = {
@@ -318,10 +319,14 @@ def test_s3d_popup_compat_clear_status_states_and_zero_unhandled_tab_rejections(
 
       let domReadyFn = null;
       let requestedPerms = null;
+      const notifPayloads = [];
+      const manifestObj = JSON.parse(fs.readFileSync(path.join(pkgDir, 'manifest.json'), 'utf8'));
+      if (extVersion) manifestObj.version = extVersion;
+
       const api = {
         runtime: {
           lastError: null,
-          getManifest: () => JSON.parse(fs.readFileSync(path.join(pkgDir, 'manifest.json'), 'utf8')),
+          getManifest: () => manifestObj,
           sendMessage: async () => ({ status: 'ok' }),
           sendNativeMessage: async () => {
             if (nativeResp instanceof Error) throw nativeResp;
@@ -338,8 +343,16 @@ def test_s3d_popup_compat_clear_status_states_and_zero_unhandled_tab_rejections(
           query: async () => [{ id: 7, url: 'https://site.example/page' }],
           sendMessage: async () => { throw new Error('Could not establish connection. Receiving end does not exist.'); }
         },
+        notifications: {
+          create: async (opts) => { notifPayloads.push(opts); }
+        },
         permissions: {
-          contains: async () => false,
+          contains: async (q) => {
+            if (q && Array.isArray(q.origins) && q.origins.some((o) => o.includes('127.0.0.1'))) {
+              return !loopbackRevoked;
+            }
+            return false;
+          },
           request: async (q) => { requestedPerms = q; return true; },
           remove: async () => true
         }
@@ -347,12 +360,23 @@ def test_s3d_popup_compat_clear_status_states_and_zero_unhandled_tab_rejections(
 
       const sandbox = {
         console, URL, JSON, String, Boolean, Array, Object, Uint8Array, TextEncoder, Promise, parseInt,
-        crypto: require('crypto').webcrypto,
+        crypto: cryptoMod.webcrypto,
         localStorage: { getItem: () => null, setItem: () => {} },
         alert: () => {},
-        fetch: async () => {
+        fetch: async (url) => {
           if (pingReject) throw new Error('connection refused');
-          return { ok: true, json: async () => ({ status: 'ok', language: 'en' }) };
+          const u = new URL(url);
+          const nonce = u.searchParams.get('nonce') || '';
+          const base = Object.assign({ status: 'ok', language: 'en', minExtensionVersion: '1.3.0' }, pingBody || {});
+          if (nonce && nativeResp && nativeResp.proofKey && !pingFailHmac) {
+            const key = Buffer.from(nativeResp.proofKey, 'hex');
+            base.nonce = nonce;
+            base.proof = cryptoMod.createHmac('sha256', key).update(`jpd-pong-v1|${nonce}`).digest('hex');
+          } else if (pingFailHmac) {
+            base.nonce = nonce;
+            base.proof = '00'.repeat(32);
+          }
+          return { ok: true, json: async () => base };
         },
         document: {
           addEventListener: (ev, fn) => { if (ev === 'DOMContentLoaded') domReadyFn = fn; },
@@ -364,9 +388,11 @@ def test_s3d_popup_compat_clear_status_states_and_zero_unhandled_tab_rejections(
       sandbox.globalThis = sandbox;
 
       vm.runInNewContext(fs.readFileSync(path.join(pkgDir, 'compat.js'), 'utf8'), sandbox);
+      // Verify createNotification NEVER passes Chrome-only `priority` on Chromium OR Firefox
+      sandbox.jpdExt.createNotification('Title', 'Body');
       vm.runInNewContext(fs.readFileSync(path.join(pkgDir, 'popup.js'), 'utf8'), sandbox);
       domReadyFn();
-      await new Promise((r) => setTimeout(r, 60));
+      await new Promise((r) => setTimeout(r, 80));
 
       // Trigger toggle ON -> invokes tabs.sendMessage which rejects; must NOT cause unhandledRejection
       elements['siteToggleSwitch'].checked = true;
@@ -380,30 +406,93 @@ def test_s3d_popup_compat_clear_status_states_and_zero_unhandled_tab_rejections(
       return {
         statusText: elements['status-text'].textContent,
         online: elements['status'].classList.contains('online'),
-        requestedPerms: JSON.parse(JSON.stringify(requestedPerms))
+        requestedPerms: JSON.parse(JSON.stringify(requestedPerms)),
+        notifPayloads
       };
     }
 
     (async () => {
-      // Case 1: Store-Safe Firefox when Native Host missing -> clear host-not-registered offline message + optional origins requested
-      const r1 = await runPopupCase(process.argv[1], {
+      const pk = '33'.repeat(32);
+
+      // 1. Connected (verified HMAC + valid token + current version) + verify no `priority` in notifications on Chromium
+      const rConn = await runPopupCase(process.argv[2], {
+        nativeResp: { status: 'ok', token: 'v1.chrome.1.mac', proofKey: pk },
+        pingReject: false,
+        isFirefox: false
+      });
+      assert.strictEqual(rConn.online, true);
+      assert(rConn.statusText.includes('Connected'), rConn.statusText);
+      assert.strictEqual('priority' in rConn.notifPayloads[0], false, 'notifications.create must omit priority across ALL browsers');
+      assert.deepStrictEqual(rConn.requestedPerms, { permissions: ['cookies'] });
+
+      // 2. Token missing ("Reload the extension")
+      const rTokMissing = await runPopupCase(process.argv[1], {
+        nativeResp: { status: 'ok', token: '', proofKey: '' },
+        pingReject: false,
+        isFirefox: true
+      });
+      assert.strictEqual(rTokMissing.online, false);
+      assert(rTokMissing.statusText.includes('Reload the extension'), rTokMissing.statusText);
+      assert.strictEqual('priority' in rTokMissing.notifPayloads[0], false);
+      assert.deepStrictEqual(rTokMissing.requestedPerms, { permissions: ['cookies'], origins: ['https://site.example/*'] });
+
+      // 3a. App not running (host missing / disconnected)
+      const rOffline = await runPopupCase(process.argv[1], {
         nativeResp: new Error('Specified native messaging host not found.'),
         pingReject: true,
         isFirefox: true
       });
-      assert.strictEqual(r1.online, false);
-      assert(r1.statusText.toLowerCase().includes('native') || r1.statusText.toLowerCase().includes('host') || r1.statusText.toLowerCase().includes('offline'), r1.statusText);
-      assert.deepStrictEqual(r1.requestedPerms, { permissions: ['cookies'], origins: ['https://site.example/*'] });
+      assert.strictEqual(rOffline.online, false);
+      assert(rOffline.statusText.toLowerCase().includes('host') || rOffline.statusText.toLowerCase().includes('offline'), rOffline.statusText);
 
-      // Case 2: Full Chromium when desktop closed but Native Host OK -> Native IPC online + cookies-only request (no redundant origins)
-      const r2 = await runPopupCase(process.argv[2], {
-        nativeResp: { status: 'ok', token: 'v1.chrome.1.mac', proofKey: '33'.repeat(32) },
+      // 3b. App not running while native host ready
+      const rHostReady = await runPopupCase(process.argv[2], {
+        nativeResp: { status: 'ok', token: 'v1.chrome.1.mac', proofKey: pk },
         pingReject: true,
         isFirefox: false
       });
-      assert.strictEqual(r2.online, true);
-      assert(r2.statusText.includes('Native IPC'), r2.statusText);
-      assert.deepStrictEqual(r2.requestedPerms, { permissions: ['cookies'] });
+      assert.strictEqual(rHostReady.online, true);
+      assert(rHostReady.statusText.includes('App not running'), rHostReady.statusText);
+
+      // 4. Server unverified (port occupied by another program -> HMAC proof fails)
+      const rImpostor = await runPopupCase(process.argv[2], {
+        nativeResp: { status: 'ok', token: 'v1.chrome.1.mac', proofKey: pk },
+        pingReject: false,
+        pingFailHmac: true,
+        isFirefox: false
+      });
+      assert.strictEqual(rImpostor.online, false);
+      assert(rImpostor.statusText.includes('Unverified server') || rImpostor.statusText.includes('another program'), rImpostor.statusText);
+
+      // 5. Browser disabled in Settings
+      const rDisabled = await runPopupCase(process.argv[1], {
+        nativeResp: { status: 'error', code: 'browser_disabled', error: 'Disabled' },
+        pingReject: false,
+        isFirefox: true
+      });
+      assert.strictEqual(rDisabled.online, false);
+      assert(rDisabled.statusText.toLowerCase().includes('disabled'), rDisabled.statusText);
+
+      // 6. Loopback permission revoked
+      const rRevoked = await runPopupCase(process.argv[1], {
+        nativeResp: { status: 'ok', token: 'v1.firefox.1.mac', proofKey: pk },
+        pingReject: false,
+        loopbackRevoked: true,
+        isFirefox: true
+      });
+      assert.strictEqual(rRevoked.online, false);
+      assert(rRevoked.statusText.toLowerCase().includes('loopback') || rRevoked.statusText.toLowerCase().includes('127.0.0.1'), rRevoked.statusText);
+
+      // 7. Extension outdated
+      const rOutdated = await runPopupCase(process.argv[2], {
+        nativeResp: { status: 'ok', token: 'v1.chrome.1.mac', proofKey: pk },
+        pingReject: false,
+        pingBody: { minExtensionVersion: '1.4.0' },
+        extVersion: '1.3.0',
+        isFirefox: false
+      });
+      assert.strictEqual(rOutdated.online, false);
+      assert(rOutdated.statusText.toLowerCase().includes('outdated'), rOutdated.statusText);
     })().catch((e) => { console.error(e); process.exit(1); });
     """
 
@@ -466,6 +555,9 @@ def test_s3d_dist_chromium_loads_in_real_installed_edge_with_fixed_id(tmp_path):
                 edge_exe,
                 "--headless=new",
                 "--disable-gpu",
+                "--disable-background-networking",
+                "--disk-cache-size=1",
+                "--media-cache-size=1",
                 "--no-first-run",
                 "--no-default-browser-check",
                 f"--user-data-dir={profile_dir}",
@@ -479,21 +571,25 @@ def test_s3d_dist_chromium_loads_in_real_installed_edge_with_fixed_id(tmp_path):
             encoding="utf-8",
             errors="replace",
         )
-        time.sleep(3.5)
-        if sys.platform == "win32":
-            subprocess.run(
-                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=5,
-            )
-        else:
-            proc.terminate()
         try:
-            _, stderr_text = proc.communicate(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            _, stderr_text = proc.communicate()
+            time.sleep(3.5)
+        finally:
+            if sys.platform == "win32":
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5,
+                )
+            else:
+                proc.terminate()
+            try:
+                _, stderr_text = proc.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                _, stderr_text = proc.communicate()
+            if sys.platform == "win32":
+                time.sleep(0.35)
 
     low_err = (stderr_text or "").lower()
     assert "redundant with the required permissions" not in low_err, f"Manifest warning in Edge:\n{stderr_text}"
@@ -599,4 +695,277 @@ def test_s3d_cold_native_host_650ms_first_click_succeeds_without_false_timeout(t
 
     res = subprocess.run(["node", "-e", node_script, str(cr_dir)], capture_output=True, text=True)
     assert res.returncode == 0, f"Cold first-click test failed:\nSTDOUT:{res.stdout}\nSTDERR:{res.stderr}"
+
+
+def _find_testing_chromium_binary() -> str | None:
+    # Use Path.home() / AppData / Local directly because conftest isolates os.environ["LOCALAPPDATA"] per test
+    pw_root = Path.home() / "AppData" / "Local" / "ms-playwright"
+    if not pw_root.is_dir():
+        return None
+    for cand in sorted(pw_root.glob("chromium-*/chrome-win64/chrome.exe"), reverse=True):
+        if cand.is_file():
+            return str(cand)
+    for cand in sorted(pw_root.glob("chromium-*/chrome-win/chrome.exe"), reverse=True):
+        if cand.is_file():
+            return str(cand)
+    return None
+
+
+@pytest.mark.parametrize("browser_kind", ["chromium_for_testing", "edge"])
+def test_s3d_real_browser_positive_download_flow_chromium_and_edge(tmp_path, browser_kind):
+    """S3d-5(c): Real browser (--load-extension) clicks a download link -> extension intercepts via
+    downloads.onDeterminingFilename -> real Native Messaging handshake -> HMAC /api/ping -> POST /api/download ->
+    real IDMGUIApp opens DownloadInfoDialog -> Start download -> completes with exact SHA-256."""
+    import hashlib
+    import http.server
+    import socketserver
+    import threading
+    import tkinter as tk
+
+    from idm_core.browser_ident import get_or_create_ipc_secret
+    from idm_gui.app import IDMGUIApp
+    from idm_gui.settings import settings
+    from idm_scheduler.queue import TaskStatus
+
+    if browser_kind == "chromium_for_testing":
+        browser_exe = _find_testing_chromium_binary()
+        if not browser_exe:
+            pytest.skip("Playwright Chromium (Chromium for Testing) not installed locally")
+    else:
+        browser_exe = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+        if not os.path.isfile(browser_exe):
+            pytest.skip("Microsoft Edge not installed locally")
+
+    # Ensure isolated ipc_secret.key exists before spawning browser / Native Messaging host
+    get_or_create_ipc_secret()
+
+    payload = (b"JPD-S3D-REAL-BROWSER-E2E-PAYLOAD-" * 2048)[:65536]
+    expected_sha = hashlib.sha256(payload).hexdigest()
+    fname = f"s3d_{browser_kind}_pkg.zip"
+
+    class _DlHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+        def do_HEAD(self):
+            if self.path.endswith(".zip"):
+                self.send_response(200)
+                self.send_header("Content-Type", "application/zip")
+                self.send_header("Content-Length", str(len(payload)))
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+                self.end_headers()
+            else:
+                self.send_response(200)
+                self.end_headers()
+
+        def do_GET(self):
+            if self.path.startswith("/trigger.html"):
+                html = (
+                    f'<!doctype html><html><body>'
+                    f'<a id="dl" href="/{fname}" download="{fname}">Download</a>'
+                    f'<script>'
+                    f'setTimeout(function(){{document.getElementById("dl").click();}}, 1500);'
+                    f'setTimeout(function(){{document.getElementById("dl").click();}}, 5000);'
+                    f'</script>'
+                    f'</body></html>'
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(html)))
+                self.end_headers()
+                self.wfile.write(html)
+                return
+
+            if self.path.endswith(".zip"):
+                rng = self.headers.get("Range")
+                if rng and rng.startswith("bytes="):
+                    spec = rng.split("=", 1)[1].split(",", 1)[0].strip()
+                    s_s, e_s = spec.split("-", 1)
+                    s_i = int(s_s) if s_s else 0
+                    e_i = min(int(e_s) if e_s else len(payload) - 1, len(payload) - 1)
+                    part = payload[s_i : e_i + 1]
+                    self.send_response(206)
+                    self.send_header("Content-Type", "application/zip")
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("Content-Range", f"bytes {s_i}-{e_i}/{len(payload)}")
+                    self.send_header("Content-Length", str(len(part)))
+                    self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+                    self.end_headers()
+                    self.wfile.write(part)
+                    return
+
+                self.send_response(200)
+                self.send_header("Content-Type", "application/zip")
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Length", str(len(payload)))
+                self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+                self.end_headers()
+                self.wfile.write(payload)
+                return
+
+            self.send_response(404)
+            self.end_headers()
+
+    class _Srv(socketserver.ThreadingTCPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+    dl_srv = _Srv(("127.0.0.1", 0), _DlHandler)
+    dl_port = int(dl_srv.server_address[1])
+    threading.Thread(target=dl_srv.serve_forever, daemon=True).start()
+
+    dl_dir = tmp_path / f"downloads_{browser_kind}"
+    dl_dir.mkdir(parents=True, exist_ok=True)
+    settings.set_category_path("Berkas Terkompresi", str(dl_dir))
+
+    root = tk.Tk()
+    root.withdraw()
+    app = IDMGUIApp(root)
+    assert not app._ipc_bind_failed and app.server.is_running
+
+    # Build real Chromium extension package into tmp_path and point loopback URL to isolated app._ipc_port
+    ext_dir = Path(
+        ext_packager.build_extension_package(
+            str(tmp_path / f"ext_{browser_kind}"),
+            target="chromium",
+            edition="full",
+        )
+    )
+    bg_path = ext_dir / "background.js"
+    bg_path.write_text(
+        bg_path.read_text(encoding="utf-8").replace(
+            "http://127.0.0.1:19900",
+            f"http://127.0.0.1:{app._ipc_port}",
+        ),
+        encoding="utf-8",
+    )
+
+    browser_env = os.environ.copy()
+    browser_env["JPD_IPC_PORT"] = str(app._ipc_port)
+    browser_env["JPD_SKIP_AUTO_LAUNCH"] = "1"
+    # Ensure host_app.py reads isolated %LOCALAPPDATA%\JustPressDownload instead of pytest temp fallback
+    browser_env.pop("PYTEST_CURRENT_TEST", None)
+
+    def _kill_browser_proc(p: subprocess.Popen | None) -> None:
+        if p is None:
+            return
+        if sys.platform == "win32":
+            try:
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(p.pid)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5,
+                )
+            except Exception:
+                pass
+        else:
+            try:
+                p.terminate()
+            except Exception:
+                pass
+        try:
+            p.wait(timeout=5.0)
+        except Exception:
+            try:
+                p.kill()
+                p.wait(timeout=2.0)
+            except Exception:
+                pass
+        if sys.platform == "win32":
+            time.sleep(0.35)
+
+    try:
+        with tempfile.TemporaryDirectory(prefix=f"s3d_e2e_{browser_kind}_") as profile_dir:
+            cmd = [
+                browser_exe,
+                "--headless=new",
+                "--disable-gpu",
+                "--disable-background-networking",
+                "--disk-cache-size=1",
+                "--media-cache-size=1",
+                "--no-first-run",
+                "--no-default-browser-check",
+                f"--user-data-dir={profile_dir}",
+                f"--disable-extensions-except={ext_dir}",
+                f"--load-extension={ext_dir}",
+            ]
+            if browser_kind == "chromium_for_testing":
+                # Playwright Chromium lives under %LOCALAPPDATA% where Win32 AppContainer sandbox logs Access Denied (0x5)
+                cmd.append("--no-sandbox")
+            cmd.append(f"http://127.0.0.1:{dl_port}/trigger.html")
+            proc = subprocess.Popen(
+                cmd,
+                env=browser_env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            try:
+                # Wait for real extension -> real Native Messaging host -> real IPC server -> real DownloadInfoDialog
+                deadline = time.monotonic() + 25.0
+                info_dlg = None
+                while time.monotonic() < deadline:
+                    try:
+                        root.update_idletasks()
+                        root.update()
+                    except tk.TclError:
+                        break
+                    cand = getattr(app, "_last_download_info_dialog", None)
+                    if cand is not None:
+                        try:
+                            if cand.top.winfo_exists():
+                                info_dlg = cand
+                                break
+                        except Exception:
+                            pass
+                    time.sleep(0.05)
+
+                assert info_dlg is not None, (
+                    f"Real {browser_kind} did not trigger DownloadInfoDialog via extension + Native Messaging; "
+                    f"tasks={[(t.url, t.status) for t in app.queue.list_tasks()]}"
+                )
+                assert fname in info_dlg.url_var.get() or fname in info_dlg.save_path_var.get()
+
+                # Stop browser immediately after handoff so a second scheduled trigger never fires
+                _kill_browser_proc(proc)
+                proc = None
+
+                # Trigger Start download on the real DownloadInfoDialog
+                info_dlg._on_start()
+
+                # Wait for real DownloadEngine to complete and verify SHA-256
+                done_deadline = time.monotonic() + 20.0
+                completed_task = None
+                while time.monotonic() < done_deadline:
+                    try:
+                        root.update_idletasks()
+                        root.update()
+                    except tk.TclError:
+                        break
+                    for t in app.queue.list_tasks():
+                        if t.status == TaskStatus.COMPLETED:
+                            completed_task = t
+                            break
+                    if completed_task is not None:
+                        break
+                    time.sleep(0.05)
+
+                assert completed_task is not None, (
+                    f"Download started from {browser_kind} DownloadInfoDialog did not complete; "
+                    f"tasks={[(t.url, t.status, t.error) for t in app.queue.list_tasks()]}"
+                )
+                assert os.path.isfile(completed_task.output_path)
+                assert hashlib.sha256(Path(completed_task.output_path).read_bytes()).hexdigest() == expected_sha
+            finally:
+                # ALWAYS terminate full browser process tree BEFORE TemporaryDirectory exits (prevents WinError 32/145)
+                _kill_browser_proc(proc)
+    finally:
+        try:
+            root.destroy()
+        except Exception:
+            pass
+        dl_srv.shutdown()
+        dl_srv.server_close()
+
 

@@ -6116,6 +6116,7 @@ class IDMGUIApp:
                 security_severity=sec_severity if sec_severity != "none" else "danger",
                 is_probing=probed_size <= 0,
             )
+            self._last_download_info_dialog = dlg
 
             force_probe = os.environ.get("JPD_FORCE_DIALOG_PROBE") == "1"
             if probed_size <= 0 and (force_probe or not os.environ.get("PYTEST_CURRENT_TEST")):

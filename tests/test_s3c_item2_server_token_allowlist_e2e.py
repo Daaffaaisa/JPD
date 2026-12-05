@@ -47,6 +47,38 @@ INSTALLED_CHROMIUM_BROWSERS: tuple[tuple[str, str], ...] = (
 
 
 @pytest.mark.timeout(90)
+def _terminate_browser_tree_win32(proc: subprocess.Popen, wait_s: float = 5.0) -> None:
+    """Terminates a Chromium/Edge process AND all spawned child processes (GPU/Network/Crashpad) cleanly."""
+    if proc is None:
+        return
+    if sys.platform == "win32":
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+            )
+        except Exception:
+            pass
+    else:
+        try:
+            proc.terminate()
+        except Exception:
+            pass
+    try:
+        proc.wait(timeout=wait_s)
+    except Exception:
+        try:
+            proc.kill()
+            proc.wait(timeout=2.0)
+        except Exception:
+            pass
+    # Wait briefly for Windows kernel to release async NTFS/cache handles of terminated child processes
+    if sys.platform == "win32":
+        time.sleep(0.35)
+
+
 def test_s3c2_attack1_real_headless_chrome_brave_edge_cross_origin_webpage_blocked(tmp_path):
     """Real headless Chrome, Brave, and Edge loading an evil cross-origin page MUST fail to queue downloads or read /api/status."""
     dl_dir = tmp_path / "VictimDownloads"
@@ -152,6 +184,9 @@ def test_s3c2_attack1_real_headless_chrome_brave_edge_cross_origin_webpage_block
                         exe_path,
                         "--headless=new",
                         "--disable-gpu",
+                        "--disable-background-networking",
+                        "--disk-cache-size=1",
+                        "--media-cache-size=1",
                         "--no-first-run",
                         "--no-default-browser-check",
                         f"--user-data-dir={ud}",
@@ -163,19 +198,7 @@ def test_s3c2_attack1_real_headless_chrome_brave_edge_cross_origin_webpage_block
                 try:
                     assert report_ev.wait(timeout=20.0), f"Headless {bname} did not execute attack page in time"
                 finally:
-                    if sys.platform == "win32":
-                        subprocess.run(
-                            ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                            stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL,
-                            timeout=5,
-                        )
-                    else:
-                        proc.terminate()
-                    try:
-                        proc.wait(timeout=5.0)
-                    except Exception:
-                        proc.kill()
+                    _terminate_browser_tree_win32(proc)
 
         for bname, _ in INSTALLED_CHROMIUM_BROWSERS:
             rep = reports[bname]

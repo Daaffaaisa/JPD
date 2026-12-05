@@ -334,6 +334,7 @@ class LocalServerHandler(BaseHTTPRequestHandler):
                 "status": "ok",
                 "app": "Just Press Download",
                 "version": "2.0.0",
+                "minExtensionVersion": "1.3.0",
                 "language": lang,
             }
             query = urllib.parse.parse_qs(parsed.query)
@@ -505,6 +506,7 @@ class LocalServerHandler(BaseHTTPRequestHandler):
         if is_excluded and not auto_intercept:
             clean_payload["auto_start"] = False
         if is_susp:
+            clean_payload["auto_start"] = False
             clean_payload["is_suspicious"] = True
             clean_payload["security_reason_code"] = sec_code
             clean_payload["security_reason_params"] = sec_params

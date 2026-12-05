@@ -250,16 +250,13 @@
     if (!raw || !raw.notifications || typeof raw.notifications.create !== "function") {
       return;
     }
-    // Omit Chrome-only `priority` on Firefox (Firefox WebExtensions schema throws TypeError on unknown keys).
+    // Omit Chrome-only `priority` across ALL browsers so Firefox & Chromium share one valid NotificationOptions schema.
     const opts = {
       type: "basic",
       iconUrl: iconUrl || "images/icon48.png",
       title: String(title || "Just Press Download (JPD)"),
       message: String(message || "")
     };
-    if (!isFirefox()) {
-      opts.priority = 2;
-    }
     invokeApi(raw.notifications.create, raw.notifications, [opts], () => {});
   }
 

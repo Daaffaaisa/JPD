@@ -82,6 +82,8 @@ def get_allowed_chromium_origins(*, trailing_slash: bool = True) -> list[str]:
 
 
 def get_allowed_firefox_extension_ids() -> frozenset[str]:
+    # TODO(firefox-id): ID Firefox ("justpressdownload@extensions.org") ditahan sementara di satu sumber
+    # (`manifests/extension_allowlist.json`). Ubah di berkas JSON tersebut saja saat finalisasi AMO.
     data = load_extension_allowlist()
     raw = data.get("firefox_gecko_ids") or []
     return frozenset(str(x).strip().lower() for x in raw if str(x).strip())

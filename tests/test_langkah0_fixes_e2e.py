@@ -114,7 +114,7 @@ def test_l0_item4_firefox_data_collection_permissions_accurate(tmp_path):
         )
         manifest = json.loads((pkg / "manifest.json").read_text(encoding="utf-8"))
         gecko = manifest["browser_specific_settings"]["gecko"]
-        assert gecko["strict_min_version"] == "140.0"
+        assert gecko["strict_min_version"] == "142.0"
         dcp = gecko["data_collection_permissions"]
         assert dcp["required"] == ["browsingActivity", "websiteContent"]
         assert dcp["optional"] == ["authenticationInfo"]
