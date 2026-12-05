@@ -39,15 +39,15 @@ def main() -> None:
     if os.path.exists(src_dir) and src_dir not in sys.path:
         sys.path.insert(0, src_dir)
 
-    from idm_core.browser_ident import (
+    from jpd_core.browser_ident import (
         check_local_server_ownership,
         detect_caller_browser,
         get_server_proof_key_hex,
         is_browser_enabled_in_settings,
         issue_ipc_token,
     )
-    from idm_core.extension_allowlist import verify_native_caller_args
-    from idm_core.security import (
+    from jpd_core.extension_allowlist import verify_native_caller_args
+    from jpd_core.security import (
         InvalidDownloadUrlError,
         sanitize_client_filename,
         validate_download_url,
@@ -106,7 +106,7 @@ def main() -> None:
     except ValueError:
         ipc_port = 19900
     try:
-        from idm_gui.settings import SettingsManager
+        from jpd_gui.settings import SettingsManager
 
         _sm = SettingsManager()
         synced_file_types = _sm.get_file_types()
@@ -178,7 +178,7 @@ def main() -> None:
         }
     )
 
-    from idm_gui.settings import APP_EXECUTABLE_NAME
+    from jpd_gui.settings import APP_EXECUTABLE_NAME
 
     gui_exe = os.path.join(base_dir, APP_EXECUTABLE_NAME)
 

@@ -11,8 +11,8 @@ import zipfile
 
 import pytest
 
-import idm_core.extension_packager as ext_packager
-from idm_core.extension_allowlist import (
+import jpd_core.extension_packager as ext_packager
+from jpd_core.extension_allowlist import (
     get_allowed_chromium_extension_ids,
     get_allowed_firefox_extension_ids,
 )
@@ -715,17 +715,17 @@ def _find_testing_chromium_binary() -> str | None:
 def test_s3d_real_browser_positive_download_flow_chromium_and_edge(tmp_path, browser_kind):
     """S3d-5(c): Real browser (--load-extension) clicks a download link -> extension intercepts via
     downloads.onDeterminingFilename -> real Native Messaging handshake -> HMAC /api/ping -> POST /api/download ->
-    real IDMGUIApp opens DownloadInfoDialog -> Start download -> completes with exact SHA-256."""
+    real JPDApp opens DownloadInfoDialog -> Start download -> completes with exact SHA-256."""
     import hashlib
     import http.server
     import socketserver
     import threading
     import tkinter as tk
 
-    from idm_core.browser_ident import get_or_create_ipc_secret
-    from idm_gui.app import IDMGUIApp
-    from idm_gui.settings import settings
-    from idm_scheduler.queue import TaskStatus
+    from jpd_core.browser_ident import get_or_create_ipc_secret
+    from jpd_gui.app import JPDApp
+    from jpd_gui.settings import settings
+    from jpd_scheduler.queue import TaskStatus
 
     if browser_kind == "chromium_for_testing":
         browser_exe = _find_testing_chromium_binary()
@@ -821,7 +821,7 @@ def test_s3d_real_browser_positive_download_flow_chromium_and_edge(tmp_path, bro
 
     root = tk.Tk()
     root.withdraw()
-    app = IDMGUIApp(root)
+    app = JPDApp(root)
     assert not app._ipc_bind_failed and app.server.is_running
 
     # Build real Chromium extension package into tmp_path and point loopback URL to isolated app._ipc_port

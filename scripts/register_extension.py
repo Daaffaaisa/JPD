@@ -118,7 +118,7 @@ def update_manifest_target_path(manifest_path: str, target_binary: str, ext_dir:
     src_dir = os.path.join(base_dir, "src")
     if os.path.isdir(src_dir) and src_dir not in __import__("sys").path:
         __import__("sys").path.insert(0, src_dir)
-    from idm_core.extension_allowlist import (
+    from jpd_core.extension_allowlist import (
         get_allowed_chromium_origins,
         get_allowed_firefox_extension_ids,
     )
@@ -222,7 +222,7 @@ def cleanup_invalid_protocol_registration(
         src_dir = os.path.join(base_dir, "src")
         if os.path.isdir(src_dir) and src_dir not in __import__("sys").path:
             __import__("sys").path.insert(0, src_dir)
-        from idm_gui.settings import get_registry_backup_dir
+        from jpd_gui.settings import get_registry_backup_dir
 
         bdir = get_registry_backup_dir()
     else:
@@ -294,7 +294,7 @@ def main() -> None:
         src_dir = os.path.join(base_dir, "src")
         if src_dir not in sys.path:
             sys.path.insert(0, src_dir)
-        from idm_core.extension_packager import build_store_safe_extension_package
+        from jpd_core.extension_packager import build_store_safe_extension_package
 
         target_out = (
             sys.argv[idx + 1]
@@ -309,7 +309,7 @@ def main() -> None:
     src_dir = os.path.join(base_dir, "src")
     if os.path.isdir(src_dir) and src_dir not in sys.path:
         sys.path.insert(0, src_dir)
-    from idm_gui.settings import (
+    from jpd_gui.settings import (
         APP_EXECUTABLE_NAME,
         HOST_EXECUTABLE_NAME,
         get_registry_backup_dir,

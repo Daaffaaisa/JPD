@@ -4,7 +4,7 @@ import tempfile
 from unittest.mock import MagicMock, patch
 import pytest
 
-from idm_gui.settings import (
+from jpd_gui.settings import (
     SettingsManager,
     set_windows_startup,
     get_windows_startup_status,
@@ -60,7 +60,7 @@ def test_windows_startup_helpers(mock_del, mock_set, mock_open):
 def test_options_dialog_has_system_tray_options():
     """E2E pair: tests/test_app_options_e2e.py::test_e2e_setting_minimize_to_tray."""
     import tkinter as tk
-    from idm_gui.dialogs import OptionsDialog
+    from jpd_gui.dialogs import OptionsDialog
 
     root = tk.Tk()
     root.withdraw()
@@ -91,12 +91,12 @@ def test_options_dialog_has_system_tray_options():
 def test_app_close_to_tray_and_quit():
     """E2E pair: tests/test_app_options_e2e.py::test_e2e_setting_minimize_to_tray."""
     import tkinter as tk
-    from idm_gui.app import IDMGUIApp
+    from jpd_gui.app import JPDApp
 
     root = tk.Tk()
     root.withdraw()
 
-    app = IDMGUIApp(root)
+    app = JPDApp(root)
     # Mock settings to close_to_tray = True
     app.settings.set_close_to_tray(True)
 

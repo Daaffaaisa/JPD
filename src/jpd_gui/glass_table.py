@@ -20,7 +20,7 @@ from typing import Any, Callable, Optional, Sequence
 import tkinter as tk
 import tkinter.font as tkfont
 
-from idm_gui.theme import (
+from jpd_gui.theme import (
     THEME,
     GLASS_FILL_RGBA,
     GLASS_BORDER_RGBA,
@@ -41,7 +41,7 @@ from idm_gui.theme import (
     get_widget_root_coords,
     GlassThinScrollbar,
 )
-from idm_gui.i18n import tr
+from jpd_gui.i18n import tr
 
 _ICON_PREFIX_RE = re.compile(r"^[\U0001F300-\U0001FAFF\u2600-\u27BF]\s+")
 _STATUS_PREFIX_RE = re.compile(r"^[⚡✓⏸✕❌⏳⚙]\s+")

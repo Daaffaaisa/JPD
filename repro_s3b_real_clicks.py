@@ -1,6 +1,6 @@
 """One-command interactive desktop real-click verification for Just Press Download (S3b / Kelompok 1–5).
 
-Usage (from idm_clone directory):
+Usage (from jpd_cli directory):
     uv run python repro_s3b_real_clicks.py
     # or:
     .\\.venv\\Scripts\\python.exe repro_s3b_real_clicks.py
@@ -12,7 +12,7 @@ Safety guarantees:
    (hashes both files before and after execution and asserts byte-for-byte invariance).
 2. Public server check downloads a ~5.63 MiB file from cdimage.ubuntu.com (strictly capped < 15 MiB,
    well below the ~30 MB budget) inside an auto-cleaned temporary directory.
-3. Drives the REAL IDMGUIApp inside root.mainloop() using OS-level Win32 SendInput mouse & keyboard
+3. Drives the REAL JPDApp inside root.mainloop() using OS-level Win32 SendInput mouse & keyboard
    events when run on an unlocked interactive Windows desktop (with automatic diagnostic reporting).
 """
 from __future__ import annotations
@@ -38,12 +38,12 @@ if SRC_DIR not in sys.path:
 
 os.environ.setdefault("JPD_ISOLATED_BOOT", "1")
 
-from idm_gui.app import IDMGUIApp
-from idm_gui.details_panel import build_details_snapshot
-from idm_gui.dialogs import AddUrlDialog, DownloadInfoDialog, DownloadProgressDialog
-from idm_gui.settings import get_default_app_data_dir, settings
-from idm_gui.theme import AmbientMeshEngine, drain_deferred_tk_gc
-from idm_scheduler.queue import TaskStatus
+from jpd_gui.app import JPDApp
+from jpd_gui.details_panel import build_details_snapshot
+from jpd_gui.dialogs import AddUrlDialog, DownloadInfoDialog, DownloadProgressDialog
+from jpd_gui.settings import get_default_app_data_dir, settings
+from jpd_gui.theme import AmbientMeshEngine, drain_deferred_tk_gc
+from jpd_scheduler.queue import TaskStatus
 
 PUBLIC_UBUNTU_URL = (
     "https://cdimage.ubuntu.com/ubuntu/releases/24.04/release/"
@@ -320,7 +320,7 @@ def run_repro(offline_only: bool = False) -> int:
 
         root = tk.Tk()
         root.geometry("1080x660+60+60")
-        app = IDMGUIApp(root)
+        app = JPDApp(root)
         app.apply_language("en")
         root.deiconify()
         root.state("normal")

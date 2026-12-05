@@ -11,16 +11,16 @@ import time
 from typing import Any, Callable, Optional
 import urllib.parse
 
-from idm_core.browser_ident import (
+from jpd_core.browser_ident import (
     compute_server_ping_proof,
     is_browser_enabled_in_settings,
     verify_ipc_token,
 )
-from idm_core.extension_allowlist import (
+from jpd_core.extension_allowlist import (
     get_allowed_chromium_extension_ids,
     is_valid_moz_extension_origin,
 )
-from idm_core.security import (
+from jpd_core.security import (
     InvalidDownloadUrlError,
     UnsafePathError,
     detect_download_category,
@@ -32,7 +32,7 @@ from idm_core.security import (
     validate_client_category,
     validate_download_url,
 )
-from idm_scheduler.queue import DownloadQueue
+from jpd_scheduler.queue import DownloadQueue
 
 MAX_IPC_BODY_BYTES = 65536  # 64 KB
 IPC_SOCKET_TIMEOUT_S = 10.0
@@ -326,7 +326,7 @@ class LocalServerHandler(BaseHTTPRequestHandler):
         if path == "/api/ping":
             lang = "id"
             try:
-                from idm_gui.settings import settings
+                from jpd_gui.settings import settings
 
                 lang = settings.get_language()
             except Exception:
@@ -464,7 +464,7 @@ class LocalServerHandler(BaseHTTPRequestHandler):
         is_susp, sec_code, sec_params = evaluate_filename_security(clean_title, raw_filename=raw_title_str)
         sec_tier = get_filename_warning_tier(clean_title, raw_filename=raw_title_str)
         try:
-            from idm_gui.settings import settings
+            from jpd_gui.settings import settings
 
             referer_raw = str(payload.get("referer") or "")
             auto_intercept = bool(payload.get("auto_intercept", False))

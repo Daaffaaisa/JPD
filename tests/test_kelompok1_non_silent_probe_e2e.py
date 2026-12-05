@@ -16,12 +16,12 @@ from typing import Optional
 
 import pytest
 
-from idm_core.engine import DownloadEngine
-from idm_gui.app import IDMGUIApp
-from idm_gui.i18n import tr
-from idm_gui.settings import settings
-from idm_gui.theme import AmbientMeshEngine, RoundedButton
-from idm_scheduler.queue import TaskStatus
+from jpd_core.engine import DownloadEngine
+from jpd_gui.app import JPDApp
+from jpd_gui.i18n import tr
+from jpd_gui.settings import settings
+from jpd_gui.theme import AmbientMeshEngine, RoundedButton
+from jpd_scheduler.queue import TaskStatus
 
 PAYLOAD_3MIB = (b"JPD-K1-3MIB-DATA-BLOCK-0123456789ABCDEF\n" * 80000)[: 3 * 1024 * 1024]
 assert len(PAYLOAD_3MIB) == 3 * 1024 * 1024
@@ -233,7 +233,7 @@ def _sha256_file(path: str) -> str:
     return h.hexdigest()
 
 
-def _create_app(tmp_dir: str, max_conns: int = 8, lang: str = "en") -> tuple[tk.Tk, IDMGUIApp]:
+def _create_app(tmp_dir: str, max_conns: int = 8, lang: str = "en") -> tuple[tk.Tk, JPDApp]:
     settings.set_language(lang)
     settings.set_max_connections(max_conns)
     settings.set_show_complete_dialog(False)
@@ -243,7 +243,7 @@ def _create_app(tmp_dir: str, max_conns: int = 8, lang: str = "en") -> tuple[tk.
         settings.set_category_path(cat, tmp_dir)
     root = tk.Tk()
     root.geometry("1120x680+40+40")
-    app = IDMGUIApp(root)
+    app = JPDApp(root)
     app.root.deiconify()
     app.root.update()
     try:
@@ -253,7 +253,7 @@ def _create_app(tmp_dir: str, max_conns: int = 8, lang: str = "en") -> tuple[tk.
     return root, app
 
 
-def _destroy_app(root: tk.Tk, app: IDMGUIApp):
+def _destroy_app(root: tk.Tk, app: JPDApp):
     try:
         for dlg in list(getattr(app, "progress_dialogs", {}).values()):
             try:
@@ -273,7 +273,7 @@ def _destroy_app(root: tk.Tk, app: IDMGUIApp):
     except Exception:
         pass
     try:
-        from idm_gui.theme import drain_deferred_tk_gc
+        from jpd_gui.theme import drain_deferred_tk_gc
         drain_deferred_tk_gc()
     except Exception:
         pass
@@ -305,7 +305,7 @@ def _find_button_by_text(parent: tk.Misc, target_text: str) -> Optional[RoundedB
 
 
 def _run_new_download_flow_in_mainloop(
-    app: IDMGUIApp,
+    app: JPDApp,
     url: str,
     state: _VariantServerState,
     *,
@@ -539,7 +539,7 @@ def test_k1_midflight_non206_and_resume_200_never_reset_silently(tmp_path, caplo
     - Resume receiving 200 when some parts have data and later parts have 0 bytes emits
       'server returned 200 instead of 206' (never silent, never overwritten by later futures).
     """
-    caplog.set_level(logging.WARNING, logger="idm_core.engine")
+    caplog.set_level(logging.WARNING, logger="jpd_core.engine")
 
     # Part A: probe_206_then_200 -> hits L2211 fallback
     state_mid = _VariantServerState(PAYLOAD_24MIB, mode="probe_206_then_200")

@@ -4,9 +4,9 @@ from unittest.mock import patch
 
 import pytest
 
-from idm_gui import app as app_mod
-from idm_gui.app import IDMGUIApp
-from idm_scheduler.queue import DownloadQueue, TaskStatus
+from jpd_gui import app as app_mod
+from jpd_gui.app import JPDApp
+from jpd_scheduler.queue import DownloadQueue, TaskStatus
 
 
 @pytest.fixture
@@ -16,7 +16,7 @@ def d_lite_app(monkeypatch, tmp_path):
 
     root = tk.Tk()
     root.geometry("1040x620+20+20")
-    app = IDMGUIApp(root)
+    app = JPDApp(root)
     app.set_language("en")
     root.update()
     yield root, app, tmp_path

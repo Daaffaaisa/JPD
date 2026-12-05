@@ -9,12 +9,12 @@ import time
 import tkinter as tk
 from typing import Callable
 
-from idm_gui.app import IDMGUIApp
-from idm_gui.details_panel import build_details_snapshot
-from idm_gui.dialogs import DownloadInfoDialog
-from idm_gui.settings import settings
-from idm_gui.theme import THEME, AmbientMeshEngine
-from idm_scheduler.queue import TaskStatus
+from jpd_gui.app import JPDApp
+from jpd_gui.details_panel import build_details_snapshot
+from jpd_gui.dialogs import DownloadInfoDialog
+from jpd_gui.settings import settings
+from jpd_gui.theme import THEME, AmbientMeshEngine
+from jpd_scheduler.queue import TaskStatus
 
 PAYLOAD_1MIB = (b"JPD-QUEUED-WORKFLOW-1MIB-TEST-BLOCK---\n" * 28000)[: 1024 * 1024]
 assert len(PAYLOAD_1MIB) == 1024 * 1024
@@ -118,14 +118,14 @@ def _create_app(tmp_dir: str, *, max_conns: int = 4, lang: str = "en"):
         settings.set_category_path(cat_key, dl_dir)
     root = tk.Tk()
     root.geometry("1120x680+20+20")
-    app = IDMGUIApp(root)
+    app = JPDApp(root)
     app.apply_language(lang)
     root.deiconify()
     root.update()
     return root, app
 
 
-def _destroy_app(root: tk.Tk, app: IDMGUIApp):
+def _destroy_app(root: tk.Tk, app: JPDApp):
     try:
         app.quit_app()
     except Exception:
@@ -142,7 +142,7 @@ def _destroy_app(root: tk.Tk, app: IDMGUIApp):
         pass
 
 
-def _pump_until(app: IDMGUIApp, pred: Callable[[], bool], timeout_s: float = 15.0) -> bool:
+def _pump_until(app: JPDApp, pred: Callable[[], bool], timeout_s: float = 15.0) -> bool:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         try:

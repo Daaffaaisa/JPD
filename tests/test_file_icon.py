@@ -1,6 +1,6 @@
 import os
 import pytest
-from idm_gui.icon_utils import get_extension_icon_image
+from jpd_gui.icon_utils import get_extension_icon_image
 
 
 def test_get_extension_icon_image_returns_image_for_video():

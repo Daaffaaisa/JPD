@@ -6,8 +6,8 @@ import urllib.parse
 from typing import Optional
 import requests
 
-from idm_core.engine import DownloadEngine
-from idm_core.security import (
+from jpd_core.engine import DownloadEngine
+from jpd_core.security import (
     InvalidDownloadUrlError,
     UnsafePathError,
     apply_mark_of_the_web,
@@ -18,10 +18,10 @@ from idm_core.security import (
     validate_cli_output_path,
     validate_download_url,
 )
-from idm_media.parser import StreamParser
-from idm_media.muxer import StreamMuxer
-from idm_broker.broker import NativeMessageBroker
-from idm_scheduler.queue import DownloadQueue
+from jpd_media.parser import StreamParser
+from jpd_media.muxer import StreamMuxer
+from jpd_broker.broker import NativeMessageBroker
+from jpd_scheduler.queue import DownloadQueue
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -111,7 +111,7 @@ def handle_stream(url: str, output: Optional[str]) -> int:
     engine = DownloadEngine()
     muxer = StreamMuxer()
     
-    with tempfile.TemporaryDirectory(prefix="idm_stream_") as tmpdir:
+    with tempfile.TemporaryDirectory(prefix="jpd_stream_") as tmpdir:
         seg_files = []
         for i, seg in enumerate(segments):
             seg_dest = os.path.join(tmpdir, f"seg_{i:04d}.tmp")

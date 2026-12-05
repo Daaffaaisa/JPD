@@ -1,6 +1,6 @@
 """
-UI/UX Pro Max - Design Tokens and Unified Theme for IDM Clone
-High-precision dark utility theme inspired by Windows modern design and classic IDM.
+Design Tokens and Unified Theme for Just Press Download
+High-precision dark utility theme crafted for Windows modern desktop.
 """
 
 import os
@@ -135,7 +135,7 @@ def is_reduced_motion() -> bool:
     if os.environ.get("REDUCED_MOTION", "").lower() in ("1", "true", "yes"):
         return True
     try:
-        from idm_gui.settings import settings
+        from jpd_gui.settings import settings
         return bool(settings.get_reduced_motion())
     except Exception:
         return False
@@ -146,7 +146,7 @@ def is_opaque_mode() -> bool:
     if os.environ.get("OPAQUE_MODE", "").lower() in ("1", "true", "yes"):
         return True
     try:
-        from idm_gui.settings import settings
+        from jpd_gui.settings import settings
         return bool(settings.get_opaque_mode())
     except Exception:
         return False

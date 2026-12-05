@@ -2,8 +2,8 @@
 (function () {
   "use strict";
 
-  if (window.__idm_clone_active) return;
-  window.__idm_clone_active = true;
+  if (window.__jpd_active) return;
+  window.__jpd_active = true;
 
   const _jpdExt = (typeof globalThis !== "undefined" && globalThis.jpdExt) || null;
   const _extRaw =
@@ -249,7 +249,7 @@
 
   function updatePanelTexts() {
     if (!panel) return;
-    const btnText = panel.querySelector("#idm-dl-btn-text");
+    const btnText = panel.querySelector("#jpd-dl-btn-text");
     if (btnText) {
       btnText.textContent = tr("btn_download");
     }
@@ -386,7 +386,7 @@
     }
 
     panel = document.createElement("div");
-    panel.id = "idm-clone-overlay-panel";
+    panel.id = "jpd-overlay-panel";
     panel.style.cssText = `
       position: fixed !important;
       z-index: 2147483647 !important;
@@ -457,7 +457,7 @@
     );
 
     const dlBtnEl = _makeEl("div", {
-      id: "idm-dl-action-btn",
+      id: "jpd-dl-action-btn",
       style:
         "display: inline-flex !important; align-items: center !important; gap: 6px !important; " +
         "background: #2563eb !important; color: #ffffff !important; padding: 5px 11px !important; " +
@@ -473,7 +473,7 @@
         ]
       )
     );
-    dlBtnEl.appendChild(_makeEl("span", { id: "idm-dl-btn-text", text: tr("btn_download") }));
+    dlBtnEl.appendChild(_makeEl("span", { id: "jpd-dl-btn-text", text: tr("btn_download") }));
 
     const closeBtnEl = _makeEl("div", {
       id: "jpd-close-btn",
@@ -674,7 +674,7 @@
       scheduleHide();
     });
 
-    const btn = panel.querySelector("#idm-dl-action-btn");
+    const btn = panel.querySelector("#jpd-dl-action-btn");
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
       e.preventDefault();
@@ -708,7 +708,7 @@
       // Visual feedback on the floating button (Green flash: Sent!)
       const oldBg = btn.style.background;
       btn.style.background = "#10b981";
-      const btnSpan = btn.querySelector("#idm-dl-btn-text");
+      const btnSpan = btn.querySelector("#jpd-dl-btn-text");
       const oldText = btnSpan ? btnSpan.textContent : tr("btn_download");
       if (btnSpan) btnSpan.textContent = tr("sending");
 
@@ -1017,7 +1017,7 @@
     currentTargetTitle = title || el.getAttribute("alt") || el.getAttribute("title") || document.title;
 
     const p = getOrCreatePanel();
-    const btnText = p.querySelector("#idm-dl-btn-text");
+    const btnText = p.querySelector("#jpd-dl-btn-text");
     if (btnText) {
       if (!labelText || labelText === "Download dengan JPD" || labelText === "Download with JPD") {
         btnText.textContent = tr("btn_download");
@@ -1043,12 +1043,12 @@
     if (hideTimeout) clearTimeout(hideTimeout);
   }
 
-  function openIDMDownloadDialog(url, title) {
-    const existing = document.getElementById("idm-modal-container");
+  function openJpdDownloadDialog(url, title) {
+    const existing = document.getElementById("jpd-modal-container");
     if (existing) existing.remove();
 
     const modal = document.createElement("div");
-    modal.id = "idm-modal-container";
+    modal.id = "jpd-modal-container";
     modal.style.cssText = `
       position: fixed !important;
       top: 0 !important;
@@ -1076,7 +1076,7 @@
     const hdrTitle = document.createElement("span");
     hdrTitle.textContent = "⚡ JustPressDownload (JPD) - Unduh Berkas";
     const hdrClose = document.createElement("span");
-    hdrClose.id = "idm-close-modal";
+    hdrClose.id = "jpd-close-modal";
     hdrClose.style.cssText = "cursor: pointer; font-size: 18px; line-height: 1;";
     hdrClose.textContent = "×";
     hdr.appendChild(hdrTitle);
@@ -1092,7 +1092,7 @@
     lblTitle.textContent = "Judul / Nama Berkas:";
     const inpTitle = document.createElement("input");
     inpTitle.type = "text";
-    inpTitle.id = "idm-modal-title";
+    inpTitle.id = "jpd-modal-title";
     inpTitle.value = "";
     inpTitle.style.cssText = "width: 100%; box-sizing: border-box; padding: 7px 10px; border: 1px solid #ced4da; border-radius: 4px; font-size: 13px;";
     grpTitle.appendChild(lblTitle);
@@ -1105,7 +1105,7 @@
     lblUrl.textContent = "Alamat Sumber (URL):";
     const inpUrl = document.createElement("input");
     inpUrl.type = "text";
-    inpUrl.id = "idm-modal-url";
+    inpUrl.id = "jpd-modal-url";
     inpUrl.value = "";
     inpUrl.readOnly = true;
     inpUrl.style.cssText = "width: 100%; box-sizing: border-box; padding: 6px 10px; border: 1px solid #e9ecef; background: #f8f9fa; border-radius: 4px; font-size: 12px; color: #6c757d;";
@@ -1126,17 +1126,17 @@
     infoRow.appendChild(spdSpan);
 
     const statusBoxEl = document.createElement("div");
-    statusBoxEl.id = "idm-modal-status";
+    statusBoxEl.id = "jpd-modal-status";
     statusBoxEl.style.cssText = "display: none; padding: 8px 12px; border-radius: 4px; margin-bottom: 14px; font-size: 12px;";
 
     const btnRow = document.createElement("div");
     btnRow.style.cssText = "display: flex; justify-content: flex-end; gap: 10px;";
     const cancelBtnEl = document.createElement("button");
-    cancelBtnEl.id = "idm-modal-cancel-btn";
+    cancelBtnEl.id = "jpd-modal-cancel-btn";
     cancelBtnEl.style.cssText = "padding: 7px 16px; border: 1px solid #ced4da; background: #e9ecef; border-radius: 4px; cursor: pointer; font-size: 13px; font-weight: 600; color: #495057;";
     cancelBtnEl.textContent = "Batal";
     const startBtnEl = document.createElement("button");
-    startBtnEl.id = "idm-modal-start-btn";
+    startBtnEl.id = "jpd-modal-start-btn";
     startBtnEl.style.cssText = "padding: 7px 20px; border: 1px solid #1555b5; background: linear-gradient(180deg, #2b78e4 0%, #1555b5 100%); color: white; border-radius: 4px; cursor: pointer; font-size: 13px; font-weight: bold; box-shadow: 0 2px 6px rgba(0,0,0,0.2);";
     startBtnEl.textContent = "Mulai Unduh";
     btnRow.appendChild(cancelBtnEl);
@@ -1154,15 +1154,15 @@
 
     document.documentElement.appendChild(modal);
 
-    const titleInputEl = modal.querySelector("#idm-modal-title");
-    const urlInputEl = modal.querySelector("#idm-modal-url");
+    const titleInputEl = modal.querySelector("#jpd-modal-title");
+    const urlInputEl = modal.querySelector("#jpd-modal-url");
     if (titleInputEl) titleInputEl.value = title || "";
     if (urlInputEl) urlInputEl.value = url || "";
 
-    const closeBtn = modal.querySelector("#idm-close-modal");
-    const cancelBtn = modal.querySelector("#idm-modal-cancel-btn");
-    const startBtn = modal.querySelector("#idm-modal-start-btn");
-    const statusDiv = modal.querySelector("#idm-modal-status");
+    const closeBtn = modal.querySelector("#jpd-close-modal");
+    const cancelBtn = modal.querySelector("#jpd-modal-cancel-btn");
+    const startBtn = modal.querySelector("#jpd-modal-start-btn");
+    const statusDiv = modal.querySelector("#jpd-modal-status");
 
     function closeModal() {
       modal.remove();
@@ -1175,8 +1175,8 @@
     });
 
     startBtn.addEventListener("click", () => {
-      const finalTitle = modal.querySelector("#idm-modal-title").value.trim() || title;
-      const finalUrl = modal.querySelector("#idm-modal-url").value.trim() || url;
+      const finalTitle = modal.querySelector("#jpd-modal-title").value.trim() || title;
+      const finalUrl = modal.querySelector("#jpd-modal-url").value.trim() || url;
 
       startBtn.disabled = true;
       startBtn.textContent = "Menghubungkan ke JustPressDownload...";

@@ -2,8 +2,8 @@ import os
 import tempfile
 import pytest
 
-from idm_media.parser import StreamParser, StreamSegment
-from idm_media.muxer import StreamMuxer
+from jpd_media.parser import StreamParser, StreamSegment
+from jpd_media.muxer import StreamMuxer
 
 
 def test_parse_hls_m3u8_playlist():

@@ -3,17 +3,17 @@ import tkinter as tk
 from unittest.mock import MagicMock
 import pytest
 
-from idm_gui.app import IDMGUIApp, SIDEBAR_WIDTH_EXPANDED, TransferStripPanel
-from idm_gui.i18n import tr
-from idm_gui.theme import THEME
-from idm_scheduler.queue import TaskStatus
+from jpd_gui.app import JPDApp, SIDEBAR_WIDTH_EXPANDED, TransferStripPanel
+from jpd_gui.i18n import tr
+from jpd_gui.theme import THEME
+from jpd_scheduler.queue import TaskStatus
 
 
 @pytest.fixture
 def gui_app():
     root = tk.Tk()
     root.geometry("1280x800+10+10")
-    app = IDMGUIApp(root)
+    app = JPDApp(root)
     root.update()
     yield root, app
     try:

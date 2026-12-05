@@ -9,10 +9,10 @@ from unittest.mock import patch
 
 import pytest
 
-from idm_gui.app import IDMGUIApp
-from idm_gui.i18n import tr
-from idm_gui.settings import SettingsManager, settings
-from idm_scheduler.queue import DownloadQueue, TaskStatus
+from jpd_gui.app import JPDApp
+from jpd_gui.i18n import tr
+from jpd_gui.settings import SettingsManager, settings
+from jpd_scheduler.queue import DownloadQueue, TaskStatus
 
 
 class _QuietThreadingHTTPServer(socketserver.ThreadingMixIn, HTTPServer):
@@ -187,13 +187,13 @@ def _create_real_app(tmp_dir: str, *, max_conns: int = 1, lang: str = "en"):
 
     root = tk.Tk()
     root.geometry("1180x720+30+30")
-    app = IDMGUIApp(root)
+    app = JPDApp(root)
     app.apply_language(lang)
     root.update()
     return root, app, dl_dir
 
 
-def _pump_until(app: IDMGUIApp, pred, timeout_s: float = 30.0) -> bool:
+def _pump_until(app: JPDApp, pred, timeout_s: float = 30.0) -> bool:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         try:
@@ -753,9 +753,9 @@ def test_p0_step5_settings_max_simultaneous_downloads_ui_persist_normalize_and_l
 
 def test_a4_options_dialog_4_tabs_uniform_height_and_no_clipping_100_125_150_dpi(tmp_path, monkeypatch):
     """Verifies uniform height across all 4 Settings tabs and zero label clipping in EN/ID at 100%, 125%, and 150% DPI."""
-    import idm_gui.dialogs as dialogs_mod
-    import idm_gui.dialog_widgets as dw_mod
-    from idm_gui.dialogs import OptionsDialog
+    import jpd_gui.dialogs as dialogs_mod
+    import jpd_gui.dialog_widgets as dw_mod
+    from jpd_gui.dialogs import OptionsDialog
 
     def _walk_labels(w: tk.Widget):
         out = [w] if isinstance(w, tk.Label) else []

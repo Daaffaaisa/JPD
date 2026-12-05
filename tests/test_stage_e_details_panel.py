@@ -15,10 +15,10 @@ SRC_DIR = os.path.join(ROOT_DIR, "src")
 if SRC_DIR not in sys.path:
     sys.path.insert(0, SRC_DIR)
 
-from idm_gui.app import IDMGUIApp
-from idm_gui.details_panel import DETAILS_PANEL_WIDTH
-from idm_gui.settings import settings
-from idm_scheduler.queue import TaskStatus
+from jpd_gui.app import JPDApp
+from jpd_gui.details_panel import DETAILS_PANEL_WIDTH
+from jpd_gui.settings import settings
+from jpd_scheduler.queue import TaskStatus
 
 
 def _create_app(geom: str = "1280x800+30+30", lang: str = "en", reduced_motion: bool = False):
@@ -34,7 +34,7 @@ def _create_app(geom: str = "1280x800+30+30", lang: str = "en", reduced_motion: 
     os.makedirs(settings.data["category_paths"]["General"], exist_ok=True)
     root = tk.Tk()
     root.geometry(geom)
-    app = IDMGUIApp(root)
+    app = JPDApp(root)
     app.set_language(lang)
     root.deiconify()
     root.state("normal")
@@ -57,7 +57,7 @@ def _close_app(root, app):
         pass
 
 
-def _seed_tasks(app: IDMGUIApp, tmp_dir: str) -> dict[str, str]:
+def _seed_tasks(app: JPDApp, tmp_dir: str) -> dict[str, str]:
     dl_dir = os.path.join(tmp_dir, "Downloads", "General")
     os.makedirs(dl_dir, exist_ok=True)
 
@@ -544,8 +544,8 @@ def test_details_mid_slide_interruptions_selection_resize_and_withdraw(monkeypat
 
 def test_details_wrap_memoization_and_paint_surface_fast_shift():
     import tkinter.font as tkfont
-    from idm_gui.details_panel import build_details_snapshot, paint_details_surface, wrap_lines_to_width
-    from idm_gui.theme import FONT_CODE
+    from jpd_gui.details_panel import build_details_snapshot, paint_details_surface, wrap_lines_to_width
+    from jpd_gui.theme import FONT_CODE
 
     root, app, tmp_dir = _create_app("1280x800+30+30")
     try:

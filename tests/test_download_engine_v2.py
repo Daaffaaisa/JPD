@@ -4,7 +4,7 @@ import threading
 from http.server import HTTPServer, BaseHTTPRequestHandler
 import pytest
 
-from idm_core.engine import DownloadEngine, DownloadResult
+from jpd_core.engine import DownloadEngine, DownloadResult
 
 
 class NonRangeServerHandler(BaseHTTPRequestHandler):

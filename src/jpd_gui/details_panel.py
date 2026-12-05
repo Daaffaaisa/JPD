@@ -9,9 +9,9 @@ import tkinter as tk
 import tkinter.font as tkfont
 from typing import Any, Callable, Optional
 
-from idm_gui.glass_table import _ICON_PREFIX_RE, _STATUS_PREFIX_RE, extract_ext_label
-from idm_gui.i18n import tr
-from idm_gui.theme import (
+from jpd_gui.glass_table import _ICON_PREFIX_RE, _STATUS_PREFIX_RE, extract_ext_label
+from jpd_gui.i18n import tr
+from jpd_gui.theme import (
     FONT_CODE,
     FONT_DISPLAY,
     FONT_FAMILY,
@@ -31,7 +31,7 @@ from idm_gui.theme import (
     render_button_rgba,
     round_rectangle_points,
 )
-from idm_scheduler.queue import TaskStatus
+from jpd_scheduler.queue import TaskStatus
 
 DETAILS_PANEL_WIDTH = 296
 DETAILS_DOCK_MIN_WIN_W = 900
@@ -1078,7 +1078,7 @@ def render_details_bitmaps(
     """Pre-renders Details panel rounded glass backdrop and full foreground into RGBA PIL bitmaps
     once before slide animations begin (wrapping URL/title off the frame loop)."""
     from PIL import Image, ImageDraw
-    from idm_gui.theme import AmbientMeshEngine
+    from jpd_gui.theme import AmbientMeshEngine
 
     pw = max(12, int(pw))
     ph = max(12, int(ph))
@@ -1558,7 +1558,7 @@ class LiquidGlassDetailsPanel(tk.Canvas):
 
         try:
             from PIL import Image, ImageTk
-            from idm_gui.theme import AmbientMeshEngine
+            from jpd_gui.theme import AmbientMeshEngine
 
             rx, ry, _, _ = get_widget_root_coords(self)
             qrx = (max(0, rx) // 16) * 16

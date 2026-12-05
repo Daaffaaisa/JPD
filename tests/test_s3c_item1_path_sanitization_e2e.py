@@ -9,12 +9,12 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import requests
 import pytest
 
-from idm_broker.broker import NativeMessageBroker
-from idm_clone.cli import default_filename_from_url, handle_download
-from idm_gui.app import IDMGUIApp
-from idm_gui.dialogs import DownloadInfoDialog
-from idm_gui.settings import settings
-from idm_scheduler.queue import DownloadQueue, TaskStatus
+from jpd_broker.broker import NativeMessageBroker
+from jpd_cli.cli import default_filename_from_url, handle_download
+from jpd_gui.app import JPDApp
+from jpd_gui.dialogs import DownloadInfoDialog
+from jpd_gui.settings import settings
+from jpd_scheduler.queue import DownloadQueue, TaskStatus
 
 
 class _QuietHTTPServer(socketserver.ThreadingMixIn, HTTPServer):
@@ -85,7 +85,7 @@ def _find_info_dialogs(root: tk.Tk) -> list[DownloadInfoDialog]:
     return found
 
 
-def _pump_until(app: IDMGUIApp, pred, timeout_s: float = 10.0) -> bool:
+def _pump_until(app: JPDApp, pred, timeout_s: float = 10.0) -> bool:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         try:
@@ -102,7 +102,7 @@ def _pump_until(app: IDMGUIApp, pred, timeout_s: float = 10.0) -> bool:
 
 @pytest.mark.timeout(90)
 def test_s3c1_api_download_startup_traversal_client_folder_and_bad_schemes_blocked(tmp_path):
-    """Real IDMGUIApp + LocalDownloadServer attack test:
+    """Real JPDApp + LocalDownloadServer attack test:
     Proves '../SimulatedStartup/autorun_evil.exe', client-supplied 'folder', and non-http(s) URLs
     cannot escape the user's configured category directory or write into Startup.
     """
@@ -126,11 +126,11 @@ def test_s3c1_api_download_startup_traversal_client_folder_and_bad_schemes_block
     srv, payload = _start_payload_server()
     p_port = srv.server_address[1]
 
-    from idm_server.server import LocalDownloadServer
+    from jpd_server.server import LocalDownloadServer
 
     root = tk.Tk()
     root.geometry("1100x700+30+30")
-    app = IDMGUIApp(root)
+    app = JPDApp(root)
     # Rebind test app's server to an isolated ephemeral port (port=0) so tests never collide with a live desktop instance on 19900
     app.server.stop()
     app.server = LocalDownloadServer(
@@ -146,7 +146,7 @@ def test_s3c1_api_download_startup_traversal_client_folder_and_bad_schemes_block
     try:
         # 1. Attack via title traversal ('..\SimulatedStartup\autorun_evil.exe') + client 'folder' override
         # Run with real root.mainloop() active just like the live desktop application!
-        from idm_core.browser_ident import issue_ipc_token
+        from jpd_core.browser_ident import issue_ipc_token
 
         ipc_tok = issue_ipc_token("chrome")
         post_res: dict = {}
@@ -191,7 +191,7 @@ def test_s3c1_api_download_startup_traversal_client_folder_and_bad_schemes_block
         assert t_initial is not None
         initial_server_out = t_initial.output_path
 
-        from idm_gui.dialogs import DialogAction
+        from jpd_gui.dialogs import DialogAction
 
         dlg = post_res.get("dlg")
         assert dlg is not None, "Expected DownloadInfoDialog to open"
@@ -245,7 +245,7 @@ def test_s3c1_api_download_startup_traversal_client_folder_and_bad_schemes_block
 @pytest.mark.timeout(90)
 def test_s3c1_hostile_filename_matrix_and_security_warnings(tmp_path):
     """Tests all hostile title payloads from Keputusan Tambahan #2 against the shared sanitizer and security checker."""
-    from idm_core.security import resolve_safe_output_path, sanitize_client_filename
+    from jpd_core.security import resolve_safe_output_path, sanitize_client_filename
 
     cat_dir = tmp_path / "Downloads" / "Programs"
     cat_dir.mkdir(parents=True)
@@ -283,7 +283,7 @@ def test_s3c1_hostile_filename_matrix_and_security_warnings(tmp_path):
     # Verify dangerous auto-exec extensions are NEVER hidden and ALWAYS trigger _check_file_security
     root = tk.Tk()
     root.withdraw()
-    app = IDMGUIApp(root)
+    app = JPDApp(root)
     try:
         for risky_name in ("invoice.pdf.exe", "photo.jpg.scr", "evil.bat", "dropper.ps1", "macro.vbs", "link.lnk"):
             clean_r = app._get_clean_title_with_ext("https://example.org/download", risky_name, "Dokumen")
@@ -297,7 +297,7 @@ def test_s3c1_hostile_filename_matrix_and_security_warnings(tmp_path):
 @pytest.mark.timeout(60)
 def test_s3c1_ntfs_junction_and_symlink_escape_rejected(tmp_path):
     """Proves NTFS junction (mklink /J) and symlink escapes out of category folder are rejected."""
-    from idm_core.security import UnsafePathError, resolve_safe_output_path
+    from jpd_core.security import UnsafePathError, resolve_safe_output_path
 
     cat_dir = tmp_path / "SafeCategory"
     outside_dir = tmp_path / "OutsideSensitive"
@@ -372,7 +372,7 @@ def test_s3c1_broker_protocol_cli_and_import_all_enforce_shared_sanitization(tmp
     assert os.path.basename(t_b.output_path) == "installer.exe"
 
     # 2. justpressdownload:// protocol parser rejects non-http(s) URLs & sanitizes traversal titles
-    from idm_core.security import InvalidDownloadUrlError, parse_protocol_invocation
+    from jpd_core.security import InvalidDownloadUrlError, parse_protocol_invocation
 
     with pytest.raises(InvalidDownloadUrlError):
         parse_protocol_invocation("justpressdownload://download?url=file:///C:/Windows/win.ini&title=win.ini")
@@ -399,7 +399,7 @@ def test_s3c1_broker_protocol_cli_and_import_all_enforce_shared_sanitization(tmp
     )
     root = tk.Tk()
     root.withdraw()
-    app = IDMGUIApp(root)
+    app = JPDApp(root)
     try:
         app.import_from_text_file(str(txt_list))
         tasks = app.queue.list_tasks()

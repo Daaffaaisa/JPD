@@ -17,12 +17,12 @@ import shutil
 from typing import Any
 import zipfile
 
-from idm_core.extension_allowlist import (
+from jpd_core.extension_allowlist import (
     derive_chromium_extension_id_from_key,
     get_allowed_firefox_extension_ids,
     load_extension_allowlist,
 )
-from idm_core.security import sync_extension_security_rules
+from jpd_core.security import sync_extension_security_rules
 
 _SNIFFER_BLOCK_RE = re.compile(
     r"// === BEGIN_FULL_EDITION_SNIFFER ===[\s\S]*?// === END_FULL_EDITION_SNIFFER ===\r?\n?",

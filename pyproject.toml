@@ -1,7 +1,7 @@
 [project]
-name = "idm-clone"
+name = "just-press-download"
 version = "0.1.0"
-description = "Add your description here"
+description = "Just Press Download — Fast parallel download manager for Windows with browser integration"
 readme = "README.md"
 authors = [
     { name = "Daffa", email = "daffakurama10@gmail.com" }
@@ -16,16 +16,20 @@ dependencies = [
 ]
 
 [project.scripts]
-idm-clone = "idm_clone:main"
-idm-gui = "idm_gui:main"
+jpd-cli = "jpd_cli:main"
+jpd-gui = "jpd_gui:main"
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
+testpaths = ["tests"]
 markers = [
     "desktop_focus: Win32 SC_SIZE / SetWinEventHook tests that enter OS modal drag loops and depend on active foreground desktop focus",
     "timing: wall-clock animation and settle latency tests sensitive to concurrent desktop CPU/GPU load (excluded in headless CI alongside desktop_focus)",
     "unit_stub: isolated unit test using callback/app stubs paired with a real-app E2E test",
 ]
+
+[tool.uv.build-backend]
+module-name = ["jpd_core", "jpd_gui", "jpd_scheduler", "jpd_server", "jpd_broker", "jpd_media", "jpd_cli"]
 
 [build-system]
 requires = ["uv_build>=0.12.10,<0.13.0"]

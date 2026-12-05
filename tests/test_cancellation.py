@@ -4,8 +4,8 @@ import threading
 import time
 import pytest
 
-from idm_core.engine import DownloadEngine, DownloadResult
-from idm_scheduler.queue import DownloadQueue, TaskStatus
+from jpd_core.engine import DownloadEngine, DownloadResult
+from jpd_scheduler.queue import DownloadQueue, TaskStatus
 
 
 def test_engine_stops_when_stop_event_set():
@@ -30,12 +30,12 @@ def test_engine_stops_when_stop_event_set():
 
 
 def test_app_pause_and_cancel_signals_stop_event():
-    from idm_gui.app import IDMGUIApp
+    from jpd_gui.app import JPDApp
     import tkinter as tk
 
     root = tk.Tk()
     root.withdraw()
-    app = IDMGUIApp(root)
+    app = JPDApp(root)
 
     task_id = app.queue.add_task(url="https://example.com/test.zip", output_path="test.zip")
     task = app.queue.get_task(task_id)
@@ -63,13 +63,13 @@ def test_app_pause_and_cancel_signals_stop_event():
 @pytest.mark.unit_stub
 def test_cancel_from_pre_download_dialog_removes_task_completely():
     """E2E pair: test_e2e_cancel_from_new_download_leaves_clean_queue_and_disk."""
-    from idm_gui.app import IDMGUIApp
-    from idm_gui.dialogs import DialogAction, DownloadInfoDialog
+    from jpd_gui.app import JPDApp
+    from jpd_gui.dialogs import DialogAction, DownloadInfoDialog
     import tkinter as tk
 
     root = tk.Tk()
     root.withdraw()
-    app = IDMGUIApp(root)
+    app = JPDApp(root)
 
     # 1. Server receives /api/download and adds task to queue
     task_id = app.queue.add_task(url="https://example.com/movie.mp4", output_path="movie.mp4")

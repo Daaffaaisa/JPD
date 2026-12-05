@@ -1,6 +1,6 @@
 """Real-application E2E tests for Stage S2b language switching via OptionsDialog Save.
 
-Every test instantiates a real IDMGUIApp and drives language changes through the live
+Every test instantiates a real JPDApp and drives language changes through the live
 OptionsDialog UI controls and Save/Cancel/Escape actions (no stub _on_options_saved callbacks
 or direct setter shortcuts for the primary Save flow).
 """
@@ -27,15 +27,15 @@ except ImportError:  # pragma: no cover - non-Windows guard
 
 import pytest
 
-from idm_gui import i18n
-import idm_gui.settings as settings_mod
-from idm_gui.app import IDMGUIApp
-from idm_gui.details_panel import DETAILS_PANEL_WIDTH
-from idm_gui.dialog_widgets import GlassSelectBox, GlassSwitch, modal_surface_palette
-from idm_gui.dialogs import AddUrlDialog, DownloadCompleteDialog, DownloadInfoDialog, DownloadProgressDialog, OptionsDialog
-from idm_gui.settings import get_windows_startup_status, settings
-from idm_gui.theme import AmbientMeshEngine, RoundedButton, is_opaque_mode, is_reduced_motion
-from idm_scheduler.queue import TaskStatus
+from jpd_gui import i18n
+import jpd_gui.settings as settings_mod
+from jpd_gui.app import JPDApp
+from jpd_gui.details_panel import DETAILS_PANEL_WIDTH
+from jpd_gui.dialog_widgets import GlassSelectBox, GlassSwitch, modal_surface_palette
+from jpd_gui.dialogs import AddUrlDialog, DownloadCompleteDialog, DownloadInfoDialog, DownloadProgressDialog, OptionsDialog
+from jpd_gui.settings import get_windows_startup_status, settings
+from jpd_gui.theme import AmbientMeshEngine, RoundedButton, is_opaque_mode, is_reduced_motion
+from jpd_scheduler.queue import TaskStatus
 
 
 # ---------------------------------------------------------------------------
@@ -108,7 +108,7 @@ _ID_MATCHERS = _compile_phrase_matchers(_RAW_ONLY_ID)
 _EN_MATCHERS = _compile_phrase_matchers(_RAW_ONLY_EN)
 
 
-def _find_stale_strings_in_app(app: IDMGUIApp, target_lang: str) -> list[tuple[str, str, str]]:
+def _find_stale_strings_in_app(app: JPDApp, target_lang: str) -> list[tuple[str, str, str]]:
     """Scans every live Tk widget, Canvas item, Tooltip, Menubar, Context Menu, Tray, Table, Details, and ResizeOverlay."""
     opposite_map = _RAW_ONLY_ID if target_lang == "en" else _RAW_ONLY_EN
     matchers = _ID_MATCHERS if target_lang == "en" else _EN_MATCHERS
@@ -271,7 +271,7 @@ def _find_stale_strings_in_app(app: IDMGUIApp, target_lang: str) -> list[tuple[s
     return uniq
 
 
-def _find_open_options_dialog(app: IDMGUIApp) -> tuple[OptionsDialog, tk.Toplevel]:
+def _find_open_options_dialog(app: JPDApp) -> tuple[OptionsDialog, tk.Toplevel]:
     tops = [w for w in app.root.winfo_children() if isinstance(w, tk.Toplevel)]
     assert tops, "Expected OptionsDialog Toplevel to be open"
     top = tops[-1]
@@ -306,7 +306,7 @@ def _select_language_via_real_ui(od: OptionsDialog, label_text: str):
     return buttons
 
 
-def _switch_language_via_settings_save(app: IDMGUIApp, target_lang_label: str):
+def _switch_language_via_settings_save(app: JPDApp, target_lang_label: str):
     app.open_options_dialog()
     od, _top = _find_open_options_dialog(app)
     buttons = _select_language_via_real_ui(od, target_lang_label)
@@ -315,7 +315,7 @@ def _switch_language_via_settings_save(app: IDMGUIApp, target_lang_label: str):
     app.root.update()
 
 
-def _create_app(tmp_dir: str, initial_lang: str) -> tuple[tk.Tk, IDMGUIApp]:
+def _create_app(tmp_dir: str, initial_lang: str) -> tuple[tk.Tk, JPDApp]:
     settings.set_language(initial_lang)
     settings.data["category_paths"] = {
         "Umum": tmp_dir,
@@ -329,13 +329,13 @@ def _create_app(tmp_dir: str, initial_lang: str) -> tuple[tk.Tk, IDMGUIApp]:
     settings._save()
     root = tk.Tk()
     root.geometry("1120x680+50+50")
-    app = IDMGUIApp(root)
+    app = JPDApp(root)
     app.root.deiconify()
     app.root.update()
     return root, app
 
 
-def _destroy_app(root: tk.Tk, app: IDMGUIApp):
+def _destroy_app(root: tk.Tk, app: JPDApp):
     try:
         app.quit_app()
     except Exception:
@@ -484,7 +484,7 @@ def _start_local_range_server(payload: bytes, hold_range_s: float = 0.0):
 
 
 def test_e2e_language_switch_id_to_en_and_en_to_id_via_real_settings_save(tmp_path):
-    """(a, b) Real IDMGUIApp -> open_options_dialog -> real dropdown + Save works in BOTH directions with zero stale UI strings."""
+    """(a, b) Real JPDApp -> open_options_dialog -> real dropdown + Save works in BOTH directions with zero stale UI strings."""
     root1, app1 = _create_app(str(tmp_path), "id")
     try:
         # Add both a paused task and a failed task (so Retry pill + DetailsPanel render live!)
@@ -600,7 +600,7 @@ def test_e2e_cancel_and_escape_discard_language_change(tmp_path):
 
 
 def test_e2e_saved_language_persists_across_app_restart(tmp_path):
-    """(d) Language saved via OptionsDialog persists on disk and loads cleanly in a new IDMGUIApp instance."""
+    """(d) Language saved via OptionsDialog persists on disk and loads cleanly in a new JPDApp instance."""
     root1, app1 = _create_app(str(tmp_path), "id")
     try:
         _switch_language_via_settings_save(app1, "English")
@@ -612,7 +612,7 @@ def test_e2e_saved_language_persists_across_app_restart(tmp_path):
     settings._load()
     root2 = tk.Tk()
     root2.geometry("1120x680+50+50")
-    app2 = IDMGUIApp(root2)
+    app2 = JPDApp(root2)
     try:
         app2.root.deiconify()
         app2.root.update()
@@ -803,7 +803,7 @@ def test_e2e_apply_language_component_error_isolation(tmp_path, caplog):
 # ---------------------------------------------------------------------------
 
 
-def _apply_options_via_real_ui(app: IDMGUIApp, mutator):
+def _apply_options_via_real_ui(app: JPDApp, mutator):
     app.open_options_dialog()
     od, _ = _find_open_options_dialog(app)
     buttons: list[RoundedButton] = []
@@ -1014,7 +1014,7 @@ def test_e2e_setting_minimize_to_tray(tmp_path):
 
 
 def test_e2e_setting_start_minimized(tmp_path):
-    """Start minimized saved via real OptionsDialog controls initial mapped/withdrawn state of newly launched IDMGUIApp."""
+    """Start minimized saved via real OptionsDialog controls initial mapped/withdrawn state of newly launched JPDApp."""
     root1, app1 = _create_app(str(tmp_path), "en")
     try:
         _apply_options_via_real_ui(app1, lambda od: _set_switch_via_real_ui(od, od.cb_start_minimized_var, True))
@@ -1023,7 +1023,7 @@ def test_e2e_setting_start_minimized(tmp_path):
 
     settings._load()
     root2 = tk.Tk()
-    app2 = IDMGUIApp(root2)
+    app2 = JPDApp(root2)
     try:
         root2.update()
         assert root2.state() == "withdrawn"
@@ -1034,7 +1034,7 @@ def test_e2e_setting_start_minimized(tmp_path):
 
     settings._load()
     root3 = tk.Tk()
-    app3 = IDMGUIApp(root3)
+    app3 = JPDApp(root3)
     try:
         root3.update()
         assert root3.state() != "withdrawn"
@@ -1086,7 +1086,7 @@ def test_e2e_setting_confirm_on_delete(tmp_path):
         app.tree.selection_set(tid)
 
         _apply_options_via_real_ui(app, lambda od: _set_switch_via_real_ui(od, od.cb_confirm_del_var, True))
-        with patch("idm_gui.app.messagebox.askyesno", return_value=False) as mock_ask:
+        with patch("jpd_gui.app.messagebox.askyesno", return_value=False) as mock_ask:
             app.delete_selected()
             assert mock_ask.called
             assert "Remove the selected download" in str(mock_ask.call_args.args[1])
@@ -1094,7 +1094,7 @@ def test_e2e_setting_confirm_on_delete(tmp_path):
             assert fpath.exists()
 
         _apply_options_via_real_ui(app, lambda od: _set_switch_via_real_ui(od, od.cb_confirm_del_var, False))
-        with patch("idm_gui.app.messagebox.askyesno") as mock_ask2:
+        with patch("jpd_gui.app.messagebox.askyesno") as mock_ask2:
             app.delete_selected()
             assert not mock_ask2.called
             assert app.queue.get_task(tid) is None
@@ -1299,7 +1299,7 @@ def test_e2e_setting_launch_on_windows_startup(tmp_path, monkeypatch):
 def test_threadsafe_tk_gc_contract(tmp_path):
     """Proves bounded deferred Tk GC queue, off-thread no-op drain, failure isolation, tray/stop/destroy drains."""
     from PIL import Image, ImageTk
-    from idm_gui import theme as theme_mod
+    from jpd_gui import theme as theme_mod
 
     theme_mod.drain_deferred_tk_gc()
 
@@ -1582,7 +1582,7 @@ def test_e2e_cancel_from_new_download_leaves_clean_queue_and_disk(tmp_path):
 
 
 def test_e2e_synthetic_migration_via_real_app(tmp_path):
-    """Real IDMGUIApp reads synthetic legacy settings.json, migrates aliases with single backup, and downloads into migrated folder."""
+    """Real JPDApp reads synthetic legacy settings.json, migrates aliases with single backup, and downloads into migrated folder."""
     import glob
     import json
 
@@ -1615,7 +1615,7 @@ def test_e2e_synthetic_migration_via_real_app(tmp_path):
     port = srv.server_address[1]
     root = tk.Tk()
     root.geometry("1120x680+50+50")
-    app = IDMGUIApp(root)
+    app = JPDApp(root)
     try:
         app.root.deiconify()
         app.root.update()
@@ -1671,7 +1671,7 @@ def test_e2e_corrupt_settings_recovery_and_nonblocking_notice(tmp_path):
     settings.data = settings._load()
     root = tk.Tk()
     root.geometry("1120x680+50+50")
-    app = IDMGUIApp(root)
+    app = JPDApp(root)
     try:
         app.root.deiconify()
         app.root.update()

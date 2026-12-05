@@ -9,15 +9,15 @@ import time
 import tkinter as tk
 import pytest
 
-from idm_core.stream_fragment import (
+from jpd_core.stream_fragment import (
     HONEST_FRAGMENT_RESTART_NOTICE,
     UNRELIABLE_FRAGMENT_REASON,
     verify_fragment_resume_files,
 )
-from idm_gui.app import IDMGUIApp
-from idm_gui.dialogs import DownloadProgressDialog
-from idm_gui.settings import settings
-from idm_scheduler.queue import TaskStatus
+from jpd_gui.app import JPDApp
+from jpd_gui.dialogs import DownloadProgressDialog
+from jpd_gui.settings import settings
+from jpd_scheduler.queue import TaskStatus
 
 
 class _ThreadedHTTPServer(socketserver.ThreadingMixIn, HTTPServer):
@@ -64,7 +64,7 @@ def _sha256_file(path: str) -> str:
     return h.hexdigest()
 
 
-def _pump_until(app: IDMGUIApp, pred, timeout_s: float = 20.0) -> bool:
+def _pump_until(app: JPDApp, pred, timeout_s: float = 20.0) -> bool:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         try:
@@ -92,7 +92,7 @@ def _configure_isolated_app(tmp_path):
 
     root = tk.Tk()
     root.geometry("1100x700+30+30")
-    app = IDMGUIApp(root)
+    app = JPDApp(root)
     app.server.stop()
     root.update()
     return root, app, out_dir
@@ -208,7 +208,7 @@ def test_ytdlp_case1_hls_4x_draining_pause_and_lossless_resume(tmp_path):
 
     root, app, out_dir = _configure_isolated_app(tmp_path)
     try:
-        # 1. Download unpaused reference from exact same HLS stream via IDMGUIApp
+        # 1. Download unpaused reference from exact same HLS stream via JPDApp
         ref_out = str(out_dir / "ref_unpaused.mp4")
         ref_tid = app.queue.add_task(m3u8_url, ref_out)
         ref_task = app.queue.get_task(ref_tid)
@@ -493,7 +493,7 @@ def test_ytdlp_case2_stalled_fragment_drain_timeout_performs_honest_track_restar
         )
 
         # 2. Exact Honest Restart notice visible across all UI surfaces + Indonesian translation
-        from idm_gui.details_panel import build_details_snapshot
+        from jpd_gui.details_panel import build_details_snapshot
 
         assert task.resume_notice == HONEST_FRAGMENT_RESTART_NOTICE
         assert app._resume_notice_raw == HONEST_FRAGMENT_RESTART_NOTICE

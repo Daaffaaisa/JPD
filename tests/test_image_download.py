@@ -2,8 +2,8 @@ import os
 import tempfile
 import pytest
 
-from idm_core.engine import DownloadEngine
-from idm_gui.settings import SettingsManager
+from jpd_core.engine import DownloadEngine
+from jpd_gui.settings import SettingsManager
 
 
 def test_engine_detects_image_extension_from_mime_type(monkeypatch):
@@ -33,11 +33,11 @@ def test_engine_detects_image_extension_from_query_params(monkeypatch):
 
 def test_app_detects_gambar_category_and_does_not_append_mp4():
     import tkinter as tk
-    from idm_gui.app import IDMGUIApp
+    from jpd_gui.app import JPDApp
 
     root = tk.Tk()
     root.withdraw()
-    app = IDMGUIApp(root)
+    app = JPDApp(root)
 
     cat = app._detect_category("https://example.com/photo.jpg", "Foto Pemandangan")
     assert cat == "Gambar"

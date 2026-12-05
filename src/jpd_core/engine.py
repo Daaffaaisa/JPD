@@ -15,7 +15,7 @@ import urllib.parse
 import requests
 from requests.adapters import HTTPAdapter, Retry
 
-from idm_core.security import (
+from jpd_core.security import (
     UnsafePathError,
     apply_mark_of_the_web,
     redact_url_for_log,

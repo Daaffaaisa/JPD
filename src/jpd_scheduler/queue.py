@@ -344,7 +344,7 @@ class DownloadQueue:
         """Removes orphaned .jpd_<task_id> folders on startup when no live task owns them.
 
         Preserves valid Paused/Failed/Active task part directories and never deletes
-        legacy .idm_parts_* directories automatically.
+        unrecognized legacy part directories automatically.
         """
         if self.last_load_error:
             return 0

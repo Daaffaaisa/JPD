@@ -3,8 +3,8 @@ import tempfile
 import tkinter as tk
 import pytest
 
-from idm_gui.app import IDMGUIApp
-from idm_scheduler.queue import TaskStatus
+from jpd_gui.app import JPDApp
+from jpd_scheduler.queue import TaskStatus
 
 
 @pytest.fixture
@@ -19,7 +19,7 @@ def tk_root():
 
 
 def test_gui_menus_exist(tk_root):
-    app = IDMGUIApp(tk_root)
+    app = JPDApp(tk_root)
     assert app.root.cget("menu") != ""
     # Verify menu bar has items
     menubar = app.menubar
@@ -34,7 +34,7 @@ def test_gui_menus_exist(tk_root):
 
 
 def test_gui_pause_all_and_resume_all(tk_root):
-    app = IDMGUIApp(tk_root)
+    app = JPDApp(tk_root)
     # Add two tasks
     t1 = app.queue.add_task("https://example.com/file1.bin", "f1.bin")
     t2 = app.queue.add_task("https://example.com/file2.bin", "f2.bin")
@@ -53,7 +53,7 @@ def test_gui_pause_all_and_resume_all(tk_root):
 
 
 def test_gui_delete_completed(tk_root):
-    app = IDMGUIApp(tk_root)
+    app = JPDApp(tk_root)
     t1 = app.queue.add_task("https://example.com/completed.bin", "c.bin")
     t2 = app.queue.add_task("https://example.com/active.bin", "a.bin")
     app.queue.get_task(t1).status = TaskStatus.COMPLETED
@@ -65,7 +65,7 @@ def test_gui_delete_completed(tk_root):
 
 
 def test_gui_import_and_export_text_file(tk_root):
-    app = IDMGUIApp(tk_root)
+    app = JPDApp(tk_root)
     with tempfile.TemporaryDirectory() as tmpdir:
         export_file = os.path.join(tmpdir, "exported_urls.txt")
         app.queue.add_task("https://example.com/item1.zip", "item1.zip")
@@ -79,7 +79,7 @@ def test_gui_import_and_export_text_file(tk_root):
             assert "https://example.com/item2.zip" in content
 
         # Create another app and import
-        app2 = IDMGUIApp(tk_root)
+        app2 = JPDApp(tk_root)
         app2.import_from_text_file(export_file)
         imported_urls = [t.url for t in app2.queue.list_tasks()]
         assert "https://example.com/item1.zip" in imported_urls
@@ -87,7 +87,7 @@ def test_gui_import_and_export_text_file(tk_root):
 
 
 def test_gui_multi_select_pause_and_resume(tk_root):
-    app = IDMGUIApp(tk_root)
+    app = JPDApp(tk_root)
     t1 = app.queue.add_task("https://example.com/multi1.bin", "multi1.bin")
     t2 = app.queue.add_task("https://example.com/multi2.bin", "multi2.bin")
     t3 = app.queue.add_task("https://example.com/multi3.bin", "multi3.bin")
@@ -117,7 +117,7 @@ def test_gui_multi_select_pause_and_resume(tk_root):
 def test_gui_delete_selected_confirmation_and_multi(tk_root, monkeypatch):
     """E2E pair: test_e2e_setting_confirm_on_delete."""
     from tkinter import messagebox
-    app = IDMGUIApp(tk_root)
+    app = JPDApp(tk_root)
     t1 = app.queue.add_task("https://example.com/del1.bin", "del1.bin")
     t2 = app.queue.add_task("https://example.com/del2.bin", "del2.bin")
     t3 = app.queue.add_task("https://example.com/del3.bin", "del3.bin")

@@ -6,7 +6,7 @@ Dokumen ini menjelaskan cara menjalankan skrip verifikasi klik nyata satu perint
 
 ## 1. Perintah Eksekusi (Satu Perintah)
 
-Dari direktori `idm_clone`:
+Dari root repositori:
 
 ```powershell
 uv run python repro_s3b_real_clicks.py

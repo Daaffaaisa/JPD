@@ -14,12 +14,12 @@ from tkinter import filedialog
 import pytest
 from PIL import Image, ImageChops, ImageStat
 
-from idm_gui import dialogs as dialogs_mod
-from idm_gui import dialog_widgets as dw_mod
-from idm_gui import theme as theme_mod
-from idm_gui.app import IDMGUIApp
-from idm_gui.dialogs import DialogAction, DownloadInfoDialog, MAX_WINDOWS_PATH_LEN
-from idm_gui.settings import settings
+from jpd_gui import dialogs as dialogs_mod
+from jpd_gui import dialog_widgets as dw_mod
+from jpd_gui import theme as theme_mod
+from jpd_gui.app import JPDApp
+from jpd_gui.dialogs import DialogAction, DownloadInfoDialog, MAX_WINDOWS_PATH_LEN
+from jpd_gui.settings import settings
 
 
 @pytest.fixture
@@ -70,8 +70,8 @@ def test_f1a_rest_state_pixel_parity_with_reference_commit():
 import ctypes, ctypes.wintypes as wt, sys, tkinter as tk, json
 from PIL import Image
 sys.path.insert(0, sys.argv[1])
-from idm_gui.settings import settings
-from idm_gui.dialogs import DownloadInfoDialog
+from jpd_gui.settings import settings
+from jpd_gui.dialogs import DownloadInfoDialog
 
 settings.config_path = sys.argv[4]
 settings.data = {"category_paths": {}, "max_connections": 32, "reduced_motion": False, "opaque_mode": False, "language": "en"}
@@ -158,9 +158,27 @@ root.destroy()
         p = pathlib.Path(td)
         ref = p / "ref_src"
         shutil.copytree(repo_root / "src", ref)
-        for rel_path in ["idm_gui/dialogs.py", "idm_gui/dialog_widgets.py"]:
-            data = subprocess.check_output(["git", "show", f"ff1aa6b:src/{rel_path}"], cwd=repo_root)
-            (ref / rel_path).write_bytes(data)
+        # Historical reference commit ff1aa6b predates the idm_* -> jpd_* rename; skip only in history-less exports.
+        has_ref = subprocess.run(
+            ["git", "cat-file", "-e", "ff1aa6b^{commit}"],
+            cwd=repo_root,
+            capture_output=True,
+        ).returncode == 0
+        if not has_ref:
+            pytest.skip("Historical reference commit ff1aa6b not present in shallow/exported repository")
+        for hist_rel, cur_rel in (
+            ("idm_gui/dialogs.py", "jpd_gui/dialogs.py"),
+            ("idm_gui/dialog_widgets.py", "jpd_gui/dialog_widgets.py"),
+        ):
+            data = subprocess.check_output(["git", "show", f"ff1aa6b:src/{hist_rel}"], cwd=repo_root).decode("utf-8")
+            for old_pkg, new_pkg in (
+                ("idm_gui", "jpd_gui"),
+                ("idm_core", "jpd_core"),
+                ("idm_scheduler", "jpd_scheduler"),
+                ("idm_server", "jpd_server"),
+            ):
+                data = data.replace(old_pkg, new_pkg)
+            (ref / cur_rel).write_text(data, encoding="utf-8")
 
         (p / "cap.py").write_text(cap_code, encoding="utf-8")
         sfile = str(p / "s.json")
@@ -554,7 +572,7 @@ def test_f1a_stream_hd_direct_unknown_ext_opaque_reduced_motion_and_dpis(tk_root
 
     # 2. Unknown ext (download.php): edit mode opens ext_entry, updates tile & Save to
     dummy_app = SimpleNamespace(_is_stream_url=lambda _u: False)
-    resolved_title = IDMGUIApp._get_clean_title_with_ext(
+    resolved_title = JPDApp._get_clean_title_with_ext(
         dummy_app, "https://example.com/download.php?id=99", "", "Umum"
     )
     assert os.path.splitext(resolved_title)[1] == ""
@@ -609,13 +627,13 @@ def test_f1a_stream_hd_direct_unknown_ext_opaque_reduced_motion_and_dpis(tk_root
             return info["_filename"]
 
     import yt_dlp
-    from idm_core.stream_fragment import run_fragment_self_test_once
+    from jpd_core.stream_fragment import run_fragment_self_test_once
 
     run_fragment_self_test_once()
     monkeypatch.setattr(yt_dlp, "YoutubeDL", FakeYDL)
     app_win = tk.Toplevel(tk_root)
     app_win.withdraw()
-    app = IDMGUIApp(app_win)
+    app = JPDApp(app_win)
     custom_out = os.path.join(str(tmp_path), "Custom % 50 Stem.mp4")
     tid = app.queue.add_task(url="https://www.youtube.com/watch?v=dQw4w9WgXcQ", output_path=custom_out)
     done_ev = threading.Event()
@@ -665,7 +683,7 @@ def test_f1a_stream_hd_direct_unknown_ext_opaque_reduced_motion_and_dpis(tk_root
 
 def test_f1a_long_folder_path_middle_ellipsis_tooltip_and_fixed_window_width(tk_root, tmp_path, monkeypatch):
     """Verifies New download dialog width never depends on path length and uses middle ellipsis + full-path tooltip."""
-    from idm_gui.dialog_widgets import scale_px
+    from jpd_gui.dialog_widgets import scale_px
 
     short_dir = tmp_path / "dl"
     short_dir.mkdir(parents=True, exist_ok=True)

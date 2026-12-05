@@ -1,6 +1,6 @@
 """Tahap S4 Real-App E2E Tests: Wiring the 5 remaining Settings controls to live runtime.
 
-Controls verified end-to-end with real IDMGUIApp, OptionsDialog, LocalDownloadServer,
+Controls verified end-to-end with real JPDApp, OptionsDialog, LocalDownloadServer,
 host_app.py Native Messaging, Node VM extension/background.js, and local HTTP servers:
 1. `file_types` (Tab File Types): fnmatch wildcard matching (R0*, custom ext, removed ext)
    in SettingsManager, LocalDownloadServer (`auto_intercept`), host_app `get_token`, and extension/background.js.
@@ -44,14 +44,14 @@ SRC_DIR = REPO_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from idm_core.browser_ident import get_or_create_ipc_secret, issue_ipc_token
-from idm_core.engine import DownloadEngine
-from idm_core.security import UnsafePathError
-from idm_gui.app import IDMGUIApp
-from idm_gui.dialogs import OptionsDialog
-from idm_gui.settings import SettingsManager, settings
-from idm_scheduler.queue import DownloadQueue, TaskStatus
-from idm_server.server import LocalDownloadServer
+from jpd_core.browser_ident import get_or_create_ipc_secret, issue_ipc_token
+from jpd_core.engine import DownloadEngine
+from jpd_core.security import UnsafePathError
+from jpd_gui.app import JPDApp
+from jpd_gui.dialogs import OptionsDialog
+from jpd_gui.settings import SettingsManager, settings
+from jpd_scheduler.queue import DownloadQueue, TaskStatus
+from jpd_server.server import LocalDownloadServer
 
 
 def _pump(root: tk.Tk, seconds: float = 0.08) -> None:
@@ -278,8 +278,8 @@ def test_s4_1_file_types_and_exceptions_server_host_and_extension_e2e(tmp_path, 
 
     # 2. LocalDownloadServer enforces file_types & exceptions on `auto_intercept=True`,
     #    while explicit user actions (`auto_intercept=False`) on excluded sites still open confirmation (`auto_start=False`).
-    monkeypatch.setattr("idm_gui.settings.settings.data", sm.data)
-    monkeypatch.setattr("idm_gui.settings.settings.config_path", sm.config_path)
+    monkeypatch.setattr("jpd_gui.settings.settings.data", sm.data)
+    monkeypatch.setattr("jpd_gui.settings.settings.config_path", sm.config_path)
 
     received: list[tuple[str, dict]] = []
     q = DownloadQueue()
@@ -490,7 +490,7 @@ def test_s4_2_monitor_clipboard_background_watcher_e2e(tk_root, tmp_path, monkey
     settings.set_file_types("ZIP EXE R0*")
     settings.set_exceptions("*.speedtest.net")
 
-    app = IDMGUIApp(tk_root)
+    app = JPDApp(tk_root)
     app._clipboard_poll_interval_ms = 60
     app._start_clipboard_monitor()
     _pump(tk_root, 0.22)
@@ -573,7 +573,7 @@ def test_s4_3_temp_dir_multipart_single_orphan_and_junction_guard_e2e(tk_root, t
 
     srv, port, _ = _start_range_or_flaky_server(payload, accept_ranges=True, chunk_delay_s=0.04)
     try:
-        app = IDMGUIApp(tk_root)
+        app = JPDApp(tk_root)
         # Set temp_dir via real OptionsDialog Save
         dlg = app.open_options_dialog()
         _pump(tk_root, 0.12)
@@ -654,7 +654,7 @@ def test_s4_3_temp_dir_multipart_single_orphan_and_junction_guard_e2e(tk_root, t
     root2 = tk.Toplevel(tk_root)
     root2.withdraw()
     try:
-        IDMGUIApp(root2)
+        JPDApp(root2)
         assert not orphan_temp.exists(), "Startup orphan cleanup must also scan settings.get_temp_dir()"
     finally:
         try:
@@ -709,7 +709,7 @@ def test_s4_4_connection_type_retry_preset_e2e(tk_root, tmp_path):
     # Fail first 4 GET requests for part 0 (Range: bytes=0-...), succeed on 5th+
     srv, port, srv_state = _start_range_or_flaky_server(payload, accept_ranges=True, fail_first_n_part0_gets=4)
     try:
-        app = IDMGUIApp(tk_root)
+        app = JPDApp(tk_root)
         # Speed up backoff slightly ONLY via engine._sleep_interruptible? No! Test real preset params
         # without mutating retry counts; keep backoff fast enough for CI by capping sleep inside test only
         # if needed — actually on medium 0.75+1.5+3.0+5.0 = 10.25s which is fast and 100% real!
@@ -763,7 +763,7 @@ def test_s4_4_connection_type_retry_preset_e2e(tk_root, tmp_path):
 
 def test_s4_5_options_dialog_removes_not_active_badges(tk_root):
     """E2E UI: all 5 S4 Settings controls are now active — zero 'Belum aktif' / 'Not active' badges remain."""
-    app = IDMGUIApp(tk_root)
+    app = JPDApp(tk_root)
     dlg = app.open_options_dialog()
     _pump(tk_root, 0.15)
     try:

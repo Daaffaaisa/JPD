@@ -225,7 +225,7 @@ def _restrict_file_acl_current_user(file_path: str) -> None:
 
 
 def get_ipc_secret_path() -> str:
-    from idm_gui.settings import get_default_app_data_dir
+    from jpd_gui.settings import get_default_app_data_dir
 
     return os.path.join(get_default_app_data_dir(), IPC_SECRET_FILENAME)
 
@@ -387,7 +387,7 @@ def is_browser_enabled_in_settings(browser: str, settings_mgr: Any = None) -> bo
     if bkey in ("unknown", "local_cli"):
         return True
     if settings_mgr is None:
-        from idm_gui.settings import settings as settings_mgr
+        from jpd_gui.settings import settings as settings_mgr
     mgr = settings_mgr
     try:
         bi = mgr.get_browser_integration()

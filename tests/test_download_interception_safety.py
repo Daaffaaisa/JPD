@@ -1,7 +1,7 @@
 import pytest
 import tkinter as tk
 
-from idm_gui.dialogs import DownloadInfoDialog, DialogAction
+from jpd_gui.dialogs import DownloadInfoDialog, DialogAction
 
 
 @pytest.fixture
@@ -16,12 +16,12 @@ def tk_root():
 
 
 def test_double_extension_adware_detection():
-    from idm_gui.app import IDMGUIApp
+    from jpd_gui.app import JPDApp
     import tkinter as tk
 
     root = tk.Tk()
     root.withdraw()
-    app = IDMGUIApp(root)
+    app = JPDApp(root)
 
     # Suspicious file: document.pdf.exe
     suspicious, warning = app._check_file_security("document.pdf.exe")
@@ -60,8 +60,8 @@ def test_download_info_dialog_shows_security_warning(tk_root):
 
 
 def test_download_info_dialog_uses_info_tier_for_standalone_exe_and_hard_tier_for_double_ext_or_script(tk_root):
-    from idm_core.security import get_filename_warning_severity
-    from idm_gui.theme import (
+    from jpd_core.security import get_filename_warning_severity
+    from jpd_gui.theme import (
         THEME,
         WARN_HARD_BORDER_RGBA,
         WARN_HARD_FILL_RGBA,

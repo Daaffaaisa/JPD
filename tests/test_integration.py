@@ -5,11 +5,11 @@ import threading
 from http.server import HTTPServer, SimpleHTTPRequestHandler
 import pytest
 
-from idm_core.engine import DownloadEngine
-from idm_media.parser import StreamParser
-from idm_media.muxer import StreamMuxer
-from idm_scheduler.queue import DownloadQueue, TaskStatus
-from idm_broker.broker import NativeMessageBroker
+from jpd_core.engine import DownloadEngine
+from jpd_media.parser import StreamParser
+from jpd_media.muxer import StreamMuxer
+from jpd_scheduler.queue import DownloadQueue, TaskStatus
+from jpd_broker.broker import NativeMessageBroker
 
 
 class SimpleDataHandler(SimpleHTTPRequestHandler):
@@ -47,7 +47,7 @@ def test_full_e2e_pipeline_broker_queue_engine(file_server):
     broker = NativeMessageBroker()
 
     with tempfile.TemporaryDirectory() as out_dir:
-        from idm_gui.settings import settings
+        from jpd_gui.settings import settings
 
         prev_cfg = settings.config_path
         settings.config_path = os.path.join(out_dir, "settings.json")

@@ -2,8 +2,8 @@ import os
 import tempfile
 import pytest
 
-from idm_scheduler.queue import DownloadQueue, TaskStatus, DownloadTask
-from idm_core.engine import DownloadResult
+from jpd_scheduler.queue import DownloadQueue, TaskStatus, DownloadTask
+from jpd_core.engine import DownloadResult
 
 
 class DummyEngine:

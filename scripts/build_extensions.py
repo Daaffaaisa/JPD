@@ -11,8 +11,8 @@ SRC_DIR = os.path.join(REPO_ROOT, "src")
 if SRC_DIR not in sys.path:
     sys.path.insert(0, SRC_DIR)
 
-from idm_core.extension_packager import build_all_extension_packages
-from idm_core.security import sync_extension_security_rules
+from jpd_core.extension_packager import build_all_extension_packages
+from jpd_core.security import sync_extension_security_rules
 
 
 def _sync_source_background_rules() -> None:

@@ -2,7 +2,7 @@
 
 Proves on `dbdf806` HEAD (RED) -> Fixed (GREEN):
 1. Busy port (`127.0.0.1:19900` or configured fixed port): NEVER silently switches to a random port and NEVER dual-binds over a `SO_REUSEADDR` listener on Windows.
-2. Visible Red UI Error: `IDMGUIApp` status bar (`lbl_status_ipc`) and `OptionsDialog` footer (`lbl_ipc_status` + red dot) clearly show `"Port <port> is in use by another program"` in red (`THEME['danger']`), with server NOT running.
+2. Visible Red UI Error: `JPDApp` status bar (`lbl_status_ipc`) and `OptionsDialog` footer (`lbl_ipc_status` + red dot) clearly show `"Port <port> is in use by another program"` in red (`THEME['danger']`), with server NOT running.
 3. Extension Cryptographic Server Ownership Proof: before sending ANY `Cookie`, `URL`, or `X-JPD-Token`, `extension/background.js` (and `popup.js`) challenges `GET /api/ping?nonce=<128-bit-hex>` and verifies `HMAC-SHA256(proofKey, "jpd-pong-v1|" + nonce)`. Impostor servers (missing proof, wrong HMAC, or replayed nonce) receive ZERO `POST /api/download`, ZERO `Cookie`, ZERO `URL`, and ZERO `X-JPD-Token`.
 4. Native Messaging Host (`host_app.py`) also verifies `/api/ping?nonce=...` HMAC ownership before forwarding any payload over loopback HTTP.
 """
@@ -22,12 +22,12 @@ from typing import Any
 
 import pytest
 
-from idm_gui.app import IDMGUIApp
-from idm_gui.dialogs import OptionsDialog
-from idm_gui.settings import settings
-from idm_gui.theme import THEME
-from idm_scheduler.queue import DownloadQueue
-from idm_server.server import LocalDownloadServer
+from jpd_gui.app import JPDApp
+from jpd_gui.dialogs import OptionsDialog
+from jpd_gui.settings import settings
+from jpd_gui.theme import THEME
+from jpd_scheduler.queue import DownloadQueue
+from jpd_server.server import LocalDownloadServer
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXPECTED_CHROMIUM_EXT_ID = "kajaphghkilckiohejdgmogjkhamomnb"
@@ -73,7 +73,7 @@ def test_s3c3_attack1_busy_port_never_falls_back_to_random_port_and_blocks_dual_
 
 
 def test_s3c3_attack2_gui_displays_red_port_in_use_error_in_statusbar_and_options_dialog(monkeypatch):
-    """When configured port is busy, IDMGUIApp status bar AND OptionsDialog IPC status show red 'Port X is in use by another program'."""
+    """When configured port is busy, JPDApp status bar AND OptionsDialog IPC status show red 'Port X is in use by another program'."""
     blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
         blocker.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
@@ -86,7 +86,7 @@ def test_s3c3_attack2_gui_displays_red_port_in_use_error_in_statusbar_and_option
 
     root = tk.Tk()
     root.geometry("1100x700+20+20")
-    app = IDMGUIApp(root)
+    app = JPDApp(root)
     dlg = None
     try:
         root.update()
@@ -135,7 +135,7 @@ def test_s3c3_attack3_extension_never_sends_cookie_or_url_to_impostor_server_fai
     real_srv.start()
 
     # Obtain real Native Messaging handshake credentials (`token` + `proofKey`)
-    from idm_broker.broker import NativeMessageBroker
+    from jpd_broker.broker import NativeMessageBroker
 
     broker = NativeMessageBroker()
     tok_bundle = broker.handle_command(

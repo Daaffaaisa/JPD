@@ -7,13 +7,13 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from idm_gui import dialogs as dialogs_mod
-from idm_gui import dialog_widgets as dw_mod
-from idm_gui import theme as theme_mod
-from idm_gui.app import IDMGUIApp
-from idm_gui.dialogs import AddUrlDialog, DownloadCompleteDialog, OptionsDialog
-from idm_gui.settings import settings
-from idm_scheduler.queue import TaskStatus
+from jpd_gui import dialogs as dialogs_mod
+from jpd_gui import dialog_widgets as dw_mod
+from jpd_gui import theme as theme_mod
+from jpd_gui.app import JPDApp
+from jpd_gui.dialogs import AddUrlDialog, DownloadCompleteDialog, OptionsDialog
+from jpd_gui.settings import settings
+from jpd_scheduler.queue import TaskStatus
 
 
 @pytest.fixture
@@ -48,7 +48,7 @@ def _pump(root: tk.Misc, seconds: float = 0.08):
         time.sleep(0.01)
 
 
-def _seed_completed_task(app: IDMGUIApp, file_path: str, size: int = 1024):
+def _seed_completed_task(app: JPDApp, file_path: str, size: int = 1024):
     tid = app.queue.add_task(url=f"https://example.com/{os.path.basename(file_path)}", output_path=file_path)
     task = app.queue.get_task(tid)
     task.status = TaskStatus.COMPLETED
@@ -314,7 +314,7 @@ def test_f1b_dont_show_again_saves_on_close_re_enabled_in_options_and_sound_tray
     """E2E pair: tests/test_app_options_e2e.py::test_e2e_setting_show_complete_dialog & test_e2e_setting_play_sound_on_complete."""
     app_win = tk.Toplevel(tk_root)
     app_win.geometry("1120x680+60+40")
-    app = IDMGUIApp(app_win)
+    app = JPDApp(app_win)
     app.tray_icon = MagicMock()
     beeps = []
     monkeypatch.setattr("winsound.MessageBeep", lambda *a: beeps.append(a), raising=False)
@@ -370,7 +370,7 @@ def test_f1b_modal_queueing_concurrent_batch_orphan_prevention_tray_and_quit(tk_
     """E2E pair: tests/test_app_options_e2e.py::test_e2e_setting_show_complete_dialog & test_e2e_open_progress_queued_complete_and_new_dialogs_follow_language_save."""
     app_win = tk.Toplevel(tk_root)
     app_win.geometry("1120x680+60+40")
-    app = IDMGUIApp(app_win)
+    app = JPDApp(app_win)
     app.tray_icon = MagicMock()
 
     p1 = tmp_path / "one.zip"

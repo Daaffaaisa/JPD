@@ -17,7 +17,7 @@ Baseline observed BEFORE Stage A code edits (`.\.venv\Scripts\python.exe -m pyte
 ## 2. Hanging Tests on Baseline (2 tests — now guarded with `@pytest.mark.timeout(...)` in `tests/conftest.py`)
 1. `tests/test_gui.py::test_gui_app_initialization`
    - Timeout added: `@pytest.mark.timeout(8)`.
-   - Root cause: **Terbukti disebabkan oleh setup mock pada tes** (ditambah guard HWND di kode): tes sebelumnya mem-patch `tkinter.Tk` lalu mengoper `mock_root = MagicMock()` ke `IDMGUIApp(mock_root)` tanpa stub `winfo_id() -> int`, sehingga `ctypes.windll.user32.GetDpiForWindow(mock_obj)` terjebak lalu `tk.StringVar(self)` berputar selamanya pada rantai `.master` `MagicMock`.
+   - Root cause: **Terbukti disebabkan oleh setup mock pada tes** (ditambah guard HWND di kode): tes sebelumnya mem-patch `tkinter.Tk` lalu mengoper `mock_root = MagicMock()` ke `JPDApp(mock_root)` tanpa stub `winfo_id() -> int`, sehingga `ctypes.windll.user32.GetDpiForWindow(mock_obj)` terjebak lalu `tk.StringVar(self)` berputar selamanya pada rantai `.master` `MagicMock`.
    - Status: **Diperbaiki di pembersihan Tahap A** — `test_gui_app_initialization` memakai instance `tk.Tk()` tersembunyi (`root.withdraw()`) + spy `root.after` dengan teardown bersih.
 2. `tests/test_part_progress_streaming.py::test_engine_invokes_part_progress_callback`
    - Timeout added: `@pytest.mark.timeout(10)`.

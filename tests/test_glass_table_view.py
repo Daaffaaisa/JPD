@@ -10,8 +10,8 @@ import pytest
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../src")))
 
-from idm_gui.glass_table import GlassTableView, extract_ext_label, extract_source_host
-from idm_gui.theme import THEME
+from jpd_gui.glass_table import GlassTableView, extract_ext_label, extract_source_host
+from jpd_gui.theme import THEME
 
 
 def test_glass_table_crud_and_selection():
@@ -214,8 +214,8 @@ def test_glass_table_headings_and_columns():
 def test_glass_table_empty_state_button_and_container_clearance():
     """Verify empty state renders once with clickable button and TactileTableContainer inset clears rounded corners."""
     import math
-    from idm_gui.app import TactileTableContainer
-    from idm_gui.theme import RADIUS_LG
+    from jpd_gui.app import TactileTableContainer
+    from jpd_gui.theme import RADIUS_LG
 
     root = tk.Tk()
     root.geometry("900x520+50+50")

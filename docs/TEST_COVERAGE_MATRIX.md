@@ -2,7 +2,7 @@
 
 Kebijakan:
 - Tes unit yang mengganti/me-mock metode aplikasi, mem-patch dialog modal, memakai callback stub terisolasi, atau memanggil `app.set_language(...)` langsung ditandai dengan `@pytest.mark.unit_stub` dan docstring satu baris yang menyebut tes E2E pasangannya.
-- Setiap kontrol Settings dan alur UI utama harus memiliki pasangan tes E2E dengan `IDMGUIApp` asli dan server HTTP lokal nyata (atau ditandai **`BELUM`** jika belum selesai / dijadwalkan di tahap berikutnya).
+- Setiap kontrol Settings dan alur UI utama harus memiliki pasangan tes E2E dengan `JPDApp` asli dan server HTTP lokal nyata (atau ditandai **`BELUM`** jika belum selesai / dijadwalkan di tahap berikutnya).
 
 | Kontrol / Fitur | Tes E2E (Aplikasi Asli) | Tes Unit Pasangan (`@pytest.mark.unit_stub`) | Status |
 |---|---|---|---|

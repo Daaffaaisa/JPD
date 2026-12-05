@@ -5,8 +5,8 @@ import pytest
 import tkinter as tk
 from unittest.mock import MagicMock
 
-from idm_gui.app import IDMGUIApp
-from idm_scheduler.queue import TaskStatus
+from jpd_gui.app import JPDApp
+from jpd_scheduler.queue import TaskStatus
 
 
 @pytest.fixture
@@ -22,7 +22,7 @@ def tk_root():
 
 def test_memory_trim_on_minimize_and_idle(tk_root):
     """Verify that minimizing to tray triggers memory trimming without breaking app state or queue."""
-    app = IDMGUIApp(tk_root)
+    app = JPDApp(tk_root)
     tk_root.update()
 
     # Add dummy tasks
@@ -50,7 +50,7 @@ def test_memory_trim_on_minimize_and_idle(tk_root):
 
 def test_active_download_prevents_premature_trim(tk_root):
     """Verify that if a download is active, trimming is skipped to prevent I/O paging jitter."""
-    app = IDMGUIApp(tk_root)
+    app = JPDApp(tk_root)
     tk_root.update()
 
     task_id = app.queue.add_task("http://example.com/active.bin", "active.bin")

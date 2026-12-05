@@ -10,9 +10,9 @@ import tkinter as tk
 import pytest
 import requests
 
-from idm_broker.broker import NativeMessageBroker
-from idm_core.engine import DownloadEngine
-from idm_core.security import (
+from jpd_broker.broker import NativeMessageBroker
+from jpd_core.engine import DownloadEngine
+from jpd_core.security import (
     CANONICAL_CATEGORIES,
     DANGEROUS_EXEC_EXTS,
     UnsafePathError,
@@ -22,16 +22,16 @@ from idm_core.security import (
     sanitize_client_filename,
     validate_client_category,
 )
-from idm_core.stream_fragment import (
+from jpd_core.stream_fragment import (
     YTDLP_FALLBACK_SEQUENTIAL_NOTICE,
     check_ytdlp_patch_compatibility,
     resolve_fragment_concurrency,
 )
-from idm_gui.app import IDMGUIApp
-from idm_gui.dialogs import DownloadInfoDialog
-from idm_gui.settings import settings
-from idm_scheduler.queue import DownloadQueue, TaskStatus
-from idm_server.server import LocalDownloadServer
+from jpd_gui.app import JPDApp
+from jpd_gui.dialogs import DownloadInfoDialog
+from jpd_gui.settings import settings
+from jpd_scheduler.queue import DownloadQueue, TaskStatus
+from jpd_server.server import LocalDownloadServer
 
 
 class _ThreadedServer(socketserver.ThreadingMixIn, HTTPServer):
@@ -42,7 +42,7 @@ class _ThreadedServer(socketserver.ThreadingMixIn, HTTPServer):
         pass
 
 
-def _pump_until(app: IDMGUIApp, pred, timeout_s: float = 20.0) -> bool:
+def _pump_until(app: JPDApp, pred, timeout_s: float = 20.0) -> bool:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         try:
@@ -77,7 +77,7 @@ def _read_zone_identifier_powershell(file_path: str) -> str:
 @pytest.mark.timeout(90)
 def test_l0_item1_ytdlp_contract_guard_and_out_of_range_fallback_to_sequential(tmp_path, monkeypatch):
     """Item 1 (updated in Langkah 0b): Non-expiring contract + self-test guard + safe fallback to concurrent=1 on contract change."""
-    import idm_core.stream_fragment as sf_mod
+    import jpd_core.stream_fragment as sf_mod
 
     # 1. Verify pyproject.toml pins yt-dlp>=2026.10.21 WITHOUT an expiring calendar upper cap
     root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -189,7 +189,7 @@ def test_l0_item1_ytdlp_contract_guard_and_out_of_range_fallback_to_sequential(t
 
     root = tk.Tk()
     root.withdraw()
-    app = IDMGUIApp(root)
+    app = JPDApp(root)
     app.server.stop()
     try:
         tid = app.queue.add_task(
@@ -260,7 +260,7 @@ def test_l0_item2_client_category_validation_canonical_and_unknown_fallback(tmp_
     srv_ipc = LocalDownloadServer(host="127.0.0.1", port=0, queue=q)
     srv_ipc.start()
     try:
-        from idm_core.browser_ident import issue_ipc_token
+        from jpd_core.browser_ident import issue_ipc_token
 
         resp = requests.post(
             f"http://127.0.0.1:{srv_ipc.port}/api/download",
@@ -487,7 +487,7 @@ def test_l0_item4_complete_dangerous_extensions_single_source_server_and_ui(tmp_
 
     root = tk.Tk()
     root.withdraw()
-    app = IDMGUIApp(root)
+    app = JPDApp(root)
     app.server.stop()
     try:
         for ext in required_exts:
@@ -576,7 +576,7 @@ def test_l0_item5_stream_hd_sanitizes_hostile_titles_and_escapes_percent(tmp_pat
 
     root = tk.Tk()
     root.withdraw()
-    app = IDMGUIApp(root)
+    app = JPDApp(root)
     app.server.stop()
     try:
         hostile_cases = [
@@ -683,7 +683,7 @@ def test_l0_item6_mark_of_the_web_zone_identifier_all_paths_no_query_or_userinfo
 
     root = tk.Tk()
     root.withdraw()
-    app = IDMGUIApp(root)
+    app = JPDApp(root)
     app.server.stop()
     try:
         # 1. Multi-part path
@@ -764,7 +764,7 @@ def test_l0_item6_mark_of_the_web_zone_identifier_all_paths_no_query_or_userinfo
             return orig_open(p, *a, **kw)
 
         monkeypatch.setattr("builtins.open", _fake_fat_open)
-        with caplog.at_level(logging.DEBUG, logger="idm_core.security"):
+        with caplog.at_level(logging.DEBUG, logger="jpd_core.security"):
             ok_fat = apply_mark_of_the_web(str(fat_sim), host_url="https://example.org/f.bin", enabled=True)
         assert ok_fat is False
         assert any("Skipping Zone.Identifier" in rec.message and rec.levelno == logging.DEBUG for rec in caplog.records)

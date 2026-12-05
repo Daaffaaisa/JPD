@@ -180,7 +180,7 @@ function createDomSandbox(initialHref = 'https://example.com/') {
     set innerHTML(html) {
       this._innerHTML = html;
       // Materialize overlay panel sub-elements needed by content.js event bindings
-      if (this.id === 'idm-clone-overlay-panel') {
+      if (this.id === 'jpd-overlay-panel') {
         this.children = [];
         const mk = (tag, id, cls) => {
           const c = new MockElement(tag, { id, className: cls || '', rect: { left: 0, top: 0, width: 140, height: 30, right: 140, bottom: 30 } });
@@ -190,8 +190,8 @@ function createDomSandbox(initialHref = 'https://example.com/') {
         };
         mk('div', 'jpd-panel-container');
         mk('div', 'jpd-drag-handle');
-        const btn = mk('div', 'idm-dl-action-btn');
-        const span = new MockElement('span', { id: 'idm-dl-btn-text' });
+        const btn = mk('div', 'jpd-dl-action-btn');
+        const span = new MockElement('span', { id: 'jpd-dl-btn-text' });
         span.parentElement = btn;
         btn.children.push(span);
         mk('div', 'jpd-close-btn', 'jpd-close-btn');
@@ -484,7 +484,7 @@ function createDomSandbox(initialHref = 'https://example.com/') {
   }
 
   function getPanel() {
-    return documentObj.getElementById('idm-clone-overlay-panel');
+    return documentObj.getElementById('jpd-overlay-panel');
   }
 
   function isPanelVisible() {
@@ -601,7 +601,7 @@ function createDomSandbox(initialHref = 'https://example.com/') {
 
   // media_detected on /watch must NOT overwrite watch URL when Download is clicked
   sendRuntimeMessage({ action: 'media_detected', url: 'https://googlevideo.com/chunk.mp4' });
-  env.getPanel().querySelector('#idm-dl-action-btn').dispatchEvent({ type: 'click' });
+  env.getPanel().querySelector('#jpd-dl-action-btn').dispatchEvent({ type: 'click' });
   assert.strictEqual(env.sentMessages[env.sentMessages.length - 1].url, 'https://www.youtube.com/watch?v=dQw4w9WgXcQ');
 
   // Endscreen suggestion thumbnail (.ytp-videowall-still) inside #movie_player must be ignored on hover

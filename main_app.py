@@ -40,15 +40,15 @@ if sys.platform == "win32":
             except Exception:
                 pass
 
-from idm_core.browser_ident import (
+from jpd_core.browser_ident import (
     check_local_server_ownership,
     detect_caller_browser,
     get_server_proof_key_hex,
     is_browser_enabled_in_settings,
     issue_ipc_token,
 )
-from idm_core.extension_allowlist import verify_native_caller_args
-from idm_core.security import (
+from jpd_core.extension_allowlist import verify_native_caller_args
+from jpd_core.security import (
     InvalidDownloadUrlError,
     UnsafePathError,
     parse_protocol_argv,
@@ -56,7 +56,7 @@ from idm_core.security import (
     sanitize_client_filename,
     validate_download_url,
 )
-from idm_gui.app import main
+from jpd_gui.app import main
 
 MAX_NATIVE_MESSAGE_BYTES = 1_048_576
 

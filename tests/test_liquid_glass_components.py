@@ -1,7 +1,7 @@
 import os
 import pytest
 import tkinter as tk
-from idm_gui.theme import (
+from jpd_gui.theme import (
     THEME,
     RADIUS_XS,
     RADIUS_SM,

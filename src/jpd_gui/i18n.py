@@ -3,7 +3,7 @@ Just Press Download (JPD) - Internationalization & Dual-Language Engine (ID & EN
 """
 
 from typing import Optional
-from idm_gui.settings import settings
+from jpd_gui.settings import settings
 
 
 STRINGS = {

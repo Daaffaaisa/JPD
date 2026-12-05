@@ -3,7 +3,7 @@ import threading
 import time
 import pytest
 from unittest.mock import MagicMock
-from idm_core.engine import DownloadEngine, DownloadResult
+from jpd_core.engine import DownloadEngine, DownloadResult
 
 
 @pytest.mark.timeout(10)

@@ -6,12 +6,12 @@ import time
 import tkinter as tk
 import pytest
 
-import idm_gui.theme as theme_mod
-from idm_gui.app import IDMGUIApp
-from idm_gui.dialogs import AddUrlDialog
-from idm_gui.settings import settings
-from idm_gui.theme import THEME
-from idm_scheduler.queue import DownloadQueue
+import jpd_gui.theme as theme_mod
+from jpd_gui.app import JPDApp
+from jpd_gui.dialogs import AddUrlDialog
+from jpd_gui.settings import settings
+from jpd_gui.theme import THEME
+from jpd_scheduler.queue import DownloadQueue
 
 
 def _pump(root: tk.Misc, sec: float = 0.08):
@@ -58,7 +58,7 @@ def visible_app(monkeypatch):
     root = tk.Tk()
     root.geometry("920x620+90+70")
     root.deiconify()
-    app = IDMGUIApp(root)
+    app = JPDApp(root)
     app.set_language("en")
     _pump(root, 0.14)
     yield root, app
@@ -182,8 +182,8 @@ def test_add_url_dialog_real_click_clipboard_and_modes(visible_app, monkeypatch)
 @pytest.mark.unit_stub
 def test_add_url_dialog_rejects_internal_whitespace_and_initial_invalid(visible_app):
     """E2E pair: tests/test_app_options_e2e.py::test_e2e_add_url_new_download_start_to_complete."""
-    from idm_gui.dialogs import AddUrlDialog
-    from idm_gui.settings import settings
+    from jpd_gui.dialogs import AddUrlDialog
+    from jpd_gui.settings import settings
 
     root, _app = visible_app
     settings.set_language("en")

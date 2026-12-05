@@ -1,9 +1,9 @@
 """RED->GREEN E2E tests for Two-Tier File Security Warnings (Hard vs Info).
 
 Covers:
-1. Single-source extension sets and evaluator in `idm_core.security` (27 hard exts, 9 info exts,
+1. Single-source extension sets and evaluator in `jpd_core.security` (27 hard exts, 9 info exts,
    double extensions, RTLO/bidi & control chars, trailing dots/spaces).
-2. Single-source parity between `idm_core.security` and `extension/background.js` (Node VM).
+2. Single-source parity between `jpd_core.security` and `extension/background.js` (Node VM).
 3. Server & protocol silent rules (`hard` NEVER silent; `info` follows auto-intercept; protocol never silent)
    and NTFS Mark of the Web (`Zone.Identifier`) across all tiers.
 4. `DownloadInfoDialog` visual & interaction spec: banner above footer, exact RGBA/color tokens,
@@ -30,10 +30,10 @@ from unittest.mock import patch
 import pytest
 import tkinter as tk
 
-from idm_core.engine import DownloadEngine
-from idm_core.extension_packager import build_all_extension_packages
-from idm_scheduler.queue import DownloadQueue
-from idm_core.security import (
+from jpd_core.engine import DownloadEngine
+from jpd_core.extension_packager import build_all_extension_packages
+from jpd_scheduler.queue import DownloadQueue
+from jpd_core.security import (
     DANGEROUS_EXEC_EXTS,
     HARD_WARNING_EXTENSIONS,
     INFO_WARNING_EXTENSIONS,
@@ -41,12 +41,12 @@ from idm_core.security import (
     generate_extension_security_rules_js,
     get_filename_warning_tier,
 )
-from idm_gui.dialogs import DialogAction, DownloadCompleteDialog, DownloadInfoDialog
-from idm_gui.i18n import get_current_lang
-from idm_gui.settings import settings
-from idm_gui.theme import THEME
-from idm_core.browser_ident import issue_ipc_token
-from idm_server.server import LocalDownloadServer
+from jpd_gui.dialogs import DialogAction, DownloadCompleteDialog, DownloadInfoDialog
+from jpd_gui.i18n import get_current_lang
+from jpd_gui.settings import settings
+from jpd_gui.theme import THEME
+from jpd_core.browser_ident import issue_ipc_token
+from jpd_server.server import LocalDownloadServer
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -430,9 +430,9 @@ def test_download_info_dialog_two_tier_dpi_locale_and_opaque_matrix(tk_root, mon
     orig_lang = get_current_lang()
     settings.set_language(lang)
     monkeypatch.setenv("OPAQUE_MODE", "1" if opaque else "0")
-    monkeypatch.setattr("idm_gui.dialogs.get_dpi_scale", lambda *_a, **_kw: dpi_scale)
-    monkeypatch.setattr("idm_gui.dialog_widgets.get_dpi_scale", lambda *_a, **_kw: dpi_scale)
-    monkeypatch.setattr("idm_gui.theme.get_dpi_scale", lambda *_a, **_kw: dpi_scale)
+    monkeypatch.setattr("jpd_gui.dialogs.get_dpi_scale", lambda *_a, **_kw: dpi_scale)
+    monkeypatch.setattr("jpd_gui.dialog_widgets.get_dpi_scale", lambda *_a, **_kw: dpi_scale)
+    monkeypatch.setattr("jpd_gui.theme.get_dpi_scale", lambda *_a, **_kw: dpi_scale)
     try:
         dlg_info = DownloadInfoDialog(
             parent=tk_root,

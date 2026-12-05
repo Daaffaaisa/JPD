@@ -30,19 +30,19 @@ SRC_DIR = REPO_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from idm_core.browser_ident import (
+from jpd_core.browser_ident import (
     compute_server_ping_proof,
     get_or_create_ipc_secret,
     get_server_proof_key_hex,
     issue_ipc_token,
     verify_ipc_token,
 )
-from idm_core import extension_packager
-from idm_gui.app import IDMGUIApp
-from idm_gui.settings import settings
-from idm_gui.theme import THEME
-from idm_scheduler.queue import DownloadQueue
-from idm_server.server import LocalDownloadServer
+from jpd_core import extension_packager
+from jpd_gui.app import JPDApp
+from jpd_gui.settings import settings
+from jpd_gui.theme import THEME
+from jpd_scheduler.queue import DownloadQueue
+from jpd_server.server import LocalDownloadServer
 
 
 def _free_port() -> int:
@@ -52,7 +52,7 @@ def _free_port() -> int:
 
 
 def test_l0_item1_configurable_port_and_busy_port_shows_red_without_fallback():
-    """Item 1: IDMGUIApp accepts configurable ipc_port; busy port shows red warning and never falls back."""
+    """Item 1: JPDApp accepts configurable ipc_port; busy port shows red warning and never falls back."""
     # Occupy an OS-chosen free port with an exclusive TCP listener
     blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     if sys.platform == "win32" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
@@ -65,7 +65,7 @@ def test_l0_item1_configurable_port_and_busy_port_shows_red_without_fallback():
     root.withdraw()
     try:
         settings.set_language("en")
-        app = IDMGUIApp(root, ipc_port=busy_port)
+        app = JPDApp(root, ipc_port=busy_port)
         root.update_idletasks()
         assert app._ipc_port == busy_port
         assert app._ipc_bind_failed is True
@@ -95,7 +95,7 @@ def test_l0_item2_temporary_directory_cleanup_no_leaked_handles(tmp_path):
         assert os.path.isfile(os.path.join(out_ff, "manifest.json"))
 
         # 2. DownloadEngine supports deterministic close()
-        from idm_core.engine import DownloadEngine
+        from jpd_core.engine import DownloadEngine
 
         eng = DownloadEngine()
         assert hasattr(eng, "close"), "DownloadEngine must expose close() to release HTTP session sockets cleanly"

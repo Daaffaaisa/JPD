@@ -2,7 +2,7 @@ import os
 import urllib.parse
 import pytest
 
-from idm_core.engine import DownloadEngine
+from jpd_core.engine import DownloadEngine
 
 
 def test_engine_accept_header_does_not_force_avif():

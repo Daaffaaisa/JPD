@@ -7,7 +7,7 @@ import tkinter as tk
 import tkinter.font as tkfont
 from typing import Any, Callable, Optional
 
-from idm_gui.theme import (
+from jpd_gui.theme import (
     THEME,
     FONT_BODY,
     FONT_HEADING,
@@ -800,7 +800,7 @@ class GlassReadonlyField(tk.Canvas):
             return
         if self._copy_hovered and self._show_copy_on_hover:
             try:
-                from idm_gui.i18n import tr
+                from jpd_gui.i18n import tr
                 txt = tr("dlg_info_copied") if self._copied_flash else tr("dlg_info_copy_link")
             except Exception:
                 txt = "Copied!" if self._copied_flash else "Copy link"
@@ -1129,13 +1129,13 @@ class InlineFilenameField(tk.Canvas):
     def _sync_tooltip(self):
         if self._hover_target == "reset":
             try:
-                from idm_gui.i18n import tr
+                from jpd_gui.i18n import tr
                 self.tooltip_obj.set_text(tr("dlg_info_tip_restore_name"))
             except Exception:
                 self.tooltip_obj.set_text("Restore original name")
         elif self._hovered or self._focused:
             try:
-                from idm_gui.i18n import tr
+                from jpd_gui.i18n import tr
                 self.tooltip_obj.set_text(tr("dlg_info_tip_rename"))
             except Exception:
                 self.tooltip_obj.set_text("Click to rename (F2)")
@@ -2204,7 +2204,7 @@ def render_progress_composite_photo(
     """Renders a 4x-SSAA track + gradient/solid rounded pill fill in a single halo-free pass."""
     try:
         from PIL import Image, ImageDraw, ImageTk
-        from idm_gui.theme import parse_rgba
+        from jpd_gui.theme import parse_rgba
     except Exception:
         return None
     w = max(2, int(width))
@@ -2479,7 +2479,7 @@ class ConnectionTableViewport(tk.Frame):
         self.viewport = tk.Canvas(self._body_wrap, height=self._view_h, bg=self._parent_bg, highlightthickness=0, bd=0)
         self.viewport.pack(fill=tk.BOTH, expand=True)
 
-        from idm_gui.theme import GlassThinScrollbar
+        from jpd_gui.theme import GlassThinScrollbar
         self.scrollbar = GlassThinScrollbar(
             self._body_wrap,
             command=self._on_scrollbar_move,
@@ -2558,7 +2558,7 @@ class ConnectionTableViewport(tk.Frame):
             return
         try:
             from PIL import Image, ImageTk
-            from idm_gui.theme import parse_rgba
+            from jpd_gui.theme import parse_rgba
         except Exception:
             return
         fh = max(6, scale_px(10, scale=self._scale))
@@ -3371,7 +3371,7 @@ class GlassTextAreaBox(tk.Frame):
             spacing2=max(2, line_spacing_px),
             spacing3=max(1, line_spacing_px // 2),
         )
-        from idm_gui.theme import GlassThinScrollbar
+        from jpd_gui.theme import GlassThinScrollbar
         self.scrollbar = GlassThinScrollbar(
             self.canvas,
             command=self.text.yview,

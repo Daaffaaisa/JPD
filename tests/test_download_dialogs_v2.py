@@ -2,7 +2,7 @@ import os
 import tkinter as tk
 import pytest
 
-from idm_gui.dialogs import (
+from jpd_gui.dialogs import (
     DownloadProgressDialog,
     DownloadCompleteDialog,
     format_size_id,

@@ -44,7 +44,7 @@ def test_popup_and_background_js_syntax():
 
 
 def test_manifest_extension_name_and_editions(tmp_path):
-    from idm_core.extension_packager import build_store_safe_extension_package
+    from jpd_core.extension_packager import build_store_safe_extension_package
 
     manifest_path = os.path.abspath("extension/manifest.json")
     with open(manifest_path, "r", encoding="utf-8") as f:

@@ -4,12 +4,12 @@ import threading
 from http.server import HTTPServer, BaseHTTPRequestHandler
 import pytest
 
-from idm_core.engine import DownloadEngine, DownloadResult
+from jpd_core.engine import DownloadEngine, DownloadResult
 
 
 class MockRangeHTTPHandler(BaseHTTPRequestHandler):
     """Mock HTTP server that supports HTTP Range requests (RFC 7233)."""
-    TEST_PAYLOAD = b"Hello, IDM Clone! This is a test file for segmented multipart download." * 200
+    TEST_PAYLOAD = b"Hello, Just Press Download! This is a test file for segmented multipart download." * 200
 
     def do_HEAD(self):
         self.send_response(200)

@@ -14,15 +14,15 @@ import tkinter as tk
 
 import pytest
 
-from idm_gui import dialog_widgets as dw_mod
-from idm_gui import dialogs as dialogs_mod
-from idm_gui.app import IDMGUIApp
-from idm_gui.details_panel import build_details_snapshot, render_details_bitmaps
-from idm_gui.dialog_widgets import DialogNoticeRow, GlassCardBox, modal_surface_palette
-from idm_gui.dialogs import DownloadProgressDialog
-from idm_gui.settings import settings
-from idm_gui.theme import AmbientMeshEngine, drain_deferred_tk_gc
-from idm_scheduler.queue import TaskStatus
+from jpd_gui import dialog_widgets as dw_mod
+from jpd_gui import dialogs as dialogs_mod
+from jpd_gui.app import JPDApp
+from jpd_gui.details_panel import build_details_snapshot, render_details_bitmaps
+from jpd_gui.dialog_widgets import DialogNoticeRow, GlassCardBox, modal_surface_palette
+from jpd_gui.dialogs import DownloadProgressDialog
+from jpd_gui.settings import settings
+from jpd_gui.theme import AmbientMeshEngine, drain_deferred_tk_gc
+from jpd_scheduler.queue import TaskStatus
 
 PAYLOAD_2MIB = (b"JPD-K2-NOTICE-TEST-0123456789ABCDEF\n" * 60000)[: 2 * 1024 * 1024]
 SHA_2MIB = hashlib.sha256(PAYLOAD_2MIB).hexdigest()
@@ -40,7 +40,7 @@ def _widget_rect(w: tk.Misc) -> tuple[int, int, int, int]:
     return (x1, y1, x1 + w.winfo_width(), y1 + w.winfo_height())
 
 
-def _create_app(tmp_dir: str, lang: str = "en", geom: str = "1120x680+40+40") -> tuple[tk.Tk, IDMGUIApp]:
+def _create_app(tmp_dir: str, lang: str = "en", geom: str = "1120x680+40+40") -> tuple[tk.Tk, JPDApp]:
     settings.set_language(lang)
     settings.set_max_connections(8)
     settings.set_show_complete_dialog(False)
@@ -50,13 +50,13 @@ def _create_app(tmp_dir: str, lang: str = "en", geom: str = "1120x680+40+40") ->
     settings.set_category_path("Umum", tmp_dir)
     root = tk.Tk()
     root.geometry(geom)
-    app = IDMGUIApp(root)
+    app = JPDApp(root)
     app.root.deiconify()
     app.root.update()
     return root, app
 
 
-def _destroy_app(root: tk.Tk, app: IDMGUIApp):
+def _destroy_app(root: tk.Tk, app: JPDApp):
     try:
         for dlg in list(getattr(app, "progress_dialogs", {}).values()):
             try:
@@ -87,7 +87,7 @@ def _destroy_app(root: tk.Tk, app: IDMGUIApp):
     settings.set_language("id")
 
 
-def _pump_until(app: IDMGUIApp, pred, timeout_s: float = 15.0) -> bool:
+def _pump_until(app: JPDApp, pred, timeout_s: float = 15.0) -> bool:
     deadline = time.perf_counter() + timeout_s
     while time.perf_counter() < deadline:
         app._drain_main_callbacks()

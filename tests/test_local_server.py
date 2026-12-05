@@ -1,10 +1,10 @@
 import pytest
 import requests
 
-from idm_core.browser_ident import issue_ipc_token
-from idm_core.extension_allowlist import get_allowed_chromium_origins
-from idm_scheduler.queue import DownloadQueue
-from idm_server.server import LocalDownloadServer
+from jpd_core.browser_ident import issue_ipc_token
+from jpd_core.extension_allowlist import get_allowed_chromium_origins
+from jpd_scheduler.queue import DownloadQueue
+from jpd_server.server import LocalDownloadServer
 
 
 @pytest.fixture

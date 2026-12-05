@@ -1,6 +1,6 @@
 """Real-application E2E tests for Pre-Kelompok 3 (#2 Range probe cache & 429/503) and Kelompok 3 (Items 7, 8, 8b, 9).
 
-Every test exercises the real IDMGUIApp / DownloadEngine with isolated settings,
+Every test exercises the real JPDApp / DownloadEngine with isolated settings,
 real Tkinter widget/keyboard/mouse events, and deterministic local HTTP servers.
 All 5 tests MUST FAIL on commit 369bed4 (before Kelompok 3 fixes) and PASS after.
 """
@@ -17,12 +17,12 @@ from unittest.mock import patch
 
 import pytest
 
-from idm_gui.app import IDMGUIApp
-from idm_gui.dialogs import DownloadInfoDialog
-from idm_gui.i18n import tr
-from idm_gui.settings import settings
-from idm_gui.theme import AmbientMeshEngine, drain_deferred_tk_gc
-from idm_scheduler.queue import TaskStatus
+from jpd_gui.app import JPDApp
+from jpd_gui.dialogs import DownloadInfoDialog
+from jpd_gui.i18n import tr
+from jpd_gui.settings import settings
+from jpd_gui.theme import AmbientMeshEngine, drain_deferred_tk_gc
+from jpd_scheduler.queue import TaskStatus
 
 ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 PAYLOAD_512K = (b"JPD-K3-512K-DETERMINISTIC-DATA-ROW!!\n" * 15000)[: 512 * 1024]
@@ -59,7 +59,7 @@ def _create_app(tmp_dir: str, *, geom: str = "1120x680+25+25", max_conns: int = 
         settings.set_category_path(cat_key, dl_dir)
     root = tk.Tk()
     root.geometry(geom)
-    app = IDMGUIApp(root)
+    app = JPDApp(root)
     app.apply_language(lang)
     root.deiconify()
     root.state("normal")
@@ -70,7 +70,7 @@ def _create_app(tmp_dir: str, *, geom: str = "1120x680+25+25", max_conns: int = 
     return root, app, dl_dir
 
 
-def _destroy_app(root: tk.Tk, app: IDMGUIApp):
+def _destroy_app(root: tk.Tk, app: JPDApp):
     try:
         app._close_resume_notice_popup()
     except Exception:
@@ -112,7 +112,7 @@ def _destroy_app(root: tk.Tk, app: IDMGUIApp):
     drain_deferred_tk_gc()
 
 
-def _pump_until(app: IDMGUIApp, pred: Callable[[], bool], timeout_s: float = 15.0) -> bool:
+def _pump_until(app: JPDApp, pred: Callable[[], bool], timeout_s: float = 15.0) -> bool:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         try:

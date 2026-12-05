@@ -9,11 +9,11 @@ from unittest.mock import patch
 
 import pytest
 
-from idm_gui import app as app_mod
-from idm_gui.app import IDMGUIApp, SIDEBAR_WIDTH_COMPACT, SIDEBAR_WIDTH_EXPANDED
-from idm_gui.i18n import tr
-from idm_gui.settings import settings
-from idm_scheduler.queue import DownloadQueue, TaskStatus
+from jpd_gui import app as app_mod
+from jpd_gui.app import JPDApp, SIDEBAR_WIDTH_COMPACT, SIDEBAR_WIDTH_EXPANDED
+from jpd_gui.i18n import tr
+from jpd_gui.settings import settings
+from jpd_scheduler.queue import DownloadQueue, TaskStatus
 
 
 def _pump(root: tk.Tk, sec: float):
@@ -69,7 +69,7 @@ def _perform_win32_sc_size_drag(root: tk.Tk):
 
 @pytest.fixture
 def real_mode_app(monkeypatch):
-    """Creates an isolated IDMGUIApp running WITH normal GUI animations enabled (PYTEST_CURRENT_TEST unset)."""
+    """Creates an isolated JPDApp running WITH normal GUI animations enabled (PYTEST_CURRENT_TEST unset)."""
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
     monkeypatch.setattr(DownloadQueue, "load_from_file", lambda self, *a, **kw: None)
     monkeypatch.setattr(DownloadQueue, "save_to_file", lambda self, *a, **kw: None)
@@ -83,7 +83,7 @@ def real_mode_app(monkeypatch):
     root = tk.Tk()
     root.geometry("1120x680+30+30")
     root.report_callback_exception = lambda et, ev, _tb: errors.append((et.__name__, str(ev)))
-    app = IDMGUIApp(root)
+    app = JPDApp(root)
     app.set_language("en")
     _pump(root, 0.35)
 

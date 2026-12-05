@@ -3,10 +3,10 @@ import tempfile
 import tkinter as tk
 import pytest
 
-from idm_gui.dialogs import DownloadCompleteDialog, OptionsDialog, DownloadProgressDialog
-from idm_gui.dialog_widgets import modal_surface_palette
-from idm_gui.theme import THEME
-from idm_core.engine import DownloadEngine
+from jpd_gui.dialogs import DownloadCompleteDialog, OptionsDialog, DownloadProgressDialog
+from jpd_gui.dialog_widgets import modal_surface_palette
+from jpd_gui.theme import THEME
+from jpd_core.engine import DownloadEngine
 
 
 @pytest.fixture(scope="module")
@@ -36,7 +36,7 @@ def test_download_complete_dialog_modern_theme(tk_root):
 
 
 def test_options_dialog_modern_theme(tk_root):
-    from idm_gui.dialog_widgets import GlassSegmentedTabButton, GlassSegmentedSelector
+    from jpd_gui.dialog_widgets import GlassSegmentedTabButton, GlassSegmentedSelector
 
     dlg = OptionsDialog(parent=tk_root)
     try:

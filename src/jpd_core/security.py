@@ -913,7 +913,7 @@ def apply_mark_of_the_web(
     """
     if enabled is None:
         try:
-            from idm_gui.settings import settings
+            from jpd_gui.settings import settings
 
             enabled = settings.get_write_motw()
         except Exception:

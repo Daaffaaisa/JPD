@@ -5,14 +5,14 @@ import struct
 import sys
 from typing import Any, BinaryIO, Optional
 
-from idm_core.browser_ident import (
+from jpd_core.browser_ident import (
     detect_caller_browser,
     get_server_proof_key_hex,
     is_browser_enabled_in_settings,
     issue_ipc_token,
 )
-from idm_core.extension_allowlist import verify_native_caller_args
-from idm_core.security import (
+from jpd_core.extension_allowlist import verify_native_caller_args
+from jpd_core.security import (
     InvalidDownloadUrlError,
     UnsafePathError,
     detect_download_category,
@@ -126,7 +126,7 @@ class NativeMessageBroker:
             )
             is_susp, _, _ = evaluate_filename_security(clean_name)
             try:
-                from idm_gui.settings import settings
+                from jpd_gui.settings import settings
 
                 cat_dir = settings.get_category_path(category)
                 safe_out = resolve_safe_output_path(cat_dir, clean_name)

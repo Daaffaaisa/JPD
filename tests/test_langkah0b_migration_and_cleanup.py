@@ -7,21 +7,21 @@ import sys
 
 import pytest
 
-import idm_core.stream_fragment as sf_mod
-from idm_core.stream_fragment import (
+import jpd_core.stream_fragment as sf_mod
+from jpd_core.stream_fragment import (
     TESTED_YTDLP_VERSIONS,
     YTDLP_FALLBACK_SEQUENTIAL_NOTICE,
     check_ytdlp_patch_compatibility,
     resolve_fragment_concurrency,
     run_fragment_self_test_once,
 )
-from idm_gui.settings import (
+from jpd_gui.settings import (
     LEGACY_MIGRATION_MARKER,
     SettingsManager,
     get_default_app_data_dir,
     migrate_legacy_config_dir,
 )
-from idm_scheduler.queue import DownloadQueue, TaskStatus
+from jpd_scheduler.queue import DownloadQueue, TaskStatus
 from scripts.register_extension import _is_owned_legacy_or_stale_entry
 
 
@@ -136,7 +136,7 @@ def test_l0b_tonec_assets_removed_and_dual_edition_extension_contract(tmp_path):
     - Full Edition (`extension/`): keeps `content.js` floating video button, zero Tonec assets, optional cookies.
     - Store-Safe Edition (`build_store_safe_extension_package`): strips `content.js`, `webRequest`, `<all_urls>`, and streaming sniffer.
     """
-    from idm_core.extension_packager import build_store_safe_extension_package
+    from jpd_core.extension_packager import build_store_safe_extension_package
 
     ext_dir = os.path.abspath("extension")
     img_dir = os.path.join(ext_dir, "images")

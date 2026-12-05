@@ -14,10 +14,10 @@ from typing import Any, Callable
 
 import pytest
 
-from idm_gui.app import IDMGUIApp
-from idm_gui.settings import settings
-from idm_gui.theme import AmbientMeshEngine
-from idm_scheduler.queue import TaskStatus
+from jpd_gui.app import JPDApp
+from jpd_gui.settings import settings
+from jpd_gui.theme import AmbientMeshEngine
+from jpd_scheduler.queue import TaskStatus
 
 PAYLOAD_4MIB = (b"JPD-HOSTILE-4MIB-BLOCK-0123456789ABCDEF\n" * 27000)[: 1024 * 1024] * 4
 assert len(PAYLOAD_4MIB) == 4 * 1024 * 1024
@@ -50,14 +50,14 @@ def _create_app(tmp_dir: str, *, max_conns: int = 8, lang: str = "en"):
     settings.set_category_path("Umum", dl_dir)
     root = tk.Tk()
     root.geometry("1120x680+20+20")
-    app = IDMGUIApp(root)
+    app = JPDApp(root)
     app.apply_language(lang)
     root.deiconify()
     root.update()
     return root, app
 
 
-def _destroy_app(root: tk.Tk, app: IDMGUIApp):
+def _destroy_app(root: tk.Tk, app: JPDApp):
     try:
         app.quit_app()
     except Exception:
@@ -74,7 +74,7 @@ def _destroy_app(root: tk.Tk, app: IDMGUIApp):
         pass
 
 
-def _pump_until(app: IDMGUIApp, pred: Callable[[], bool], timeout_s: float = 15.0) -> bool:
+def _pump_until(app: JPDApp, pred: Callable[[], bool], timeout_s: float = 15.0) -> bool:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         try:
@@ -340,7 +340,7 @@ def _start_hostile_server(state: _HostileServerState):
 
 def test_hostile_a_weak_etag_resumes_with_and_without_last_modified_and_flags_mismatch(tmp_path, caplog):
     """(a) Weak ETag W/"..." is NEVER sent in If-Range; resumes cleanly via Last-Modified or size, and diagnoses weak ETag mismatch."""
-    caplog.set_level(logging.INFO, logger="idm_core.engine")
+    caplog.set_level(logging.INFO, logger="jpd_core.engine")
     state = _HostileServerState(PAYLOAD_4MIB)
     state.etag = 'W/"weak-v1"'
     state.reject_weak_if_range_with_200 = True
@@ -524,7 +524,7 @@ def test_hostile_c_no_validators_omitted_accept_ranges_resumes_and_cl_change_res
 
 def test_hostile_d_and_f_200_override_416_retry_after_and_tooltip_reason(tmp_path, caplog):
     """(d & f) Server flipping to 200 on Resume, 416 invalid offset, and 503 Retry-After all recover and expose specific tooltip/status/log reason."""
-    caplog.set_level(logging.INFO, logger="idm_core.engine")
+    caplog.set_level(logging.INFO, logger="jpd_core.engine")
     state = _HostileServerState(PAYLOAD_4MIB)
     state.chunk_size = 32768
     state.chunk_delay_s = 0.012
@@ -653,7 +653,7 @@ def test_hostile_e_quirks_chunked_star_case_cd_and_gzip_stream(tmp_path):
 
 
 def test_s3b_stream_hd_real_ytdlp_local_progressive_and_hls_resume(tmp_path):
-    """A.4 REAL un-stubbed yt-dlp Pause & Resume via IDMGUIApp on local HTTP Range progressive MP4 and local HLS .m3u8 fragments."""
+    """A.4 REAL un-stubbed yt-dlp Pause & Resume via JPDApp on local HTTP Range progressive MP4 and local HLS .m3u8 fragments."""
     mp4_payload = (b"\x00\x00\x00\x20ftypisom" + os.urandom(128 * 1024) * 8)  # ~1 MiB valid binary payload
     mp4_sha = hashlib.sha256(mp4_payload).hexdigest()
     hls_segs = [os.urandom(96 * 1024) for _ in range(8)]

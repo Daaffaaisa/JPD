@@ -9,7 +9,7 @@ import tkinter as tk
 from pathlib import Path
 import pytest
 
-from idm_gui.theme import (
+from jpd_gui.theme import (
     THEME,
     GLASS_FILL_RGBA,
     GLASS_BORDER_RGBA,
@@ -24,10 +24,10 @@ from idm_gui.theme import (
     is_opaque_mode,
     is_reduced_motion,
 )
-from idm_gui.settings import SettingsManager
-from idm_gui.dialogs import OptionsDialog
-from idm_gui.app import IDMGUIApp
-from idm_scheduler.queue import TaskStatus
+from jpd_gui.settings import SettingsManager
+from jpd_gui.dialogs import OptionsDialog
+from jpd_gui.app import JPDApp
+from jpd_scheduler.queue import TaskStatus
 
 
 @pytest.fixture
@@ -121,13 +121,13 @@ def test_stage_a_settings_and_options_dialog_persist_motion_and_opaque(tk_root, 
         assert sm2.get_opaque_mode() is True
 
         # Global helpers observe active settings singleton too
-        monkeypatch.setattr("idm_gui.settings.settings.data", dict(sm2.data))
+        monkeypatch.setattr("jpd_gui.settings.settings.data", dict(sm2.data))
         assert is_reduced_motion() is True
         assert is_opaque_mode() is True
 
 
 def test_stage_a_search_resize_keeps_placeholder_clean(tk_root):
-    from idm_gui.theme import GlassSearchEntry
+    from jpd_gui.theme import GlassSearchEntry
 
     seen = []
     entry = GlassSearchEntry(tk_root, placeholder="Search downloads...", on_change=lambda v: seen.append(v), width=220)
@@ -146,7 +146,7 @@ def test_stage_a_search_resize_keeps_placeholder_clean(tk_root):
 @pytest.mark.skipif(sys.platform != "win32", reason="Win32 DWM dark titlebar applies only on Windows")
 def test_stage_a_dwm_dark_titlebar_lifecycle():
     root = tk.Tk()
-    app = IDMGUIApp(root)
+    app = JPDApp(root)
     try:
         root.geometry("900x560+40+40")
         root.deiconify()

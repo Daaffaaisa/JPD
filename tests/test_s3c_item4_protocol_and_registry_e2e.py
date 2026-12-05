@@ -7,7 +7,7 @@ Proves on `09748d3` HEAD (RED) -> Fixed (GREEN):
    - Length `<= 2048`, scheme strictly `justpressdownload`, authority strictly `download`, empty/`/` path, empty fragment.
    - Rejects raw shell metacharacters & broken quotes (`"`, `'`, ` `, `|`, `>`, `<`, `^`, `` ` ``), control/bidi chars, malformed `%` percent-encoding (`%ZZ`, trailing `%`), unknown query parameters (`auto_start`, `--xyz`, `cmd`, `folder`), and duplicate query keys (`?url=...&url=...`).
    - Target `url` strictly `http`/`https`.
-3. Never starts silently: incoming protocol invocation in `IDMGUIApp` ALWAYS opens `DownloadInfoDialog` confirmation and leaves task out of `DOWNLOADING` until user explicitly confirms.
+3. Never starts silently: incoming protocol invocation in `JPDApp` ALWAYS opens `DownloadInfoDialog` confirmation and leaves task out of `DOWNLOADING` until user explicitly confirms.
 """
 
 from __future__ import annotations
@@ -20,11 +20,11 @@ import winreg
 
 import pytest
 
-from idm_core.security import InvalidDownloadUrlError, parse_protocol_invocation
-from idm_gui.app import IDMGUIApp
-from idm_gui.dialogs import DownloadInfoDialog
-from idm_gui.settings import settings
-from idm_scheduler.queue import TaskStatus
+from jpd_core.security import InvalidDownloadUrlError, parse_protocol_invocation
+from jpd_gui.app import JPDApp
+from jpd_gui.dialogs import DownloadInfoDialog
+from jpd_gui.settings import settings
+from jpd_scheduler.queue import TaskStatus
 from scripts.register_extension import register_protocol
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -154,12 +154,12 @@ def test_s3c4_attack4_protocol_invocation_never_starts_silently_always_opens_con
     )
     root = tk.Tk()
     root.withdraw()
-    app = IDMGUIApp(root)
+    app = JPDApp(root)
     app.server.stop()
     try:
         tid = app.queue.add_task(url=u, output_path=str(dl_dir / t))
         # Even if a caller dictionary tried passing `auto_start=True` alongside `from_protocol=True`,
-        # `IDMGUIApp` MUST show `DownloadInfoDialog` and MUST NOT start downloading silently!
+        # `JPDApp` MUST show `DownloadInfoDialog` and MUST NOT start downloading silently!
         app._on_server_task_added(
             tid,
             {

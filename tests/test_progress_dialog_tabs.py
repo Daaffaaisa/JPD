@@ -1,7 +1,7 @@
 import pytest
 import tkinter as tk
 from unittest.mock import MagicMock
-from idm_gui.dialogs import DownloadProgressDialog
+from jpd_gui.dialogs import DownloadProgressDialog
 
 
 @pytest.fixture(scope="module")

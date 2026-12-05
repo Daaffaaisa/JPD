@@ -7,12 +7,12 @@ import tkinter as tk
 from tkinter import ttk, filedialog
 from typing import Any, Callable, Optional
 
-from idm_core.security import (
+from jpd_core.security import (
     evaluate_filename_security,
     get_filename_warning_tier,
 )
-from idm_gui.settings import settings
-from idm_gui.i18n import (
+from jpd_gui.settings import settings
+from jpd_gui.i18n import (
     tr,
     get_current_lang,
     format_size_id,
@@ -21,7 +21,7 @@ from idm_gui.i18n import (
     get_canonical_category_key,
     CATEGORY_KEYS,
 )
-from idm_gui.theme import (
+from jpd_gui.theme import (
     THEME,
     Tooltip,
     FONT_DISPLAY,
@@ -47,7 +47,7 @@ from idm_gui.theme import (
     setup_global_ttk_theme,
     apply_window_icon,
 )
-from idm_gui.dialog_widgets import (
+from jpd_gui.dialog_widgets import (
     ConnectionTableViewport,
     DialogNoticeRow,
     FileWarningBanner,
@@ -72,8 +72,8 @@ from idm_gui.dialog_widgets import (
     modal_surface_palette,
     set_programmatic_focus,
 )
-from idm_gui.details_panel import get_large_ext_tile_pil
-from idm_gui.glass_table import extract_ext_label
+from jpd_gui.details_panel import get_large_ext_tile_pil
+from jpd_gui.glass_table import extract_ext_label
 
 
 class DialogAction(str, Enum):
@@ -1009,7 +1009,7 @@ class DownloadInfoDialog:
 
     def _bind_tooltip(self, widget: tk.Widget, text: str):
         try:
-            from idm_gui.theme import Tooltip
+            from jpd_gui.theme import Tooltip
             return Tooltip(widget, text)
         except Exception:
             return None
@@ -3257,7 +3257,7 @@ class OptionsDialog:
 
         # Lightweight cryptographic ownership probe when opened standalone without app server reference
         try:
-            from idm_core.browser_ident import check_local_server_ownership
+            from jpd_core.browser_ident import check_local_server_ownership
 
             verified_own, _ = check_local_server_ownership(port=port, timeout_s=0.1)
             if verified_own:

@@ -4,10 +4,10 @@ import tkinter as tk
 
 import pytest
 
-from idm_gui import dialog_widgets as dw_mod
-from idm_gui import dialogs as dialogs_mod
-from idm_gui.dialogs import DownloadProgressDialog
-from idm_gui.settings import settings
+from jpd_gui import dialog_widgets as dw_mod
+from jpd_gui import dialogs as dialogs_mod
+from jpd_gui.dialogs import DownloadProgressDialog
+from jpd_gui.settings import settings
 
 
 @pytest.fixture

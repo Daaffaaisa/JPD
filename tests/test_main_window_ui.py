@@ -1,8 +1,8 @@
 import os
 import tkinter as tk
 import pytest
-from idm_gui.app import IDMGUIApp
-from idm_gui.theme import THEME
+from jpd_gui.app import JPDApp
+from jpd_gui.theme import THEME
 
 
 @pytest.fixture
@@ -17,7 +17,7 @@ def tk_root():
 
 
 def test_main_window_empty_state_card(tk_root):
-    app = IDMGUIApp(tk_root)
+    app = JPDApp(tk_root)
     assert hasattr(app, "empty_state_frame")
     # Initially empty queue -> GlassTableView renders the single native empty state card
     # and legacy empty_state_frame is NOT placed over it (zero card overlap).
@@ -35,7 +35,7 @@ def test_main_window_empty_state_card(tk_root):
 
 
 def test_main_window_column_headers_in_indonesian(tk_root):
-    app = IDMGUIApp(tk_root)
+    app = JPDApp(tk_root)
     assert list(app.tree.columns_keys) == ["name", "status", "size", "speed"]
     cols = [app.tree.heading(c, "text") for c in ("name", "status", "size", "speed")]
     assert "Nama Berkas" in cols
@@ -47,7 +47,7 @@ def test_main_window_column_headers_in_indonesian(tk_root):
 
 
 def test_main_window_toolbar_responsive_overflow(tk_root):
-    app = IDMGUIApp(tk_root)
+    app = JPDApp(tk_root)
     # Legacy 8-button overflow bar removed in Stage B in favor of responsive Header + Contextual Bar
     assert not hasattr(app, "btn_overflow")
     assert hasattr(app, "header_frame")
@@ -66,7 +66,7 @@ def test_main_window_toolbar_responsive_overflow(tk_root):
 
 
 def test_main_window_tooltips_exist(tk_root):
-    app = IDMGUIApp(tk_root)
+    app = JPDApp(tk_root)
     assert hasattr(app, "toolbar_buttons")
     assert len(app.toolbar_buttons) >= 5
     # Check that all primary, settings, contextual action & sidebar folder buttons register tooltips
@@ -78,7 +78,7 @@ def test_main_window_tooltips_exist(tk_root):
 @pytest.mark.unit_stub
 def test_open_add_url_dialog_structure_and_validation(tk_root, monkeypatch):
     """E2E pair: test_e2e_add_url_new_download_start_to_complete."""
-    app = IDMGUIApp(tk_root)
+    app = JPDApp(tk_root)
     # Ensure clipboard is clear so add_url dialog opens
     monkeypatch.setattr(app.root, "clipboard_get", lambda: "")
 
@@ -98,7 +98,7 @@ def test_open_add_url_dialog_structure_and_validation(tk_root, monkeypatch):
 
 
 def test_main_window_live_telemetry_cards(tk_root):
-    app = IDMGUIApp(tk_root)
+    app = JPDApp(tk_root)
     assert hasattr(app, "stat_bar")
     assert hasattr(app, "lbl_stat_speed")
     assert hasattr(app, "lbl_stat_active")
@@ -111,7 +111,7 @@ def test_main_window_live_telemetry_cards(tk_root):
 
     # Add an active task
     t = app.queue.add_task("https://example.com/live_test.mp4", "live_test.mp4")
-    from idm_scheduler.queue import TaskStatus
+    from jpd_scheduler.queue import TaskStatus
     app.queue.get_task(t).status = TaskStatus.DOWNLOADING
     app.task_speeds[t] = 1024 * 1024 * 2.5 # 2.5 MB/s
     app._tick_ui()
@@ -121,7 +121,7 @@ def test_main_window_live_telemetry_cards(tk_root):
 
 
 def test_main_window_modern_sidebar_navigation_and_counts(tk_root):
-    app = IDMGUIApp(tk_root)
+    app = JPDApp(tk_root)
     assert hasattr(app, "sidebar_items")
     assert "all" in app.sidebar_items
     assert "video" in app.sidebar_items
@@ -129,7 +129,7 @@ def test_main_window_modern_sidebar_navigation_and_counts(tk_root):
 
     # Add 1 active video task and 1 finished music task
     t1 = app.queue.add_task("https://example.com/nature.mp4", "nature.mp4")
-    from idm_scheduler.queue import TaskStatus
+    from jpd_scheduler.queue import TaskStatus
     app.queue.get_task(t1).status = TaskStatus.DOWNLOADING
 
     t2 = app.queue.add_task("https://example.com/song.mp3", "song.mp3")
@@ -153,7 +153,7 @@ def test_main_window_modern_sidebar_navigation_and_counts(tk_root):
 
 
 def test_main_window_sidebar_compact_toggle_and_phone_badges(tk_root):
-    app = IDMGUIApp(tk_root)
+    app = JPDApp(tk_root)
     assert hasattr(app, "btn_hamburger")
     assert app.sidebar_compact is False
 
@@ -191,9 +191,9 @@ def test_main_window_sidebar_compact_toggle_and_phone_badges(tk_root):
 @pytest.mark.unit_stub
 def test_main_window_table_modern_layout_and_tags(tk_root):
     """E2E pair: test_e2e_language_switch_id_to_en_and_en_to_id_via_real_settings_save."""
-    from idm_scheduler.queue import TaskStatus
+    from jpd_scheduler.queue import TaskStatus
 
-    app = IDMGUIApp(tk_root)
+    app = JPDApp(tk_root)
     app.set_language("id")
     t1 = app.queue.add_task("https://fast-cdn.example.com/video.mp4", "C:/Downloads/video.mp4")
     app.queue.get_task(t1).status = TaskStatus.DOWNLOADING
@@ -263,7 +263,7 @@ def test_main_window_table_modern_layout_and_tags(tk_root):
 
 
 def test_app_icon_application(tk_root):
-    from idm_gui.theme import get_app_icon_path, get_app_png_path, apply_window_icon
+    from jpd_gui.theme import get_app_icon_path, get_app_png_path, apply_window_icon
 
     ico = get_app_icon_path()
     assert ico is not None
@@ -279,7 +279,7 @@ def test_app_icon_application(tk_root):
 
 
 def test_main_window_context_menu_and_url_clipboard(tk_root):
-    app = IDMGUIApp(tk_root)
+    app = JPDApp(tk_root)
     assert hasattr(app, "context_menu")
     assert app.context_menu is not None
 
@@ -294,7 +294,7 @@ def test_main_window_context_menu_and_url_clipboard(tk_root):
     assert any("Hapus" in l for l in menu_labels)
 
     # Test copy_selected_url across non-Completed and Completed rows
-    from idm_scheduler.queue import TaskStatus
+    from jpd_scheduler.queue import TaskStatus
     t1 = app.queue.add_task(url="https://example.com/test_copy.iso", output_path="downloads/test_copy.iso")
     app.queue.get_task(t1).status = TaskStatus.DOWNLOADING
     app.tree.insert("", "end", iid=t1, values=("test_copy.iso", "Downloading", "10 MB", "1 MB/s"), tags=("downloading",), meta={"url": "https://example.com/test_copy.iso", "pct": 45.0})
@@ -320,9 +320,9 @@ def test_main_window_context_menu_and_url_clipboard(tk_root):
 @pytest.mark.unit_stub
 def test_main_window_language_switching_toolbar_and_menus(tk_root):
     """E2E pair: test_e2e_language_switch_id_to_en_and_en_to_id_via_real_settings_save."""
-    from idm_gui.i18n import tr
+    from jpd_gui.i18n import tr
 
-    app = IDMGUIApp(tk_root)
+    app = JPDApp(tk_root)
 
     # 1. Switch to English
     app.set_language("en")
@@ -377,7 +377,7 @@ def test_main_window_language_switching_toolbar_and_menus(tk_root):
 
 def test_sidebar_rapid_toggle_robustness(tk_root):
     """Verify rapid repeated clicks on hamburger toggle do not crash and preserve crisp text rendering."""
-    app = IDMGUIApp(tk_root)
+    app = JPDApp(tk_root)
     # Add dummy tasks to queue so sidebar count update maintains count
     for i in range(7):
         app.queue.add_task(f"https://example.com/file{i}.zip", f"file{i}.zip")
@@ -404,7 +404,7 @@ def test_sidebar_rapid_toggle_robustness(tk_root):
 
 def test_tray_minimize_restore_and_navbar_spam(tk_root):
     """Verify that minimizing to tray and restoring does not cause GDI handle corruption or crashes on subsequent navbar toggles."""
-    app = IDMGUIApp(tk_root)
+    app = JPDApp(tk_root)
     for i in range(5):
         app.queue.add_task(f"https://example.com/file{i}.zip", f"file{i}.zip")
     app._tick_ui()
@@ -427,7 +427,7 @@ def test_tray_minimize_restore_and_navbar_spam(tk_root):
 
 def test_sidebar_shows_zero_badge_when_empty(tk_root):
     """Verify sidebar items still display a '0' badge when count is 0 (and after returning to 0)."""
-    app = IDMGUIApp(tk_root)
+    app = JPDApp(tk_root)
     app._tick_ui()
 
     # Empty items should display "0" and stay packed

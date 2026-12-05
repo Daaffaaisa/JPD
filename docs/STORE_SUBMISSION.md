@@ -112,7 +112,7 @@ Jalankan langkah berikut setelah memasang **Mozilla Firefox** dan **Opera** di W
 
 1. **Verifikasi Registri & Manifest Lokal:**
    ```powershell
-   cd "f:\Antigravity Project\REA\idm_clone"
+   cd <repo-root>
    .\.venv\Scripts\python.exe scripts\register_extension.py --verify
    ```
    Pastikan `HKCU\Software\Google\Chrome\NativeMessagingHosts\com.justpressdownload.host` (dibaca Opera) dan `HKCU\Software\Mozilla\NativeMessagingHosts\com.justpressdownload.host` (dibaca Firefox) mengarah ke berkas manifest yang ada dan valid.

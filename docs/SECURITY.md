@@ -53,8 +53,8 @@ Untuk mencegah server palsu di `19900` mencuri `Cookie` maupun `X-JPD-Token`:
 - **Satu Sumber Kebenaran (`manifests/extension_allowlist.json`):**
   - ID Chromium tetap: `kajaphghkilckiohejdgmogjkhamomnb` (diturunkan secara deterministik dari kunci publik RSA 2048-bit `"key"` di `extension/manifest.json`).
   - ID Add-on Firefox: `justpressdownload@extensions.org`.
-  - Seluruh komponen (`scripts/register_extension.py`, `src/idm_server/server.py`, dan `src/idm_core/extension_allowlist.py`) membaca berkas tunggal ini; tidak ada duplikasi konstanta ID di kode.
-- **Identifikasi Rantai Proses Induk (`src/idm_core/browser_ident.py`):**
+  - Seluruh komponen (`scripts/register_extension.py`, `src/jpd_server/server.py`, dan `src/jpd_core/extension_allowlist.py`) membaca berkas tunggal ini; tidak ada duplikasi konstanta ID di kode.
+- **Identifikasi Rantai Proses Induk (`src/jpd_core/browser_ident.py`):**
   - Saat browser menjalankan `JustPressDownloadHost.exe` / `host_app.py`, host menelusuri pohon proses induk Windows (`CreateToolhelp32Snapshot` + `QueryFullProcessImageNameW`), melewati pembungkus konsol transparan (`cmd.exe`, `conhost.exe`), dan mengklasifikasikan biner browser pemanggil (`chrome`, `edge`, `brave`, `opera`, `firefox`, `other_chromium`, atau `unknown`).
   - Token yang diterbitkan berbentuk `v1.<browser>.<ts_hex>.<mac>`. Bila pengguna mematikan chip browser terkait di `Settings -> General -> Browser Integration`, baik `host_app.py` maupun `LocalDownloadServer` langsung menolak permintaan dari browser tersebut secara *real-time*.
 
@@ -62,7 +62,7 @@ Untuk mencegah server palsu di `19900` mencuri `Cookie` maupun `X-JPD-Token`:
 
 ## 4. Perlindungan Sistem Berkas, Protokol `justpressdownload://`, & Pembersihan Log
 
-1. **Sanitasi Nama Berkas & Anti-TOCTOU Junction (`src/idm_core/security.py`):**
+1. **Sanitasi Nama Berkas & Anti-TOCTOU Junction (`src/jpd_core/security.py`):**
    - Semua pintu masuk (`/api/download`, broker Native Messaging, protokol `justpressdownload://`, CLI, dan impor daftar) memakai modul sanitasi tunggal: membuang pemisah direktori, karakter kontrol/bidi Unicode, nama cadangan DOS (`CON`, `PRN`, `AUX`, `NUL`, `COM1..9`, `LPT1..9`), titik/spasi ekor, dan aliran NTFS ADS (`:stream`).
    - Direktori tujuan hanya berasal dari 7 kategori kanonik aplikasi (`validate_client_category`).
    - Sebelum berkas dibuat **dan sesudah** berkas dibuka (`verify_open_file_handle` via `os.path.realpath` pada handle/path terbuka), aplikasi memverifikasi bahwa target nyata tidak melompat keluar dari folder kategori melalui *NTFS junction* atau *symlink*.
@@ -82,7 +82,7 @@ Untuk mencegah server palsu di `19900` mencuri `Cookie` maupun `X-JPD-Token`:
 - **Versi Ekstensi Saat Ini:** **`1.3.0`** (`extension/manifest.json`)
 - **ID Ekstensi Tetap (Wajib Cocok):** **`kajaphghkilckiohejdgmogjkhamomnb`**
 - **Folder Sumber Unpacked (Full Edition dengan Tombol Video Mengambang YouTube):**
-  `F:\Antigravity Project\REA\idm_clone\extension`
+  `<repo>\dist\extension-chromium`
 
 > **PENTING — Mengapa Harus *Remove* Lalu *Load unpacked* Satu Kali:**
 > Bila profil browser sebelumnya memuat ekstensi *unpacked* lama (sebelum kunci `"key"` ditambahkan ke `manifest.json`), menekan tombol **Reload (`⟳`) saja akan tetap mempertahankan ID acak lama** berbasis hash path folder sehingga ditolak `403` oleh allowlist server IPC. Lakukan **Remove -> Load unpacked** satu kali per browser agar browser mengadopsi ID tetap `kajaphghkilckiohejdgmogjkhamomnb`.
@@ -91,21 +91,21 @@ Untuk mencegah server palsu di `19900` mencuri `Cookie` maupun `X-JPD-Token`:
 1. Buka tab baru dan ketik `chrome://extensions` lalu tekan **Enter**.
 2. Pastikan sakelar **Developer mode** (*Mode pengembang*) di pojok kanan atas dalam keadaan **Aktif (ON)**.
 3. Bila kartu **Just Press Download** versi lama sudah ada dan ID-nya **bukan** `kajaphghkilckiohejdgmogjkhamomnb`, klik **Remove** (*Hapus*) dan konfirmasi. *(Bila ID-nya sudah `kajaphghkilckiohejdgmogjkhamomnb`, cukup klik ikon **Reload `⟳`** pada kartu tersebut dan lompat ke langkah 5).*
-4. Klik tombol **Load unpacked** (*Muat yang belum dikemas*) di kiri atas, lalu pilih folder `F:\Antigravity Project\REA\idm_clone\extension`.
+4. Klik tombol **Load unpacked** (*Muat yang belum dikemas*) di kiri atas, lalu pilih folder `<repo>\dist\extension-chromium`.
 5. Pastikan kartu menampilkan **Just Press Download `1.3.0`** dengan `ID: kajaphghkilckiohejdgmogjkhamomnb`, lalu klik ikon popup ekstensi di toolbar dan pastikan berstatus hijau **Connected to Desktop App**.
 
 ### B. Microsoft Edge
 1. Buka tab baru dan ketik `edge://extensions` lalu tekan **Enter**.
 2. Aktifkan sakelar **Developer mode** (*Mode pengembang*) pada panel kiri (atau kanan atas).
 3. Bila **Just Press Download** versi lama sudah terpasang dengan ID selain `kajaphghkilckiohejdgmogjkhamomnb`, klik **Remove** (*Hapus*) dan konfirmasi. *(Bila ID-nya sudah `kajaphghkilckiohejdgmogjkhamomnb`, cukup klik **Reload**).*
-4. Klik tombol **Load unpacked** (*Muat yang tidak dikemas*), lalu pilih folder `F:\Antigravity Project\REA\idm_clone\extension`.
+4. Klik tombol **Load unpacked** (*Muat yang tidak dikemas*), lalu pilih folder `<repo>\dist\extension-chromium`.
 5. Pastikan kartu menampilkan versi **`1.3.0`** dan `ID: kajaphghkilckiohejdgmogjkhamomnb`, lalu buka popup ekstensi untuk memastikan status **Connected to Desktop App**.
 
 ### C. Brave Browser
 1. Buka tab baru dan ketik `brave://extensions` lalu tekan **Enter**.
 2. Aktifkan sakelar **Developer mode** di pojok kanan atas.
 3. Bila kartu **Just Press Download** lama memiliki ID selain `kajaphghkilckiohejdgmogjkhamomnb`, klik **Remove** lalu konfirmasi. *(Bila ID-nya sudah `kajaphghkilckiohejdgmogjkhamomnb`, cukup klik ikon **Reload `⟳`**).*
-4. Klik **Load unpacked** di kiri atas dan pilih folder `F:\Antigravity Project\REA\idm_clone\extension`.
+4. Klik **Load unpacked** di kiri atas dan pilih folder `<repo>\dist\extension-chromium`.
 5. Pastikan kartu menampilkan versi **`1.3.0`** dan `ID: kajaphghkilckiohejdgmogjkhamomnb`, lalu buka popup ekstensi untuk memastikan status **Connected to Desktop App** dan tombol unduh video mengambang tampil saat membuka halaman tonton YouTube.
 
 ---

@@ -1,6 +1,6 @@
 import pytest
 from unittest.mock import patch, MagicMock
-from idm_clone.cli import build_parser, run_cli
+from jpd_cli.cli import build_parser, run_cli
 
 
 def test_cli_parser_download_arguments():
@@ -27,7 +27,7 @@ def test_cli_parser_broker_arguments():
 
 
 @pytest.mark.unit_stub
-@patch("idm_clone.cli.DownloadEngine")
+@patch("jpd_cli.cli.DownloadEngine")
 def test_run_cli_download_command(mock_engine_cls):
     """E2E pair: BELUM."""
     mock_instance = MagicMock()

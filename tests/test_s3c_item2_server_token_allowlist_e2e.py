@@ -28,10 +28,10 @@ from typing import Any
 import pytest
 import requests
 
-from idm_broker.broker import NativeMessageBroker
-from idm_gui.settings import settings
-from idm_scheduler.queue import DownloadQueue
-from idm_server.server import LocalDownloadServer
+from jpd_broker.broker import NativeMessageBroker
+from jpd_gui.settings import settings
+from jpd_scheduler.queue import DownloadQueue
+from jpd_server.server import LocalDownloadServer
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXPECTED_CHROMIUM_EXT_ID = "kajaphghkilckiohejdgmogjkhamomnb"
@@ -344,7 +344,7 @@ def test_s3c2_attack3_token_required_and_status_strips_query_and_userinfo(tmp_pa
         assert "Access-Control-Allow-Origin" not in r_ping.headers
 
         # 5. Authenticated /api/status strips query string, fragment, userinfo, and local paths!
-        from idm_core.browser_ident import issue_ipc_token
+        from jpd_core.browser_ident import issue_ipc_token
 
         tok = issue_ipc_token("chrome")
         r_stat_ok = requests.get(
@@ -423,7 +423,7 @@ def test_s3c2_attack5_single_source_allowlist_and_manifest_hygiene(tmp_path, mon
     assert "key" in ext_manifest and len(ext_manifest["key"]) > 200
 
     # 3. Server origin + token cross-validation (Chromium allowlist vs Firefox random UUID + token)
-    from idm_core.browser_ident import issue_ipc_token
+    from jpd_core.browser_ident import issue_ipc_token
 
     chrome_tok = issue_ipc_token("chrome")
     firefox_tok = issue_ipc_token("firefox")
@@ -538,7 +538,7 @@ def test_s3c2_attack7_parent_process_browser_identification_and_per_browser_chip
     for cat in ("Umum", "Video", "Musik", "Gambar", "Program", "Dokumen", "Berkas Terkompresi"):
         settings.set_category_path(cat, str(dl_dir))
 
-    from idm_core.browser_ident import classify_process_chain, issue_ipc_token
+    from jpd_core.browser_ident import classify_process_chain, issue_ipc_token
 
     # 1. Process-chain classification (direct + launcher hop + fallback)
     assert classify_process_chain([r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe"]) == "brave"

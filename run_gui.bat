@@ -8,7 +8,7 @@ if exist "JustPressDownload.exe" (
 )
 
 echo Starting JustPressDownload (JPD) GUI...
-uv run idm-gui
+uv run jpd-gui
 if %ERRORLEVEL% NEQ 0 (
     echo.
     echo Failed to start JustPressDownload (JPD) GUI.

@@ -3,7 +3,7 @@ import json
 import struct
 import pytest
 
-from idm_broker.broker import NativeMessageBroker
+from jpd_broker.broker import NativeMessageBroker
 
 
 def test_native_messaging_read_and_write():
@@ -73,7 +73,7 @@ def test_main_app_native_messaging_handling(monkeypatch):
         def __init__(self, stream):
             self.buffer = FakeBuffer(stream)
 
-    from idm_core.extension_allowlist import get_allowed_chromium_origins
+    from jpd_core.extension_allowlist import get_allowed_chromium_origins
 
     monkeypatch.setattr(sys, "argv", ["main_app.py", get_allowed_chromium_origins(trailing_slash=True)[0]])
     monkeypatch.setattr(sys, "stdin", FakeStream(fake_stdin))
@@ -131,7 +131,7 @@ def test_host_app_native_messaging_handling(monkeypatch):
         def __init__(self, stream):
             self.buffer = FakeBuffer(stream)
 
-    from idm_core.extension_allowlist import get_allowed_chromium_origins
+    from jpd_core.extension_allowlist import get_allowed_chromium_origins
 
     monkeypatch.setattr(sys, "argv", ["host_app.py", get_allowed_chromium_origins(trailing_slash=True)[0]])
     monkeypatch.setattr(sys, "stdin", FakeStream(fake_stdin))

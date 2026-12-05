@@ -14,7 +14,7 @@ import pytest
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../src")))
 
-from idm_gui.theme import (
+from jpd_gui.theme import (
     THEME,
     RADIUS_XS,
     RADIUS_SM,
@@ -30,7 +30,7 @@ from idm_gui.theme import (
     scale_px,
     RoundedButton,
 )
-from idm_gui.app import (
+from jpd_gui.app import (
     _CanvasTextAdapter,
     TactileCard,
 )

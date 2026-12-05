@@ -4,9 +4,9 @@ Daftar fitur/kontrol UI yang teridentifikasi selama audit Tahap F-1 dan sengaja 
 
 ## 1. Dialog `New download` (`DownloadInfoDialog`)
 - **Description (`desc_entry` / *"Add a description (optional)"*)** — Status: **Hanya UI / belum terhubung (disembunyikan)**
-  - Kode widget dipertahankan di `src/idm_gui/dialogs.py`, namun tidak ditampilkan sampai `DownloadTask`, `tasks.json`, dan panel `Details` mendukung penyimpanan & tampilan deskripsi berkas.
+  - Kode widget dipertahankan di `src/jpd_gui/dialogs.py`, namun tidak ditampilkan sampai `DownloadTask`, `tasks.json`, dan panel `Details` mendukung penyimpanan & tampilan deskripsi berkas.
 - **Tombol `+` Kategori (`btn_add_cat`)** — Status: **Tidak tersimpan permanen / tidak terhubung ke sidebar & daftar (disembunyikan)**
-  - Saat ini hanya menambahkan item ke daftar dropdown dialog aktif dan mengarahkan lokasi simpan satu kali ke `Downloads/<NamaBaru>`. Sidebar & daftar tugas selalu mengelompokkan kategori secara otomatis berdasarkan ekstensi/URL lewat `IDMGUIApp._detect_category` (7 kategori baku) dan dialog baru memuat ulang `CATEGORY_KEYS`. Perlu sistem kategori kustom persisten di `SettingsManager` + sidebar sebelum ditampilkan kembali.
+  - Saat ini hanya menambahkan item ke daftar dropdown dialog aktif dan mengarahkan lokasi simpan satu kali ke `Downloads/<NamaBaru>`. Sidebar & daftar tugas selalu mengelompokkan kategori secara otomatis berdasarkan ekstensi/URL lewat `JPDApp._detect_category` (7 kategori baku) dan dialog baru memuat ulang `CATEGORY_KEYS`. Perlu sistem kategori kustom persisten di `SettingsManager` + sidebar sebelum ditampilkan kembali.
 
 ## 2. Dialog `Download progress` (`DownloadProgressDialog` — Tab *When done* & Limiter)
 - **Disconnect internet (`cb_disconnect_var`)** — Status: **Belum diimplementasikan (disembunyikan di F-1c)**
@@ -68,4 +68,4 @@ Seluruh kontrol utama di `OptionsDialog` (Tab *General*, *File Types*, *Save To*
       --path screenshots/jpd_exe_running.png
     ```
 - **Dialog `About` — Penampil Lisensi Pihak Ketiga (`THIRD_PARTY_NOTICES.txt`)** — Status: **Terjadwal bersama finalisasi nama produk**
-  - Tambahkan tombol/tab *"Third-Party Notices / Lisensi Pihak Ketiga"* pada dialog `About` (`IDMGUIApp._show_about`) yang membuka penampil teks `THIRD_PARTY_NOTICES.txt` secara *read-only* beserta versi aplikasi, versi `yt-dlp`, dan status `ffmpeg`.
+  - Tambahkan tombol/tab *"Third-Party Notices / Lisensi Pihak Ketiga"* pada dialog `About` (`JPDApp._show_about`) yang membuka penampil teks `THIRD_PARTY_NOTICES.txt` secara *read-only* beserta versi aplikasi, versi `yt-dlp`, dan status `ffmpeg`.

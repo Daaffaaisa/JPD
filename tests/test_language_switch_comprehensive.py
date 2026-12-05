@@ -3,7 +3,7 @@ import tkinter as tk
 from unittest.mock import MagicMock
 import pytest
 
-from idm_gui.i18n import (
+from jpd_gui.i18n import (
     tr,
     get_current_lang,
     format_size_id,
@@ -12,9 +12,9 @@ from idm_gui.i18n import (
     get_canonical_category_key,
     CATEGORY_KEYS,
 )
-from idm_gui.settings import SettingsManager
-from idm_gui.app import IDMGUIApp
-from idm_gui.dialogs import (
+from jpd_gui.settings import SettingsManager
+from jpd_gui.app import JPDApp
+from jpd_gui.dialogs import (
     DownloadInfoDialog,
     DownloadProgressDialog,
     OptionsDialog,
@@ -70,7 +70,7 @@ def test_i18n_formatters_and_category_helpers():
 @pytest.mark.unit_stub
 def test_main_window_full_language_switching(tk_root):
     """E2E pair: tests/test_app_options_e2e.py::test_e2e_language_switch_id_to_en_and_en_to_id_via_real_settings_save."""
-    app = IDMGUIApp(tk_root)
+    app = JPDApp(tk_root)
 
     # Switch to English
     app.set_language("en")
@@ -161,7 +161,7 @@ def test_main_window_full_language_switching(tk_root):
 @pytest.mark.unit_stub
 def test_download_info_dialog_language(tk_root):
     """E2E pair: tests/test_app_options_e2e.py::test_e2e_open_progress_queued_complete_and_new_dialogs_follow_language_save."""
-    from idm_gui.settings import settings
+    from jpd_gui.settings import settings
 
     # Test in English
     settings.set_language("en")
@@ -201,7 +201,7 @@ def test_download_info_dialog_language(tk_root):
 @pytest.mark.unit_stub
 def test_download_progress_dialog_language(tk_root):
     """E2E pair: tests/test_app_options_e2e.py::test_e2e_open_progress_queued_complete_and_new_dialogs_follow_language_save."""
-    from idm_gui.settings import settings
+    from jpd_gui.settings import settings
 
     # Test in English
     settings.set_language("en")
@@ -245,7 +245,7 @@ def test_download_progress_dialog_language(tk_root):
 @pytest.mark.unit_stub
 def test_options_dialog_full_language_and_live_sync(tk_root):
     """E2E pair: tests/test_app_options_e2e.py::test_e2e_language_switch_id_to_en_and_en_to_id_via_real_settings_save."""
-    from idm_gui.settings import settings
+    from jpd_gui.settings import settings
 
     # Set to English and verify S2 Settings labels and Cancel discards changes
     settings.set_language("en")

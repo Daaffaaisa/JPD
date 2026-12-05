@@ -2,7 +2,7 @@ import os
 import tempfile
 import pytest
 
-from idm_gui.settings import SettingsManager
+from jpd_gui.settings import SettingsManager
 
 
 def test_settings_manager_defaults():
@@ -37,7 +37,7 @@ def test_settings_manager_max_connections():
         cfg_file = os.path.join(tmpdir, "test_settings.json")
         sm = SettingsManager(config_path=cfg_file)
 
-        # Default max connections (8, matching IDM standard)
+        # Default max connections (8)
         assert sm.get_max_connections() == 8
 
         # Set to 32

@@ -3,7 +3,7 @@ import tkinter as tk
 from unittest.mock import MagicMock
 import pytest
 
-from idm_gui.app import format_bytes, IDMGUIApp
+from jpd_gui.app import format_bytes, JPDApp
 
 
 def test_format_bytes():
@@ -19,7 +19,7 @@ def test_gui_app_initialization():
     root.withdraw()
     after_spy = MagicMock(wraps=root.after)
     root.after = after_spy  # type: ignore[method-assign]
-    app = IDMGUIApp(root)
+    app = JPDApp(root)
     try:
         assert app.root is root
         assert app.queue is not None

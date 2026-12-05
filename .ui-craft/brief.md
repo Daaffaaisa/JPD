@@ -1,6 +1,6 @@
-# Design Brief — IDM Clone
+# Design Brief — Just Press Download
 
-Durable design context for IDM Clone desktop GUI (Tkinter Win32) and browser WebExtension.
+Durable design context for Just Press Download desktop GUI (Tkinter Win32) and browser WebExtension.
 
 ---
 

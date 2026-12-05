@@ -2,10 +2,10 @@ import os
 import pytest
 import tkinter as tk
 from unittest.mock import MagicMock
-from idm_gui.dialogs import DownloadCompleteDialog, OptionsDialog
-from idm_gui.dialog_widgets import modal_surface_palette
-from idm_gui.i18n import settings
-from idm_gui.theme import THEME
+from jpd_gui.dialogs import DownloadCompleteDialog, OptionsDialog
+from jpd_gui.dialog_widgets import modal_surface_palette
+from jpd_gui.i18n import settings
+from jpd_gui.theme import THEME
 
 
 @pytest.fixture(scope="module")
@@ -42,8 +42,8 @@ def test_download_complete_dialog_modern_ui(tk_root):
 
 
 def test_options_dialog_theme_tokens_and_notebook(tk_root):
-    from idm_gui.dialog_widgets import GlassSegmentedTabButton, GlassSegmentedSelector
-    from idm_gui.i18n import CATEGORY_KEYS
+    from jpd_gui.dialog_widgets import GlassSegmentedTabButton, GlassSegmentedSelector
+    from jpd_gui.i18n import CATEGORY_KEYS
 
     dlg = OptionsDialog(parent=tk_root)
     try:

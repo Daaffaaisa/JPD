@@ -14,11 +14,11 @@ SRC_DIR = os.path.join(ROOT_DIR, "src")
 if SRC_DIR not in sys.path:
     sys.path.insert(0, SRC_DIR)
 
-from idm_gui.app import IDMGUIApp
-from idm_gui.glass_table import GlassTableView
-from idm_gui.settings import settings
-from idm_gui.theme import AmbientMeshEngine, GLASS_FILL_RGBA, TABLE_SURFACE_RGBA
-from idm_scheduler.queue import TaskStatus
+from jpd_gui.app import JPDApp
+from jpd_gui.glass_table import GlassTableView
+from jpd_gui.settings import settings
+from jpd_gui.theme import AmbientMeshEngine, GLASS_FILL_RGBA, TABLE_SURFACE_RGBA
+from jpd_scheduler.queue import TaskStatus
 
 
 def _create_isolated_app(geom: str = "1280x800+30+30", tk_scaling: float | None = None):
@@ -35,7 +35,7 @@ def _create_isolated_app(geom: str = "1280x800+30+30", tk_scaling: float | None 
     if tk_scaling is not None:
         root.tk.call("tk", "scaling", tk_scaling)
     root.geometry(geom)
-    app = IDMGUIApp(root)
+    app = JPDApp(root)
     app.set_language("en")
     root.deiconify()
     root.state("normal")
@@ -358,7 +358,7 @@ def _capture_client_printwindow(root: tk.Tk):
     return full_img.crop((cx, cy, min(w, cx + cw), min(h, cy + ch)))
 
 
-def _populate_deterministic_tasks(app: IDMGUIApp):
+def _populate_deterministic_tasks(app: JPDApp):
     from collections import deque
 
     specs = [
@@ -682,7 +682,7 @@ def _widget_bbox_rel(widget: tk.Widget, root: tk.Tk) -> tuple[int, int, int, int
     return (max(0, wx1), max(0, wy1), max(1, wx2), max(1, wy2))
 
 
-def _measure_overlay_vs_settled_areas(root: tk.Tk, app: IDMGUIApp) -> tuple[dict[str, float], Any, Any]:
+def _measure_overlay_vs_settled_areas(root: tk.Tk, app: JPDApp) -> tuple[dict[str, float], Any, Any]:
     """Captures settled UI vs forced-active Option B overlay at the exact same window size
     and returns per-area changed_pct plus full settled/overlay PrintWindow images."""
     # Freeze 1s sampler & task timestamps so no async _tick_ui mutates state between captures
@@ -731,7 +731,7 @@ def _measure_overlay_vs_settled_areas(root: tk.Tk, app: IDMGUIApp) -> tuple[dict
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Win32 PrintWindow pixel parity test")
 def test_overlay_parity_sizes_and_dpis():
-    import idm_gui.theme as theme_mod
+    import jpd_gui.theme as theme_mod
     from collections import deque
 
     orig_dpi = theme_mod.get_window_dpi
@@ -1091,7 +1091,7 @@ def test_overlay_inherits_glass_table_cell_renderer():
 def test_overlay_parity_details_sizes_and_dpis():
     """Verifies resize-overlay pixel parity with Details panel (single/multi/hidden)
     across 1280x800, 1040x650, and 840x500 at 100%, 125%, and 150% DPI."""
-    import idm_gui.theme as theme_mod
+    import jpd_gui.theme as theme_mod
     from collections import deque
 
     orig_dpi = theme_mod.get_window_dpi

@@ -16,8 +16,8 @@ import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 import tkinter.font as tkfont
 
-from idm_core.engine import DownloadEngine, DownloadResult
-from idm_core.security import (
+from jpd_core.engine import DownloadEngine, DownloadResult
+from jpd_core.security import (
     DANGEROUS_EXEC_EXTS,
     DOCUMENT_OR_MEDIA_DECOY_EXTS,
     RISKY_SCRIPT_OR_SHORTCUT_EXTS,
@@ -35,9 +35,9 @@ from idm_core.security import (
     verify_directory_not_reparse,
     verify_existing_file_in_dir,
 )
-from idm_scheduler.queue import DownloadQueue, DownloadTask, TaskStatus
-from idm_server.server import LocalDownloadServer
-from idm_gui.dialogs import (
+from jpd_scheduler.queue import DownloadQueue, DownloadTask, TaskStatus
+from jpd_server.server import LocalDownloadServer
+from jpd_gui.dialogs import (
     AddUrlDialog,
     DownloadInfoDialog,
     DialogAction,
@@ -45,8 +45,8 @@ from idm_gui.dialogs import (
     DownloadCompleteDialog,
     OptionsDialog,
 )
-from idm_gui.settings import settings
-from idm_gui.i18n import (
+from jpd_gui.settings import settings
+from jpd_gui.i18n import (
     tr,
     get_current_lang,
     format_size_id,
@@ -54,8 +54,8 @@ from idm_gui.i18n import (
     get_category_display_name,
     get_canonical_category_key,
 )
-from idm_gui.glass_table import GlassTableView
-from idm_gui.theme import (
+from jpd_gui.glass_table import GlassTableView
+from jpd_gui.theme import (
     THEME,
     drain_deferred_tk_gc,
     GLASS_FILL_RGBA,
@@ -98,7 +98,7 @@ from idm_gui.theme import (
     FONT_SMALL,
     FONT_CODE,
 )
-from idm_gui.details_panel import (
+from jpd_gui.details_panel import (
     DETAILS_CENTER_MIN_W,
     DETAILS_DOCK_MIN_WIN_W,
     DETAILS_PANEL_WIDTH,
@@ -1177,7 +1177,7 @@ class TactileCard(tk.Canvas):
         val_text = self.itemcget(self.item_val, "text")
         # We need to measure with the value font
         try:
-            from idm_gui.theme import FONT_DISPLAY
+            from jpd_gui.theme import FONT_DISPLAY
             # Create a temporary font to measure
             import tkinter.font as tkfont
             val_font = tkfont.Font(font=(FONT_DISPLAY, 12, "bold"))
@@ -2821,7 +2821,7 @@ class _SidebarTransitionOverlay:
     runs at 60+ FPS in lockstep with zero HWND unmaps, zero black blinks, and zero right-edge lag.
     """
 
-    def __init__(self, app: "IDMGUIApp"):
+    def __init__(self, app: "JPDApp"):
         self.app = app
         self.canvas = tk.Canvas(app.paned.container, bg=THEME["bg_dark"], highlightthickness=0, bd=0)
         self.active: bool = False
@@ -3473,7 +3473,7 @@ class _WindowResizeOverlay:
 
     def __init__(
         self,
-        app: "IDMGUIApp",
+        app: "JPDApp",
         canvas: Optional[tk.Canvas] = None,
         right_only: bool = False,
         skip_canvas_resize: bool = False,
@@ -5075,7 +5075,7 @@ class _WindowResizeOverlay:
     @classmethod
     def render_scene_into(
         cls,
-        app: "IDMGUIApp",
+        app: "JPDApp",
         target_canvas: tk.Canvas,
         win_w: int,
         win_h: int,
@@ -5117,7 +5117,7 @@ class _WindowResizeOverlay:
 class _DetailsTransitionOverlay:
     """Unified high-FPS compositor for Details panel animations (Docked center-sync + Narrow drawer)."""
 
-    def __init__(self, app: "IDMGUIApp"):
+    def __init__(self, app: "JPDApp"):
         self.app = app
         self.canvas = tk.Canvas(app.root, bg=THEME["bg_dark"], highlightthickness=0, bd=0)
         self.active: bool = False
@@ -5594,7 +5594,7 @@ class _DetailsTransitionOverlay:
 
 
 
-class IDMGUIApp:
+class JPDApp:
     def __init__(self, root: tk.Tk, *, ipc_port: Optional[int] = None):
         self.root = root
         self.root.title(tr("app_name"))
@@ -5990,7 +5990,7 @@ class IDMGUIApp:
         return sanitize_client_filename(title, url=url, category=category)
 
     def _check_file_security(self, filename: str, *, raw_filename: Optional[str] = None) -> tuple[bool, str]:
-        """Evaluates two-tier file security warnings using single-source `idm_core.security`."""
+        """Evaluates two-tier file security warnings using single-source `jpd_core.security`."""
         is_susp, reason_code, params = evaluate_filename_security(filename, raw_filename=raw_filename)
         tier = get_filename_warning_tier(filename, raw_filename=raw_filename)
         if not is_susp or tier == "none":
@@ -7339,7 +7339,7 @@ class IDMGUIApp:
         if not full_n:
             return
         try:
-            from idm_gui.dialog_widgets import modal_surface_palette
+            from jpd_gui.dialog_widgets import modal_surface_palette
             pal = modal_surface_palette()
             pop = tk.Toplevel(self.root)
             pop.wm_overrideredirect(True)
@@ -9128,8 +9128,8 @@ class IDMGUIApp:
                 try:
                     import gc
                     import yt_dlp
-                    from idm_core.engine import _format_resume_pct
-                    from idm_core.stream_fragment import (
+                    from jpd_core.engine import _format_resume_pct
+                    from jpd_core.stream_fragment import (
                         HONEST_FRAGMENT_RESTART_NOTICE,
                         UNRELIABLE_FRAGMENT_REASON,
                         YTDLP_FALLBACK_SEQUENTIAL_NOTICE,
@@ -11822,7 +11822,7 @@ def main():
                     pass
 
     root = tk.Tk()
-    app = IDMGUIApp(root)
+    app = JPDApp(root)
     root.mainloop()
 
 

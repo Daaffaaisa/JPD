@@ -8,9 +8,9 @@ import threading
 
 import pytest
 
-from idm_clone import cli as idm_cli
-from idm_core.browser_ident import get_server_proof_key_hex, issue_ipc_token
-from idm_core.engine import DownloadEngine
+from jpd_cli import cli as jpd_cli_mod
+from jpd_core.browser_ident import get_server_proof_key_hex, issue_ipc_token
+from jpd_core.engine import DownloadEngine
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -161,8 +161,8 @@ def test_s3c5_engine_probe_multipart_redirect_retry_and_urllib3_never_log_secret
     combined_logs = "\n".join(messages) + "\n" + caplog.text
 
     # Sanity check: engine & urllib3 logs actually ran (not muted)
-    assert any("Probe " in m for m in messages), "Expected Probe log record from idm_core.engine"
-    assert any("HTTP GET " in m for m in messages), "Expected HTTP GET log record from idm_core.engine"
+    assert any("Probe " in m for m in messages), "Expected Probe log record from jpd_core.engine"
+    assert any("HTTP GET " in m for m in messages), "Expected HTTP GET log record from jpd_core.engine"
     assert any(rec.name.startswith("urllib3") for rec in caplog.records), "Expected urllib3 debug log record"
 
     for secret in secrets:
@@ -181,7 +181,7 @@ def test_s3c5_ipc_token_headers_protocol_and_cli_never_leak_secrets_to_logs_or_s
     proof_key = get_server_proof_key_hex()
     token_mac_tail = chrome_token.split(".")[-1]
 
-    test_logger = logging.getLogger("idm_gui.test_s3c5_probe")
+    test_logger = logging.getLogger("jpd_gui.test_s3c5_probe")
 
     try:
         caplog.set_level(logging.DEBUG, logger="urllib3")
@@ -193,7 +193,7 @@ def test_s3c5_ipc_token_headers_protocol_and_cli_never_leak_secrets_to_logs_or_s
                 "justpressdownload://download?url=https%3A%2F%2Fcdn.example.com%2Fpriv.mp4%3Fsig%3DPROTO_SIG_SECRET_202",
             )
             cli_url = f"http://127.0.0.1:{port}/signed/payload.bin?cli_secret=CLI_QUERY_SECRET_303"
-            rc = idm_cli.handle_download(cli_url, str(tmp_path / "cli_out.bin"), parts=1)
+            rc = jpd_cli_mod.handle_download(cli_url, str(tmp_path / "cli_out.bin"), parts=1)
             assert rc == 0
     finally:
         srv.shutdown()

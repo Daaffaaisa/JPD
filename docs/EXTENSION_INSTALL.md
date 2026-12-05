@@ -33,7 +33,7 @@ Ekstensi **JPD Integration Module (`v1.3.0`)** dibangun dari satu basis kode (`e
 
 ## 2. Membangun Paket Ekstensi (2×2 Target + ZIP Siap Unggah)
 
-Jalankan perintah berikut dari root repositori `idm_clone`:
+Jalankan perintah berikut dari root repositori:
 
 ```powershell
 .\.venv\Scripts\python.exe scripts\build_extensions.py

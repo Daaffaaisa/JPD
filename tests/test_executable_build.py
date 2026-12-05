@@ -4,7 +4,7 @@ import sys
 
 import pytest
 
-from idm_gui.settings import (
+from jpd_gui.settings import (
     APP_EXECUTABLE_NAME,
     APP_RUN_NAME,
     HOST_EXECUTABLE_NAME,
@@ -37,7 +37,7 @@ def test_main_app_entrypoint_exists():
     assert os.path.exists(entry_path)
     with open(entry_path, "r", encoding="utf-8") as f:
         content = f.read()
-    assert "from idm_gui.app import main" in content
+    assert "from jpd_gui.app import main" in content
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows HKCU registry check")

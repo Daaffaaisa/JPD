@@ -2,7 +2,7 @@ import os
 import tkinter as tk
 import pytest
 
-from idm_gui.dialogs import DownloadInfoDialog, DialogAction, format_size_id
+from jpd_gui.dialogs import DownloadInfoDialog, DialogAction, format_size_id
 
 
 @pytest.fixture(scope="module")
@@ -46,7 +46,7 @@ def test_download_info_dialog_ui(tk_root):
 
 
 def test_download_info_dialog_remember_category_path(tk_root):
-    from idm_gui.settings import settings
+    from jpd_gui.settings import settings
 
     custom_dir = os.path.join(os.path.expanduser("~"), "Downloads", "CustomMovieFolder")
     custom_target = os.path.join(custom_dir, "my_movie.mp4")
@@ -81,7 +81,7 @@ def test_download_info_dialog_remember_category_path(tk_root):
 
 
 def test_download_info_dialog_browse_folder_button(tk_root, monkeypatch):
-    from idm_gui.settings import settings
+    from jpd_gui.settings import settings
     from tkinter import filedialog
 
     browsed_dir = os.path.join(os.path.expanduser("~"), "Downloads", "BrowsedFolderTest")
@@ -114,7 +114,7 @@ def test_download_info_dialog_browse_folder_button(tk_root, monkeypatch):
 @pytest.mark.unit_stub
 def test_download_info_dialog_cancel_calls_callback(tk_root):
     """E2E pair: tests/test_app_options_e2e.py::test_e2e_cancel_from_new_download_leaves_clean_queue_and_disk."""
-    from idm_gui.dialogs import DownloadInfoDialog, DialogAction
+    from jpd_gui.dialogs import DownloadInfoDialog, DialogAction
 
     actions_received = []
 
@@ -137,7 +137,7 @@ def test_download_info_dialog_cancel_calls_callback(tk_root):
 
 
 def test_uncheck_remember_path_does_not_save_to_settings(tk_root, monkeypatch):
-    from idm_gui.settings import settings
+    from jpd_gui.settings import settings
     from tkinter import filedialog
 
     # Reset any cached entry for 'Umum'
@@ -216,7 +216,7 @@ def test_download_info_dialog_probing_state_and_update(tk_root):
 
 
 def test_download_info_dialog_connection_label_reflects_settings(tk_root):
-    from idm_gui.settings import settings
+    from jpd_gui.settings import settings
     orig = settings.get_max_connections()
     try:
         settings.set_max_connections(16)

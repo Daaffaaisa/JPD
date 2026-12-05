@@ -10,7 +10,7 @@ import tkinter as tk
 import weakref
 import _thread
 import pytest
-from idm_gui.settings import settings
+from jpd_gui.settings import settings
 
 _RANDOM_ORDER_SEED: int | None = None
 
@@ -172,7 +172,7 @@ def isolate_test_settings(monkeypatch, tmp_path):
     """
     pre_existing: set[int] = {id(w) for w in list(_LIVE_TK_WINDOWS)}
 
-    from idm_gui.theme import AmbientMeshEngine, drain_deferred_tk_gc
+    from jpd_gui.theme import AmbientMeshEngine, drain_deferred_tk_gc
 
     monkeypatch.setenv("JPD_IPC_PORT", str(_alloc_free_loopback_port()))
     test_appdata = tmp_path / "_isolated_localappdata"

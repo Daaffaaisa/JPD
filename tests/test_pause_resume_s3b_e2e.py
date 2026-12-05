@@ -1,6 +1,6 @@
 """Real-application E2E tests for Stage S3b Pause/Resume, Range/If-Range validation, persistence, and crash recovery.
 
-Every E2E test uses a real IDMGUIApp and a real local ThreadingHTTPServer (no stubbing DownloadEngine)
+Every E2E test uses a real JPDApp and a real local ThreadingHTTPServer (no stubbing DownloadEngine)
 with payloads >= 30 MiB (32 MiB = 33,554,432 bytes) and verifies SHA-256 hashes, bytes sent, and live thread cleanup.
 """
 from __future__ import annotations
@@ -20,11 +20,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from idm_gui.app import IDMGUIApp
-from idm_gui.details_panel import build_details_snapshot
-from idm_gui.settings import settings
-from idm_gui.theme import AmbientMeshEngine
-from idm_scheduler.queue import DownloadQueue, TaskStatus
+from jpd_gui.app import JPDApp
+from jpd_gui.details_panel import build_details_snapshot
+from jpd_gui.settings import settings
+from jpd_gui.theme import AmbientMeshEngine
+from jpd_scheduler.queue import DownloadQueue, TaskStatus
 
 PAYLOAD_32MIB = (b"JPD-S3B-32MIB-PATTERN-0123456789ABCDEF\n" * 27000)[: 1024 * 1024] * 32
 assert len(PAYLOAD_32MIB) == 32 * 1024 * 1024
@@ -205,7 +205,7 @@ def _start_s3b_server(state: _MutableHTTPState):
     return srv, th
 
 
-def _create_app(tmp_dir: str, max_conns: int = 8, lang: str = "en") -> tuple[tk.Tk, IDMGUIApp]:
+def _create_app(tmp_dir: str, max_conns: int = 8, lang: str = "en") -> tuple[tk.Tk, JPDApp]:
     settings.set_language(lang)
     settings.set_max_connections(max_conns)
     settings.set_show_complete_dialog(False)
@@ -214,13 +214,13 @@ def _create_app(tmp_dir: str, max_conns: int = 8, lang: str = "en") -> tuple[tk.
     settings.set_category_path("Umum", tmp_dir)
     root = tk.Tk()
     root.geometry("1120x680+40+40")
-    app = IDMGUIApp(root)
+    app = JPDApp(root)
     app.root.deiconify()
     app.root.update()
     return root, app
 
 
-def _destroy_app(root: tk.Tk, app: IDMGUIApp):
+def _destroy_app(root: tk.Tk, app: JPDApp):
     try:
         app.quit_app()
     except Exception:
@@ -237,7 +237,7 @@ def _destroy_app(root: tk.Tk, app: IDMGUIApp):
         pass
 
 
-def _pump_until(app: IDMGUIApp, pred, timeout_s: float = 20.0, step_s: float = 0.015) -> bool:
+def _pump_until(app: JPDApp, pred, timeout_s: float = 20.0, step_s: float = 0.015) -> bool:
     deadline = time.perf_counter() + timeout_s
     while time.perf_counter() < deadline:
         try:
@@ -545,7 +545,7 @@ def test_s3b_e2e_no_range_server_restarts_with_notice_and_completes(tmp_path):
 
 
 def test_s3b_e2e_app_restart_and_crash_part_reconciliation(tmp_path):
-    """(e) App destroyed mid-download restores PAUSED across IDMGUIApp restart, AND hard crash oversized/undersized parts reconcile without corrupting SHA-256."""
+    """(e) App destroyed mid-download restores PAUSED across JPDApp restart, AND hard crash oversized/undersized parts reconcile without corrupting SHA-256."""
     state = _MutableHTTPState(PAYLOAD_32MIB)
     state.chunk_size = 32768
     state.chunk_delay_s = 0.008
@@ -565,7 +565,7 @@ def test_s3b_e2e_app_restart_and_crash_part_reconciliation(tmp_path):
     assert os.path.isfile(tasks_path)
     root2 = tk.Tk()
     root2.geometry("1120x680+40+40")
-    app2 = IDMGUIApp(root2)
+    app2 = JPDApp(root2)
     try:
         app2.root.deiconify()
         app2._tick_ui()
@@ -604,7 +604,7 @@ def test_s3b_e2e_app_restart_and_crash_part_reconciliation(tmp_path):
 
         root3 = tk.Tk()
         root3.geometry("1120x680+40+40")
-        app3 = IDMGUIApp(root3)
+        app3 = JPDApp(root3)
         try:
             app3.root.deiconify()
             app3._tick_ui()
@@ -696,7 +696,7 @@ def test_s3b_e2e_cancel_and_remove_while_paused_plus_orphan_cleanup(tmp_path):
 
     root2 = tk.Tk()
     root2.geometry("1120x680+40+40")
-    app2 = IDMGUIApp(root2)
+    app2 = JPDApp(root2)
     try:
         assert not os.path.exists(orphan_dir)
         assert os.path.isdir(pdir_c)
@@ -882,7 +882,7 @@ def test_s3b_stream_hd_resume_shows_restart_notice(tmp_path, monkeypatch):
             return {"id": "fake"}
 
     import yt_dlp
-    from idm_core.stream_fragment import run_fragment_self_test_once
+    from jpd_core.stream_fragment import run_fragment_self_test_once
 
     run_fragment_self_test_once()
     monkeypatch.setattr(yt_dlp, "YoutubeDL", FakeYDL)

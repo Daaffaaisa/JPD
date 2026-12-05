@@ -2,7 +2,7 @@ import os
 import tempfile
 import pytest
 
-from idm_core.engine import DownloadEngine, DownloadResult
+from jpd_core.engine import DownloadEngine, DownloadResult
 
 
 def test_engine_has_high_throughput_connection_pool():
@@ -18,7 +18,7 @@ def test_engine_direct_range_write_without_temp_merge_32_parts():
 
     with tempfile.TemporaryDirectory() as tmpdir:
         out_file = os.path.join(tmpdir, "direct_write_32.bin")
-        # Download multi-part range using 32 parts like IDM max mode
+        # Download multi-part range using 32 parallel connections
         res = engine.download(
             "https://raw.githubusercontent.com/python/cpython/main/LICENSE",
             out_file,

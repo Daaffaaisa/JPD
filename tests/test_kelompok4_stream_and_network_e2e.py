@@ -28,12 +28,12 @@ from typing import Callable
 
 import pytest
 
-from idm_gui.app import IDMGUIApp
-from idm_gui.details_panel import build_details_snapshot
-from idm_gui.dialogs import DownloadProgressDialog
-from idm_gui.settings import settings
-from idm_gui.theme import AmbientMeshEngine, drain_deferred_tk_gc
-from idm_scheduler.queue import TaskStatus
+from jpd_gui.app import JPDApp
+from jpd_gui.details_panel import build_details_snapshot
+from jpd_gui.dialogs import DownloadProgressDialog
+from jpd_gui.settings import settings
+from jpd_gui.theme import AmbientMeshEngine, drain_deferred_tk_gc
+from jpd_scheduler.queue import TaskStatus
 
 PAYLOAD_2M = (b"JPD-K4-2MIB-NETWORK-DROP-TIMEOUT-BLOCK!\n" * 55000)[: 2 * 1024 * 1024]
 assert len(PAYLOAD_2M) == 2 * 1024 * 1024
@@ -84,7 +84,7 @@ def _create_app(tmp_dir: str, *, max_conns: int = 8, lang: str = "en", geom: str
         settings.set_category_path(cat_key, dl_dir)
     root = tk.Tk()
     root.geometry(geom)
-    app = IDMGUIApp(root)
+    app = JPDApp(root)
     app.apply_language(lang)
     root.deiconify()
     root.state("normal")
@@ -94,7 +94,7 @@ def _create_app(tmp_dir: str, *, max_conns: int = 8, lang: str = "en", geom: str
     return root, app, dl_dir
 
 
-def _destroy_app(root: tk.Tk, app: IDMGUIApp):
+def _destroy_app(root: tk.Tk, app: JPDApp):
     try:
         app._close_resume_notice_popup()
     except Exception:
@@ -137,7 +137,7 @@ def _destroy_app(root: tk.Tk, app: IDMGUIApp):
     drain_deferred_tk_gc()
 
 
-def _pump_until(app: IDMGUIApp, pred: Callable[[], bool], timeout_s: float = 20.0) -> bool:
+def _pump_until(app: JPDApp, pred: Callable[[], bool], timeout_s: float = 20.0) -> bool:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         try:
