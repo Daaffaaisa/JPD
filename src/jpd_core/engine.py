@@ -423,6 +423,65 @@ class _PartRateOrRangeRejectedError(Exception):
     pass
 
 
+class _LiveSpeedLimiter:
+    """Thread-safe shared token-bucket rate limiter supporting live rate changes across 1..N parts."""
+
+    def __init__(self, rate_provider: Callable[[], int]):
+        self._rate_provider = rate_provider
+        self._lock = threading.Lock()
+        self._last_ts = time.monotonic()
+        self._tokens = 0.0
+        self._last_rate = 0
+
+    def current_rate(self) -> int:
+        try:
+            return max(0, int(self._rate_provider() or 0))
+        except Exception:
+            return 0
+
+    def is_active(self) -> bool:
+        return self.current_rate() > 0
+
+    def throttle(self, n_bytes: int, stop_event: Optional[threading.Event] = None) -> bool:
+        """Consumes `n_bytes` from the shared bucket, sleeping in <=60 ms interruptible slices if needed.
+        Returns True if interrupted by `stop_event`, False otherwise."""
+        if n_bytes <= 0:
+            return bool(stop_event and stop_event.is_set())
+        charged = False
+        while True:
+            rate = self.current_rate()
+            if rate <= 0:
+                if charged:
+                    with self._lock:
+                        self._tokens = 0.0
+                        self._last_rate = 0
+                        self._last_ts = time.monotonic()
+                return bool(stop_event and stop_event.is_set())
+            now = time.monotonic()
+            with self._lock:
+                burst = float(max(16384, min(rate // 4, 32768)))
+                if self._last_rate != rate:
+                    self._tokens = max(-burst, min(burst, self._tokens))
+                    self._last_ts = now
+                    self._last_rate = rate
+                else:
+                    elapsed = max(0.0, now - self._last_ts)
+                    self._tokens = min(burst, self._tokens + elapsed * float(rate))
+                    self._last_ts = now
+                if not charged:
+                    self._tokens -= float(n_bytes)
+                    charged = True
+                if self._tokens >= 0.0:
+                    return bool(stop_event and stop_event.is_set())
+                wait_s = (-self._tokens) / float(rate)
+            slice_s = min(wait_s, 0.06)
+            if stop_event is not None:
+                if stop_event.wait(slice_s):
+                    return True
+            else:
+                time.sleep(slice_s)
+
+
 class DownloadEngine:
     """Core download engine supporting parallel chunked downloads via HTTP Range + safe Resume."""
 
@@ -1035,6 +1094,7 @@ class DownloadEngine:
         abort_attempt_event: Optional[threading.Event] = None,
         trusted_dest_real: Optional[str] = None,
         expected_dir_path: Optional[str] = None,
+        speed_limiter: Optional[_LiveSpeedLimiter] = None,
     ) -> int:
         part_len = max(0, end - start + 1)
         fs_pf = _fs_path(part_file)
@@ -1247,7 +1307,15 @@ class DownloadEngine:
                                     break
                                 if len(chunk) > remaining:
                                     chunk = chunk[:remaining]
-                                if speed_limit_bps and speed_limit_bps > 0:
+                                if speed_limiter is not None:
+                                    if speed_limiter.is_active():
+                                        if speed_limiter.throttle(len(chunk), stop_event):
+                                            f.write(chunk)
+                                            cur_written += len(chunk)
+                                            if progress_callback:
+                                                progress_callback(len(chunk))
+                                            return cur_written
+                                elif speed_limit_bps and speed_limit_bps > 0:
                                     delay = min(0.2, len(chunk) / float(speed_limit_bps))
                                     if self._sleep_interruptible(stop_event, delay):
                                         f.write(chunk)
@@ -1259,8 +1327,13 @@ class DownloadEngine:
                                 cur_written += len(chunk)
                                 if progress_callback:
                                     progress_callback(len(chunk))
+                                limit_active = (
+                                    speed_limiter.is_active()
+                                    if speed_limiter is not None
+                                    else bool(speed_limit_bps and speed_limit_bps > 0)
+                                )
                                 if cur_written >= part_len or (stop_event and stop_event.is_set()) or (abort_attempt_event and abort_attempt_event.is_set()):
-                                    if (stop_event and stop_event.is_set()) and not (abort_attempt_event and abort_attempt_event.is_set()) and not (speed_limit_bps and speed_limit_bps > 0) and cur_written < part_len:
+                                    if (stop_event and stop_event.is_set()) and not (abort_attempt_event and abort_attempt_event.is_set()) and not limit_active and cur_written < part_len:
                                         drained = _drain_nonblocking_response_bytes(resp, part_len - cur_written)
                                         if drained:
                                             f.write(drained)
@@ -1356,7 +1429,11 @@ class DownloadEngine:
         max_retries: int = 3,
         backoff_factor: float = 0.3,
         temp_dir: Optional[str] = None,
+        speed_limit_provider: Optional[Callable[[], int]] = None,
     ) -> DownloadResult:
+        live_limiter = _LiveSpeedLimiter(
+            speed_limit_provider if speed_limit_provider is not None else (lambda _bps=int(speed_limit_bps or 0): _bps)
+        )
         abs_out = os.path.abspath(output_path)
         dest_dir = os.path.dirname(abs_out)
         parts_dir = (resume_state or {}).get("parts_dir") or self.part_dir_for_task(
@@ -2056,9 +2133,8 @@ class DownloadEngine:
                                 try:
                                     for chunk in resp.iter_content(chunk_size=16384):
                                         if chunk:
-                                            if speed_limit_bps and speed_limit_bps > 0:
-                                                delay = min(0.2, len(chunk) / float(speed_limit_bps))
-                                                if self._sleep_interruptible(stop_event, delay):
+                                            if live_limiter.is_active():
+                                                if live_limiter.throttle(len(chunk), stop_event):
                                                     f.write(chunk)
                                                     downloaded += len(chunk)
                                                     if progress_callback:
@@ -2479,6 +2555,7 @@ class DownloadEngine:
                                 abort_attempt_event=abort_attempt_event,
                                 trusted_dest_real=trusted_parts_root_real,
                                 expected_dir_path=parts_parent,
+                                speed_limiter=live_limiter,
                             )
                             futures.append((idx, f))
                         if batch_start + batch_size < parts_count:

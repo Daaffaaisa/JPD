@@ -96,3 +96,7 @@ Seluruh kontrol utama di `OptionsDialog` (Tab *General*, *File Types*, *Save To*
   5. **Gerbang Verifikasi CI:** Workflow CI/rilis wajib menjalankan `ffmpeg -version` pada biner yang dibundel dan memverifikasi keluarannya **tidak mengandung `--enable-gpl`** dan **tidak mengandung `--enable-nonfree`**.
   6. **Deteksi Cadangan & Pengaturan Pengguna:** Resolusi runtime memeriksa biner yang dibundel terlebih dahulu, dengan **deteksi `ffmpeg` di `PATH` sebagai cadangan**, serta menyediakan pengaturan di `Settings` bagi pengguna untuk memilih **"Pakai `ffmpeg` saya sendiri"** (*Use my own ffmpeg*).
   7. **Pelaporan Ukuran & Pengujian Stream HD:** Laporkan ukuran artefak rilis `.zip` **sebelum dan sesudah** pembundelan `ffmpeg`, serta jalankan rangkaian tes E2E **Stream HD** menggunakan biner `ffmpeg` yang dibundel.
+
+## 9. Tindakan Sistem Pasca-Unduh (Disconnect & Shutdown)
+- **Status:** **Ditunda — sengaja tidak ditampilkan di UI tab *When done* (`Saat selesai`)**
+- **Catatan:** Aksi tingkat sistem operasi/jaringan (**Putus koneksi / Disconnect** dan **Matikan komputer / Shutdown**) tidak ditampilkan pada tab *When done* di `DownloadProgressDialog` karena membutuhkan penanganan izin OS, pembatalan aman (*countdown* dengan tombol Batal), dan proteksi agar tidak memicu aksi destruktif tanpa konfirmasi eksplisit. Tab *When done* hanya menampilkan kontrol yang benar-benar berfungsi (*auto-close* dialog progres).

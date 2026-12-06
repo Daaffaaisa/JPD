@@ -1711,9 +1711,8 @@ def test_e2e_corrupt_settings_recovery_and_nonblocking_notice(tmp_path):
         _destroy_app(root, app)
 
 
-@pytest.mark.xfail(strict=True, reason="pending (c3)")
 def test_e2e_setting_autoclose_progress_pending_c3(tmp_path):
-    """Contract for autoclose_progress: False keeps DownloadProgressDialog open at 100%, True auto-closes (pending c3)."""
+    """Contract for autoclose_progress: False keeps DownloadProgressDialog open at 100%, True auto-closes (wired in c3)."""
     payload = b"AUTOCLOSE-DATA-" * 1024
     srv, th, _stats, _lock = _start_local_range_server(payload)
     port = srv.server_address[1]

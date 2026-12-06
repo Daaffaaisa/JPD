@@ -1579,9 +1579,13 @@ class DownloadProgressDialog:
         on_cancel: Optional[Callable[[str], None]] = None,
         on_resume: Optional[Callable[[str], None]] = None,
         on_speed_limit_change: Optional[Callable[[int], None]] = None,
+        on_autoclose_change: Optional[Callable[[bool], None]] = None,
+        on_close: Optional[Callable[[str], None]] = None,
         resume_supported: Optional[bool] = None,
         preview_demo: bool = False,
         initial_notice: Optional[str] = None,
+        initial_autoclose: Optional[bool] = None,
+        initial_speed_limit_bps: int = 0,
     ):
         self.parent = parent
         self.task_id = task_id
@@ -1593,6 +1597,8 @@ class DownloadProgressDialog:
         self.on_cancel = on_cancel
         self.on_resume = on_resume
         self.on_speed_limit_change = on_speed_limit_change
+        self.on_autoclose_change = on_autoclose_change
+        self.on_close = on_close
         self.resume_supported = resume_supported
         self.preview_demo = bool(preview_demo)
         self.notice_text: Optional[str] = initial_notice
@@ -1607,9 +1613,21 @@ class DownloadProgressDialog:
         self._expanded_h: int = 670
         self._collapsed_h: int = 406
 
-        self.speed_limit_enabled_var = tk.BooleanVar(master=self.parent, value=False)
-        self.speed_limit_val_var = tk.StringVar(master=self.parent, value="512")
-        self.cb_auto_close_var = tk.BooleanVar(master=self.parent, value=False)
+        init_bps = max(0, int(initial_speed_limit_bps or 0))
+        self.speed_limit_enabled_var = tk.BooleanVar(master=self.parent, value=(init_bps > 0))
+        self.speed_limit_val_var = tk.StringVar(master=self.parent, value=str(max(1, init_bps // 1024)) if init_bps > 0 else "512")
+        if initial_autoclose is None:
+            try:
+                from jpd_gui.settings import settings as _global_settings
+                init_ac = bool(_global_settings.get_autoclose_progress())
+            except Exception:
+                init_ac = False
+        else:
+            init_ac = bool(initial_autoclose)
+        self.cb_auto_close_var = tk.BooleanVar(master=self.parent, value=init_ac)
+        self._autoclose_user_overridden: bool = False
+        self._closed: bool = False
+        # Legacy compatibility vars (no Disconnect/Shutdown controls are rendered in UI; see BACKLOG)
         self.cb_shutdown_var = tk.BooleanVar(master=self.parent, value=False)
         self.cb_disconnect_var = tk.BooleanVar(master=self.parent, value=False)
 
@@ -2082,14 +2100,22 @@ class DownloadProgressDialog:
             font=self._btn_font,
         )
         self.entry_speed_limit.pack(side=tk.LEFT, padx=(0, 6))
-        self.entry_speed_limit.bind("<KeyRelease>", lambda _e: self._apply_speed_limit())
+        self.entry_speed_limit.bind("<KeyRelease>", lambda _e: self._apply_speed_limit(commit=False))
+        self.entry_speed_limit.bind("<FocusOut>", lambda _e: self._apply_speed_limit(commit=True))
+        self.entry_speed_limit.bind("<Return>", lambda _e: self._apply_speed_limit(commit=True))
         self.lbl_speed_limit_unit = tk.Label(rate_box, text=tr("prog_unit_kbs"), bg=cbg, fg=fg, font=self._row_font)
         self.lbl_speed_limit_unit.pack(side=tk.LEFT)
         presets_row = tk.Frame(t2_card.body, bg=cbg)
         presets_row.pack(fill=tk.X, pady=(scale_px(4, scale=s), 0))
         for preset_kb, label_text in [(256, "256 KB/s"), (512, "512 KB/s"), (1024, "1 MB/s"), (2048, "2 MB/s")]:
             create_modern_button(presets_row, label_text, lambda kb=preset_kb: self._set_speed_preset(kb), kind="secondary", padx=8, pady=2, radius=6, specular=False).pack(side=tk.LEFT, padx=(0, 6))
-        self.lbl_speed_limit_status = tk.Label(self.tab2_frame, text=tr("prog_limiter_status_off"), bg=bg, fg=fg_muted, font=self._hint_font)
+        init_status_txt = (
+            tr("prog_limiter_status_on", rate=max(1, int(self.speed_limit_val_var.get() or 512)))
+            if self.speed_limit_enabled_var.get()
+            else tr("prog_limiter_status_off")
+        )
+        init_status_fg = THEME["success"] if self.speed_limit_enabled_var.get() else fg_muted
+        self.lbl_speed_limit_status = tk.Label(self.tab2_frame, text=init_status_txt, bg=bg, fg=init_status_fg, font=self._hint_font)
         self.lbl_speed_limit_status.pack(anchor=tk.W, pady=(4, 0))
 
         self.tab3_frame = tk.Frame(self.tab_container, bg=bg, bd=0, highlightthickness=0)
@@ -2101,6 +2127,7 @@ class DownloadProgressDialog:
             t3_card.body,
             text=tr("prog_auto_close"),
             variable=self.cb_auto_close_var,
+            command=self._on_autoclose_toggle,
             bg=cbg,
             fg=fg,
             selectcolor=self._pal["input"],
@@ -2363,6 +2390,12 @@ class DownloadProgressDialog:
             self._flush_deferred_canvas()
 
     def _switch_tab(self, tab_num: int):
+        # Preserve exact window dimensions across tab switches (zero vertical jump)
+        cur_w = self.top.winfo_width()
+        cur_h = self.top.winfo_height()
+        cur_x = self.top.winfo_x()
+        cur_y = self.top.winfo_y()
+
         self.active_tab = tab_num
         self.tab1_frame.pack_forget()
         self.tab2_frame.pack_forget()
@@ -2381,21 +2414,64 @@ class DownloadProgressDialog:
         elif tab_num == 3:
             self.tab3_frame.pack(fill=tk.BOTH, expand=True)
 
+        try:
+            if cur_w > 100 and cur_h > 100:
+                self.top.geometry(f"{cur_w}x{cur_h}+{cur_x}+{cur_y}")
+            if hasattr(self, "_body_scroller"):
+                self._body_scroller.canvas.yview_moveto(0.0)
+                self.top.update_idletasks()
+                self._body_scroller._sync_scroll_state()
+        except Exception:
+            pass
+
+    def _on_autoclose_toggle(self):
+        self._autoclose_user_overridden = True
+        if self.on_autoclose_change:
+            try:
+                self.on_autoclose_change(bool(self.cb_auto_close_var.get()))
+            except Exception:
+                pass
+
+    def should_autoclose(self, default_setting: bool) -> bool:
+        """Returns whether this progress dialog should auto-close on 100% completion.
+        Respects per-dialog Tab 3 checkbox when user explicitly toggled it, otherwise follows Settings."""
+        if self._autoclose_user_overridden:
+            return bool(self.cb_auto_close_var.get())
+        return bool(default_setting)
+
+    def sync_autoclose_setting(self, val: bool) -> None:
+        """Syncs Tab 3 checkbox with global Settings unless user explicitly overrode it in this dialog."""
+        if not self._autoclose_user_overridden:
+            try:
+                self.cb_auto_close_var.set(bool(val))
+            except Exception:
+                pass
+
     def _set_speed_preset(self, kbps: int):
         self.speed_limit_enabled_var.set(True)
         self.speed_limit_val_var.set(str(kbps))
-        self._apply_speed_limit()
+        self._apply_speed_limit(commit=True)
 
-    def _apply_speed_limit(self):
+    def _apply_speed_limit(self, commit: bool = True):
         if not self.speed_limit_enabled_var.get():
             limit_bps = 0
             if hasattr(self, "lbl_speed_limit_status"):
                 self.lbl_speed_limit_status.config(text=tr("prog_limiter_status_off"), fg=THEME["text_muted"])
         else:
+            raw_txt = self.speed_limit_val_var.get().strip()
+            if not raw_txt and not commit:
+                return
             try:
-                kbps = int(self.speed_limit_val_var.get().strip())
+                kbps = int(raw_txt)
+                if kbps < 1:
+                    if not commit:
+                        return
+                    kbps = 1
+                    self.speed_limit_val_var.set("1")
                 limit_bps = max(1024, kbps * 1024)
             except Exception:
+                if not commit:
+                    return
                 limit_bps = 512 * 1024
                 self.speed_limit_val_var.set("512")
             if hasattr(self, "lbl_speed_limit_status"):
@@ -2875,6 +2951,8 @@ class DownloadProgressDialog:
         self._fit_header_texts()
 
     def close(self):
+        was_closed = getattr(self, "_closed", False)
+        self._closed = True
         try:
             if hasattr(self, "progress_bar") and self.progress_bar is not None:
                 self.progress_bar.stop_animation()
@@ -2900,6 +2978,11 @@ class DownloadProgressDialog:
             self.top.destroy()
         except Exception:
             pass
+        if not was_closed and self.on_close:
+            try:
+                self.on_close(self.task_id)
+            except Exception:
+                pass
         try:
             from jpd_gui.theme import drain_deferred_tk_gc
             drain_deferred_tk_gc()

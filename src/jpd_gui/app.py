@@ -6118,9 +6118,12 @@ class JPDApp:
                         parts=1 if task.resume_supported is False else chosen_parts,
                         resume_supported=task.resume_supported,
                         initial_notice=init_n,
+                        initial_autoclose=self.settings.get_autoclose_progress(),
+                        initial_speed_limit_bps=int(getattr(task, "speed_limit_bps", 0) or 0),
                         on_pause=lambda tid: self.pause_task_by_id(tid),
                         on_cancel=lambda tid: self.delete_task_by_id(tid),
                         on_resume=lambda tid: self.resume_task_by_id(tid),
+                        on_close=lambda tid: self._on_progress_dialog_closed(tid),
                     )
                     if init_n and task and task.resume_notice:
                         prog_dlg._raw_notice_text = task.resume_notice
@@ -6326,7 +6329,18 @@ class JPDApp:
         except Exception:
             pass
 
-    def _cleanup_task_tracking(self, task_id: str):
+    def _on_progress_dialog_closed(self, task_id: str) -> None:
+        """Removes a closed progress dialog from tracking without disturbing the download task."""
+        pd = self.progress_dialogs.get(task_id)
+        if pd is not None:
+            try:
+                exists = bool(pd.top.winfo_exists())
+            except Exception:
+                exists = False
+            if not exists or getattr(pd, "_closed", False):
+                self.progress_dialogs.pop(task_id, None)
+
+    def _cleanup_task_tracking(self, task_id: str, *, keep_progress_dialog: bool = False):
         """Frees tracking dictionary references and closed dialogs for completed/cancelled tasks."""
         self.active_threads.pop(task_id, None)
         self.stop_events.pop(task_id, None)
@@ -6335,7 +6349,7 @@ class JPDApp:
         self.last_time.pop(task_id, None)
         self.task_headers.pop(task_id, None)
         self.task_referers.pop(task_id, None)
-        if task_id in self.progress_dialogs:
+        if not keep_progress_dialog and task_id in self.progress_dialogs:
             try:
                 self.progress_dialogs[task_id].close()
             except Exception:
@@ -6363,6 +6377,13 @@ class JPDApp:
             except Exception:
                 pass
             self._progress_flush_timer_id = None
+        nm_pump = getattr(self, "_no_mainloop_pump_id", None)
+        if nm_pump is not None:
+            try:
+                self.root.after_cancel(nm_pump)
+            except Exception:
+                pass
+            self._no_mainloop_pump_id = None
         if hasattr(self, "_dirty_progress_snapshots"):
             with self._progress_flush_lock:
                 self._dirty_progress_snapshots.clear()
@@ -8252,6 +8273,11 @@ class JPDApp:
                     self._start_clipboard_monitor()
             else:
                 self._stop_clipboard_monitor()
+        if hasattr(self.settings, "get_autoclose_progress"):
+            ac_val = self.settings.get_autoclose_progress()
+            for pd in list(self.progress_dialogs.values()):
+                if hasattr(pd, "sync_autoclose_setting"):
+                    pd.sync_autoclose_setting(ac_val)
         self._advance_slot_scheduler()
 
     def refresh_theme_surfaces(self):
@@ -8829,9 +8855,12 @@ class JPDApp:
                     parts=eff_parts,
                     resume_supported=task.resume_supported if task else None,
                     initial_notice=init_n,
+                    initial_autoclose=self.settings.get_autoclose_progress(),
+                    initial_speed_limit_bps=int(getattr(task, "speed_limit_bps", 0) or 0) if task else 0,
                     on_pause=lambda tid: self.pause_task_by_id(tid),
                     on_cancel=lambda tid: self.delete_task_by_id(tid),
                     on_resume=lambda tid: self.resume_task_by_id(tid),
+                    on_close=lambda tid: self._on_progress_dialog_closed(tid),
                 )
                 if init_n and task and task.resume_notice:
                     prog_dlg._raw_notice_text = task.resume_notice
@@ -8982,6 +9011,7 @@ class JPDApp:
 
         self._persist_queue(force=True)
         self._notify_task_state_changed()
+        self._ensure_no_mainloop_drain_pump()
 
         class DownloadAborted(Exception):
             pass
@@ -9612,6 +9642,7 @@ class JPDApp:
                         known_size=task.total_bytes if (task.total_bytes > 0 and not is_resuming_prior) else None,
                         part_progress_callback=part_cb,
                         speed_limit_bps=getattr(task, "speed_limit_bps", 0),
+                        speed_limit_provider=lambda t=task: int(getattr(t, "speed_limit_bps", 0) or 0),
                         task_id=task_id,
                         resume_state=resume_state,
                         metadata_callback=metadata_cb,
@@ -9895,6 +9926,38 @@ class JPDApp:
         if self._enqueue_main_callback(fn, drop_on_shutdown=drop_on_shutdown):
             self._wake_main_callbacks()
 
+    def _ensure_no_mainloop_drain_pump(self) -> None:
+        """Schedules a short-lived 50 ms main-thread drain ONLY when Tk is pumped via root.update()
+        instead of mainloop() (zero overhead in normal mainloop() execution)."""
+        if threading.current_thread() is not threading.main_thread():
+            return
+        if getattr(self, "_shutting_down", False) or getattr(self, "_is_destroyed", False):
+            return
+        if getattr(self, "_no_mainloop_pump_id", None) is not None:
+            return
+        try:
+            if self.root.winfo_exists():
+                self._no_mainloop_pump_id = self.root.after(50, self._pump_no_mainloop_callbacks)
+        except Exception:
+            self._no_mainloop_pump_id = None
+
+    def _pump_no_mainloop_callbacks(self) -> None:
+        self._no_mainloop_pump_id = None
+        if getattr(self, "_shutting_down", False) or getattr(self, "_is_destroyed", False):
+            return
+        self._drain_main_callbacks()
+        # Keep pumping at 50 ms ONLY while worker-thread wakeups are blocked (no mainloop) AND work is active
+        in_no_mainloop = time.monotonic() < getattr(self, "_no_mainloop_until", 0.0)
+        with self._main_cb_lock:
+            has_pending = bool(self._main_cb_queue)
+        has_active = bool(self.active_threads) or has_pending
+        if in_no_mainloop and has_active:
+            try:
+                if self.root.winfo_exists():
+                    self._no_mainloop_pump_id = self.root.after(50, self._pump_no_mainloop_callbacks)
+            except Exception:
+                self._no_mainloop_pump_id = None
+
     def _queue_progress_snapshot(
         self,
         task_id: str,
@@ -10015,14 +10078,18 @@ class JPDApp:
                 return
             drain_deferred_tk_gc()
             self._sync_contextual_toolbar()
+            should_auto_close = bool(self.settings.get_autoclose_progress())
             if progress_dlg:
+                if hasattr(progress_dlg, "should_autoclose"):
+                    should_auto_close = progress_dlg.should_autoclose(should_auto_close)
                 try:
-                    progress_dlg.set_complete(task.total_bytes, auto_close=True)
+                    progress_dlg.set_complete(task.total_bytes, auto_close=should_auto_close)
                 except Exception:
-                    try:
-                        progress_dlg.close()
-                    except Exception:
-                        pass
+                    if should_auto_close:
+                        try:
+                            progress_dlg.close()
+                        except Exception:
+                            pass
             fname = os.path.basename(task.output_path)
 
             # Play sound alert if enabled in Options (even when complete dialog is disabled)
@@ -10052,7 +10119,7 @@ class JPDApp:
                     )
                 self._pump_complete_queue()
 
-            self._cleanup_task_tracking(task.task_id)
+            self._cleanup_task_tracking(task.task_id, keep_progress_dialog=(bool(progress_dlg) and not should_auto_close))
             self._advance_slot_scheduler()
             try:
                 if self.root.state() == "withdrawn":
