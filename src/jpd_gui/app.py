@@ -5598,9 +5598,23 @@ class JPDApp:
     def __init__(self, root: tk.Tk, *, ipc_port: Optional[int] = None):
         self.root = root
         self.root.title(tr("app_name"))
-        self.root.geometry("1040x620")
-        self.root.minsize(640, 430)
         self.root.configure(bg=THEME["bg_dark"])
+
+        # Clamp initial main window size, minsize, and position to active monitor work area (DPI-aware)
+        from jpd_gui.dialog_widgets import get_monitor_work_area, get_window_frame_chrome
+
+        work_x, work_y, work_w, work_h = get_monitor_work_area(self.root)
+        nc_w, nc_h = get_window_frame_chrome(self.root)
+        avail_w = max(320, work_w - nc_w - 16)
+        avail_h = max(240, work_h - nc_h - 16)
+        init_w = min(1040, avail_w)
+        init_h = min(620, avail_h)
+        min_w = min(840, avail_w)
+        min_h = min(500, avail_h)
+        pos_x = max(work_x + 4, min(work_x + (work_w - (init_w + nc_w)) // 2, work_x + work_w - (init_w + nc_w) - 4))
+        pos_y = max(work_y + 4, min(work_y + (work_h - (init_h + nc_h)) // 2, work_y + work_h - (init_h + nc_h) - 4))
+        self.root.geometry(f"{init_w}x{init_h}+{pos_x}+{pos_y}")
+        self.root.minsize(min_w, min_h)
 
         # Ensure scaling matches monitor DPI and DWM dark titlebar stays active across lifecycle
         if sys.platform == "win32":

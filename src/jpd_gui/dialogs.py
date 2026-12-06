@@ -66,8 +66,12 @@ from jpd_gui.dialog_widgets import (
     GlassTextAreaBox,
     InlineFilenameField,
     ModalAfterTracker,
+    ScrollableModalBody,
     bind_modal_keyboard_focus_navigation,
     center_modal_on_parent,
+    get_monitor_work_area,
+    get_window_frame_chrome,
+    max_client_size_for_work_area,
     middle_ellipsis,
     modal_surface_palette,
     set_programmatic_focus,
@@ -298,12 +302,18 @@ class DownloadInfoDialog:
         self._root_panel = tk.Frame(self.top, bg=bg, bd=0, highlightthickness=0)
         self._root_panel.pack(fill=tk.BOTH, expand=True)
         self._root_panel.columnconfigure(0, weight=1)
+        self._root_panel.rowconfigure(0, weight=1)
+
+        self._body_scroller = ScrollableModalBody(self._root_panel, bg=bg, scale=s)
+        self._body_scroller.grid(row=0, column=0, sticky=tk.NSEW)
+        body_host = self._body_scroller.body
+        body_host.columnconfigure(0, weight=1)
 
         pad_x = scale_px(22, scale=s)
         row_idx = 0
 
         # 1. Read-Only Link Field (hover/focus reveals subtle right-edge copy icon)
-        sec_link = tk.Frame(self._root_panel, bg=bg)
+        sec_link = tk.Frame(body_host, bg=bg)
         sec_link.grid(
             row=row_idx,
             column=0,
@@ -334,7 +344,7 @@ class DownloadInfoDialog:
 
         # 2. File Summary Card (info_frame) with uniform 14px dark inset border & clean inline rename
         self.info_frame = GlassCardBox(
-            self._root_panel,
+            body_host,
             padx=14,
             pady=12,
             radius=14,
@@ -425,7 +435,7 @@ class DownloadInfoDialog:
         self.conn_label.grid(row=0, column=2, rowspan=2, sticky=tk.E)
 
         # 3. Category Dropdown ("+" hidden until backend persistent categories exist)
-        sec_cat = tk.Frame(self._root_panel, bg=bg)
+        sec_cat = tk.Frame(body_host, bg=bg)
         sec_cat.grid(row=row_idx, column=0, sticky=tk.EW, padx=pad_x, pady=(0, scale_px(12, scale=s)))
         row_idx += 1
 
@@ -467,7 +477,7 @@ class DownloadInfoDialog:
         self.btn_add_cat.configure(takefocus=False)
 
         # 4. Save to (Read-Only Full Path + Browse button; no direct typing cursor)
-        sec_save = tk.Frame(self._root_panel, bg=bg)
+        sec_save = tk.Frame(body_host, bg=bg)
         sec_save.grid(row=row_idx, column=0, sticky=tk.EW, padx=pad_x, pady=(0, scale_px(10, scale=s)))
         row_idx += 1
 
@@ -529,7 +539,7 @@ class DownloadInfoDialog:
         # 5. Single Remember Folder Checkbox + Inline Folder Preview
         self.remember_var = tk.BooleanVar(master=self.top, value=False)
         self.cb_remember = GlassCheckBox(
-            self._root_panel,
+            body_host,
             text=tr("dlg_info_remember", cat=current_display),
             variable=self.remember_var,
             suffix_text=self.cat_folder,
@@ -543,7 +553,7 @@ class DownloadInfoDialog:
         self._banner_slot_h = FileWarningBanner.compute_fixed_slot_height(self.top, scale=s)
         self._banner_cur_h = 0
         self._security_banner_slot = tk.Frame(
-            self._root_panel,
+            body_host,
             bg=bg,
             height=0,
             bd=0,
@@ -569,7 +579,7 @@ class DownloadInfoDialog:
         row_idx += 1
 
         # 7. Hidden Description widgets kept in code per docs/BACKLOG.md
-        self._desc_sec = tk.Frame(self._root_panel, bg=bg)
+        self._desc_sec = tk.Frame(body_host, bg=bg)
         self._desc_toggle = tk.Canvas(self._desc_sec, height=1, bg=bg, highlightthickness=0, bd=0, takefocus=False)
         self._desc_wrap = tk.Frame(self._desc_sec, bg=bg)
         self._desc_var = tk.StringVar(master=self.top, value="")
@@ -577,9 +587,8 @@ class DownloadInfoDialog:
         self.desc_entry = self._desc_box.entry
         self.desc_entry.configure(takefocus=False)
 
-        # 7. Hairline Divider + Footer Action Bar
-        tk.Frame(self._root_panel, bg=self._pal["divider"], height=1).grid(row=row_idx, column=0, sticky=tk.EW)
-        row_idx += 1
+        # 8. Hairline Divider + Fixed Footer Action Bar (always visible outside scroll viewport)
+        tk.Frame(self._root_panel, bg=self._pal["divider"], height=1).grid(row=1, column=0, sticky=tk.EW)
 
         self.btn_frame = tk.Frame(
             self._root_panel,
@@ -587,7 +596,7 @@ class DownloadInfoDialog:
             padx=pad_x,
             pady=scale_px(14, scale=s),
         )
-        self.btn_frame.grid(row=row_idx, column=0, sticky=tk.EW)
+        self.btn_frame.grid(row=2, column=0, sticky=tk.EW)
 
         self.btn_cancel = create_modern_button(
             self.btn_frame,
@@ -646,10 +655,14 @@ class DownloadInfoDialog:
         self._on_fields_changed()
 
         self.top.update_idletasks()
-        req_h = max(win_h, self._root_panel.winfo_reqheight() + 2)
+        footer_h = self.btn_frame.winfo_reqheight() + 1
+        req_h = max(win_h, self._body_scroller.content_reqheight() + footer_h + 2)
         req_w = win_w
-        self.top.minsize(win_w, max(min_h, req_h - scale_px(40, scale=s)))
-        center_modal_on_parent(self.top, self.parent, req_w, req_h)
+        max_w, max_h = max_client_size_for_work_area(self.parent or self.top, margin_x=12, margin_y=12)
+        clamped_w = min(req_w, max_w)
+        clamped_h = min(req_h, max_h)
+        self.top.minsize(min(win_w, clamped_w), min(max(min_h, req_h - scale_px(40, scale=s)), clamped_h))
+        center_modal_on_parent(self.top, self.parent, clamped_w, clamped_h)
         self._ui_initialized = True
 
         bind_modal_keyboard_focus_navigation(
@@ -1028,10 +1041,16 @@ class DownloadInfoDialog:
                 return
             self.top.update_idletasks()
             s = getattr(self, "_scale", 1.0)
-            cur_w = scale_px(568, scale=s)
-            req_h = max(scale_px(406, scale=s), self._root_panel.winfo_reqheight() + 2)
-            max_h = max(320, self.top.winfo_screenheight() - 60)
-            self.top.geometry(f"{cur_w}x{min(req_h, max_h)}")
+            max_w, max_h = max_client_size_for_work_area(self.top, margin_x=12, margin_y=12)
+            cur_w = min(scale_px(568, scale=s), max_w)
+            footer_h = self.btn_frame.winfo_reqheight() + 1
+            body_h = self._body_scroller.content_reqheight() if hasattr(self, "_body_scroller") else self._root_panel.winfo_reqheight()
+            req_h = max(scale_px(406, scale=s), body_h + footer_h + 2)
+            target_h = min(req_h, max_h)
+            self.top.minsize(min(cur_w, max_w), min(scale_px(290, scale=s), target_h))
+            self.top.geometry(f"{cur_w}x{target_h}")
+            if hasattr(self, "_body_scroller"):
+                self._body_scroller._sync_scroll_state()
         except Exception:
             pass
 
@@ -1442,8 +1461,11 @@ class AddUrlDialog:
         self.top.update_idletasks()
         req_h = max(win_h, self._root_panel.winfo_reqheight() + 2)
         req_w = max(win_w, self._root_panel.winfo_reqwidth() + 2)
-        self.top.minsize(min_w, req_h)
-        center_modal_on_parent(self.top, self.parent, req_w, req_h)
+        max_w, max_h = max_client_size_for_work_area(self.parent or self.top, margin_x=12, margin_y=12)
+        clamped_w = min(req_w, max_w)
+        clamped_h = min(req_h, max_h)
+        self.top.minsize(min(min_w, clamped_w), min(req_h, clamped_h))
+        center_modal_on_parent(self.top, self.parent, clamped_w, clamped_h)
 
         bind_modal_keyboard_focus_navigation(
             self.top,
@@ -1485,8 +1507,9 @@ class AddUrlDialog:
                 return
             self.top.update_idletasks()
             s = getattr(self, "_scale", 1.0)
-            cur_w = max(self.top.winfo_width(), self._root_panel.winfo_reqwidth(), scale_px(520, scale=s))
-            req_h = max(scale_px(184, scale=s), self._root_panel.winfo_reqheight() + 2)
+            max_w, max_h = max_client_size_for_work_area(self.top, margin_x=12, margin_y=12)
+            cur_w = min(max(self.top.winfo_width(), self._root_panel.winfo_reqwidth(), scale_px(520, scale=s)), max_w)
+            req_h = min(max(scale_px(184, scale=s), self._root_panel.winfo_reqheight() + 2), max_h)
             self.top.geometry(f"{cur_w}x{req_h}")
         except Exception:
             pass
@@ -1676,8 +1699,12 @@ class DownloadProgressDialog:
         self._root_panel.columnconfigure(0, weight=1)
         self._root_panel.rowconfigure(0, weight=1)
 
+        self._body_scroller = ScrollableModalBody(self._root_panel, bg=bg, scale=s)
+        self._body_scroller.grid(row=0, column=0, sticky=tk.NSEW)
+        self._body_scroller.body.columnconfigure(0, weight=1)
+
         pad_x = scale_px(22, scale=s)
-        self._body_wrap = tk.Frame(self._root_panel, bg=bg, bd=0, highlightthickness=0, padx=pad_x)
+        self._body_wrap = tk.Frame(self._body_scroller.body, bg=bg, bd=0, highlightthickness=0, padx=pad_x)
         self._body_wrap.grid(row=0, column=0, sticky=tk.NSEW)
         self._body_wrap.columnconfigure(0, weight=1)
         self._body_wrap.rowconfigure(4, weight=1)
@@ -2149,8 +2176,27 @@ class DownloadProgressDialog:
         )
 
         self.top.update_idletasks()
-        center_modal_on_parent(self.top, self.parent, width=win_w, height=self._expanded_h)
+        max_w, max_h = max_client_size_for_work_area(self.parent or self.top, margin_x=12, margin_y=12)
+        target_w = min(win_w, max_w)
+        self._compact_by_workarea = False
+        if self._expanded_h <= max_h:
+            target_h = self._expanded_h
+        else:
+            # Auto-compact on shorter work areas (e.g. 1366x768 @ 125/150% DPI):
+            # hide connections table by default so footer (Pause/Cancel) stays 100% visible.
+            self._compact_by_workarea = True
+            self.detail_frame.grid_remove()
+            self.btn_toggle.config(text=tr("prog_toggle_show"), icon="chevron_down")
+            self.show_details = False
+            self.top.update_idletasks()
+            footer_h = self.btn_frame.winfo_reqheight() + 1
+            compact_req_h = max(self._collapsed_h, self._body_scroller.content_reqheight() + footer_h + scale_px(8, scale=s))
+            target_h = min(compact_req_h, max_h)
+        self.top.minsize(min(scale_px(560, scale=s), target_w), min(scale_px(360, scale=s), target_h))
+        center_modal_on_parent(self.top, self.parent, width=target_w, height=target_h)
         self.top.deiconify()
+        self.top.update_idletasks()
+        self._body_scroller._sync_scroll_state()
         apply_dark_titlebar(self.top, caption_color=bg, border_color=bg, text_color=fg)
         self._fit_header_texts()
         self.top.lift()
@@ -2211,19 +2257,32 @@ class DownloadProgressDialog:
 
     def _toggle_details(self):
         s = self._scale
-        win_w = max(scale_px(620, scale=s), self.top.winfo_width())
+        max_w, max_h = max_client_size_for_work_area(self.top, margin_x=12, margin_y=12)
+        win_w = min(max(scale_px(620, scale=s), self.top.winfo_width()), max_w)
         if self.show_details:
             self.detail_frame.grid_remove()
             self.btn_toggle.config(text=tr("prog_toggle_show"), icon="chevron_down")
             self.show_details = False
             self.top.update_idletasks()
-            req_h = max(self._collapsed_h, self._root_panel.winfo_reqheight() + scale_px(8, scale=s))
-            self.top.geometry(f"{win_w}x{req_h}")
+            footer_h = self.btn_frame.winfo_reqheight() + 1
+            body_h = self._body_scroller.content_reqheight() if hasattr(self, "_body_scroller") else self._root_panel.winfo_reqheight()
+            req_h = max(self._collapsed_h, body_h + footer_h + scale_px(8, scale=s))
+            target_h = min(req_h, max_h)
         else:
             self.detail_frame.grid()
             self.btn_toggle.config(text=tr("prog_toggle_hide"), icon="chevron_up")
             self.show_details = True
-            self.top.geometry(f"{win_w}x{self._expanded_h}")
+            target_h = min(self._expanded_h, max_h)
+        work_x, work_y, work_w, work_h = get_monitor_work_area(self.top)
+        nc_w, nc_h = get_window_frame_chrome(self.top)
+        cur_x = self.top.winfo_x()
+        cur_y = self.top.winfo_y()
+        clamped_x = max(work_x + 4, min(cur_x, max(work_x + 4, work_x + work_w - (win_w + nc_w) - 4)))
+        clamped_y = max(work_y + 4, min(cur_y, max(work_y + 4, work_y + work_h - (target_h + nc_h) - 4)))
+        self.top.geometry(f"{win_w}x{target_h}+{clamped_x}+{clamped_y}")
+        if hasattr(self, "_body_scroller"):
+            self.top.update_idletasks()
+            self._body_scroller._sync_scroll_state()
 
     def _switch_tab(self, tab_num: int):
         self.active_tab = tab_num
@@ -2868,11 +2927,17 @@ class DownloadCompleteDialog:
         self._root_panel = tk.Frame(self.top, bg=bg, bd=0, highlightthickness=0)
         self._root_panel.pack(fill=tk.BOTH, expand=True)
         self._root_panel.columnconfigure(0, weight=1)
+        self._root_panel.rowconfigure(0, weight=1)
+
+        self._body_scroller = ScrollableModalBody(self._root_panel, bg=bg, scale=s)
+        self._body_scroller.grid(row=0, column=0, sticky=tk.NSEW)
+        c_body = self._body_scroller.body
+        c_body.columnconfigure(0, weight=1)
 
         pad_x = scale_px(22, scale=s)
 
         # 1. Hero Header: 44px Emerald Check Badge + Title/Subtitle + Optional Queue Pill
-        hdr = tk.Frame(self._root_panel, bg=bg)
+        hdr = tk.Frame(c_body, bg=bg)
         hdr.grid(row=0, column=0, sticky=tk.EW, padx=pad_x, pady=(scale_px(18, scale=s), scale_px(16, scale=s)))
         hdr.columnconfigure(1, weight=1)
 
@@ -2918,7 +2983,7 @@ class DownloadCompleteDialog:
 
         # 2. Frosted File Summary Card (uniform 14px dark inset + folder-only monospace path)
         self.info_frame = GlassCardBox(
-            self._root_panel,
+            c_body,
             padx=14,
             pady=12,
             radius=14,
@@ -2964,7 +3029,7 @@ class DownloadCompleteDialog:
         self._open_confirm_armed: bool = False
         self._complete_banner_slot_h = FileWarningBanner.compute_fixed_slot_height(self.top, scale=s)
         self._security_banner_wrap = tk.Frame(
-            self._root_panel,
+            c_body,
             bg=bg,
             height=self._complete_banner_slot_h,
             bd=0,
@@ -2980,10 +3045,10 @@ class DownloadCompleteDialog:
         self._security_banner.pack(fill=tk.BOTH, expand=True)
 
         # 3. Hairline Divider (1px rgba(255,255,255,.10)) + Footer Action Bar (rgba(0,0,0,.20))
-        tk.Frame(self._root_panel, bg=self._pal["divider"], height=1).grid(row=3, column=0, sticky=tk.EW)
+        tk.Frame(self._root_panel, bg=self._pal["divider"], height=1).grid(row=1, column=0, sticky=tk.EW)
 
         self.btn_frame = tk.Frame(self._root_panel, bg=footer_bg, padx=pad_x, pady=scale_px(14, scale=s))
-        self.btn_frame.grid(row=4, column=0, sticky=tk.EW)
+        self.btn_frame.grid(row=2, column=0, sticky=tk.EW)
 
         self.dont_show_var = tk.BooleanVar(master=self.top, value=False)
         self.cb_dont_show = GlassCheckBox(
@@ -3064,9 +3129,11 @@ class DownloadCompleteDialog:
         self._render_current_item(reset_guard=True)
 
         self.top.update_idletasks()
-        req_w = max(win_w, self._root_panel.winfo_reqwidth())
-        req_h = max(win_h, self._root_panel.winfo_reqheight())
-        self.top.minsize(req_w, max(min_h, req_h - scale_px(12, scale=s)))
+        max_w, max_h = max_client_size_for_work_area(self.parent or self.top, margin_x=12, margin_y=12)
+        footer_h = self.btn_frame.winfo_reqheight() + 1
+        req_w = min(max(win_w, self._body_scroller.content_reqwidth(), self.btn_frame.winfo_reqwidth()), max_w)
+        req_h = min(max(win_h, self._body_scroller.content_reqheight() + footer_h + 2), max_h)
+        self.top.minsize(min(req_w, max_w), min(max(min_h, req_h - scale_px(12, scale=s)), req_h))
         center_modal_on_parent(self.top, self.parent, req_w, req_h)
 
         bind_modal_keyboard_focus_navigation(
@@ -3193,10 +3260,15 @@ class DownloadCompleteDialog:
             self._fit_footer_checkbox()
             self.top.update_idletasks()
             s = getattr(self, "_scale", 1.0)
-            cur_w = max(scale_px(500, scale=s), self._root_panel.winfo_reqwidth())
-            req_h = max(scale_px(236, scale=s), self._root_panel.winfo_reqheight())
-            max_h = max(220, self.top.winfo_screenheight() - 60)
-            self.top.geometry(f"{cur_w}x{min(req_h, max_h)}")
+            max_w, max_h = max_client_size_for_work_area(self.top, margin_x=12, margin_y=12)
+            footer_h = self.btn_frame.winfo_reqheight() + 1
+            body_w = self._body_scroller.content_reqwidth() if hasattr(self, "_body_scroller") else self._root_panel.winfo_reqwidth()
+            body_h = self._body_scroller.content_reqheight() if hasattr(self, "_body_scroller") else self._root_panel.winfo_reqheight()
+            cur_w = min(max(scale_px(500, scale=s), body_w, self.btn_frame.winfo_reqwidth()), max_w)
+            req_h = min(max(scale_px(236, scale=s), body_h + footer_h + 2), max_h)
+            self.top.geometry(f"{cur_w}x{req_h}")
+            if hasattr(self, "_body_scroller"):
+                self._body_scroller._sync_scroll_state()
         except Exception:
             pass
 
@@ -3647,7 +3719,10 @@ class OptionsDialog:
         dlg_w = scale_px(720, scale=s)
         tab_body_h = scale_px(420, scale=s)
         dlg_h = scale_px(573, scale=s)
-        self.top.minsize(dlg_w, dlg_h)
+        max_w, max_h = max_client_size_for_work_area(self.parent or self.top, margin_x=12, margin_y=12)
+        eff_w = min(dlg_w, max_w)
+        eff_h = min(dlg_h, max_h)
+        self.top.minsize(eff_w, eff_h)
         try:
             if self.parent is not None and self.parent.winfo_exists() and self.parent.winfo_viewable():
                 self.top.transient(self.parent)
@@ -3757,8 +3832,10 @@ class OptionsDialog:
         )
         self.btn_cancel.pack(side=tk.RIGHT, padx=(0, scale_px(10, scale=s)))
 
-        # Main modal body: 20 top/bot x 22 left/right
-        self.body = tk.Frame(self.top, bg=bg)
+        # Main modal body wrapped in ScrollableModalBody so fixed footer (Save/Cancel) stays visible on small screens
+        self._body_scroller = ScrollableModalBody(self.top, bg=bg, scale=s)
+        self._body_scroller.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        self.body = tk.Frame(self._body_scroller.body, bg=bg)
         self.body.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=scale_px(22, scale=s), pady=scale_px(20, scale=s))
 
         # Segmented top tab bar (height 30, gap 4, bottom gap 16)
@@ -3797,9 +3874,11 @@ class OptionsDialog:
 
         self.select_tab("general", move_focus=False)
 
-        center_modal_on_parent(self.top, self.parent, dlg_w, dlg_h)
+        center_modal_on_parent(self.top, self.parent, eff_w, eff_h)
         try:
             self.top.deiconify()
+            self.top.update_idletasks()
+            self._body_scroller._sync_scroll_state()
             self.top.lift()
         except Exception:
             pass

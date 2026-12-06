@@ -377,12 +377,15 @@ def test_download_info_dialog_two_tier_visual_tokens_zero_jump_and_confirmation(
             category="Program",
             on_action=lambda a, u, p, parts: actions.append((a, p)),
         )
-        dlg_info.top.update_idletasks()
+        dlg_info.top.update()
         h_info = dlg_info.top.winfo_reqheight()
         slot_row = int(dlg_info._security_banner_slot.grid_info()["row"])
-        btn_row = int(dlg_info.btn_frame.grid_info()["row"])
         cb_row = int(dlg_info.cb_remember.grid_info()["row"])
-        assert cb_row < slot_row < btn_row
+        scroller_row = int(dlg_info._body_scroller.grid_info()["row"])
+        btn_row = int(dlg_info.btn_frame.grid_info()["row"])
+        assert cb_row < slot_row
+        assert scroller_row < btn_row
+        assert dlg_info.cb_remember.winfo_rooty() < dlg_info._security_banner_slot.winfo_rooty() < dlg_info.btn_frame.winfo_rooty()
         assert dlg_info.warning_tier == "info"
         assert dlg_info._security_banner.fill_rgba == (255, 255, 255, 10)
         assert dlg_info._security_banner.border_rgba == (255, 255, 255, 26)

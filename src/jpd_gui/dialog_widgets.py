@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ctypes
 import os
+import sys
 import tkinter as tk
 import tkinter.font as tkfont
 from typing import Any, Callable, Optional
@@ -153,12 +155,160 @@ class ModalAfterTracker:
                 pass
 
 
-def center_modal_on_parent(top: tk.Toplevel, parent: Any, width: int, height: int):
-    """Centers `top` relative to `parent` if visible, clamping to monitor work bounds."""
+_WORK_AREA_OVERRIDE: Optional[tuple[int, int, int, int]] = None
+
+
+def set_work_area_override(rect: Optional[tuple[int, int, int, int]]) -> None:
+    """Overrides the active monitor work area `(left, top, width, height)` for deterministic multi-display tests."""
+    global _WORK_AREA_OVERRIDE
+    if rect is None:
+        _WORK_AREA_OVERRIDE = None
+    else:
+        lx, ty, ww, wh = rect
+        _WORK_AREA_OVERRIDE = (int(lx), int(ty), max(320, int(ww)), max(240, int(wh)))
+
+
+def get_work_area_override() -> Optional[tuple[int, int, int, int]]:
+    return _WORK_AREA_OVERRIDE
+
+
+def get_window_frame_chrome(widget: Any = None) -> tuple[int, int]:
+    """Returns estimated non-client outer window chrome `(nc_w, nc_h)` (borders + title bar) in Tk pixels."""
+    s = get_dpi_scale(widget)
+    if sys.platform == "win32":
+        try:
+            user32 = ctypes.windll.user32
+            # Use standard Win32 metrics scaled if process is DPI-virtualized or using simulated DPI scale
+            cy_cap = int(user32.GetSystemMetrics(4) or 23)     # SM_CYCAPTION
+            cx_frm = int(user32.GetSystemMetrics(32) or 4)     # SM_CXSIZEFRAME
+            cy_frm = int(user32.GetSystemMetrics(33) or 4)     # SM_CYSIZEFRAME
+            pad = int(user32.GetSystemMetrics(92) or 4)        # SM_CXPADDEDBORDER
+            base_w = max(12, 2 * (cx_frm + pad))
+            base_h = max(32, cy_cap + 2 * (cy_frm + pad))
+            # Ensure chrome grows appropriately when simulated/monitor DPI > 1.0
+            return (max(base_w, scale_px(16, scale=s)), max(base_h, scale_px(40, scale=s)))
+        except Exception:
+            pass
+    return (scale_px(16, scale=s), scale_px(40, scale=s))
+
+
+def get_monitor_work_area(widget: Any = None) -> tuple[int, int, int, int]:
+    """Returns the active monitor work area `(left, top, width, height)` excluding the taskbar.
+
+    Queries Win32 `MonitorFromWindow` + `GetMonitorInfoW` (`rcWork`) with `SPI_GETWORKAREA` fallback,
+    mapped into Tk screen coordinates. Respects `set_work_area_override(...)` for testing.
+    """
+    if _WORK_AREA_OVERRIDE is not None:
+        return _WORK_AREA_OVERRIDE
+
+    tk_sw = 1920
+    tk_sh = 1080
+    if widget is not None:
+        try:
+            tk_sw = max(320, int(widget.winfo_screenwidth() or 1920))
+            tk_sh = max(240, int(widget.winfo_screenheight() or 1080))
+        except Exception:
+            pass
+
+    if sys.platform == "win32":
+        try:
+            import ctypes.wintypes as wt
+
+            user32 = ctypes.windll.user32
+
+            class _MONITORINFO(ctypes.Structure):
+                _fields_ = [
+                    ("cbSize", wt.DWORD),
+                    ("rcMonitor", wt.RECT),
+                    ("rcWork", wt.RECT),
+                    ("dwFlags", wt.DWORD),
+                ]
+
+            hwnd = 0
+            if widget is not None:
+                try:
+                    raw_id = int(widget.winfo_id())
+                    hwnd = int(user32.GetAncestor(raw_id, 2) or user32.GetParent(raw_id) or raw_id)
+                except Exception:
+                    hwnd = 0
+
+            hmon = user32.MonitorFromWindow(hwnd, 2) if hwnd else 0  # MONITOR_DEFAULTTONEAREST = 2
+            if hmon:
+                mi = _MONITORINFO()
+                mi.cbSize = ctypes.sizeof(_MONITORINFO)
+                if user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+                    mw = max(1, mi.rcMonitor.right - mi.rcMonitor.left)
+                    mh = max(1, mi.rcMonitor.bottom - mi.rcMonitor.top)
+                    wl = int(mi.rcWork.left)
+                    wt_y = int(mi.rcWork.top)
+                    ww = max(320, int(mi.rcWork.right - mi.rcWork.left))
+                    wh = max(240, int(mi.rcWork.bottom - mi.rcWork.top))
+                    # Align into Tk screen coordinate space if Tk is DPI-virtualized relative to physical monitor
+                    if abs(mh - tk_sh) > 24 and mh > 0:
+                        rx = tk_sw / float(mw)
+                        ry = tk_sh / float(mh)
+                        wl = int(round(wl * rx))
+                        wt_y = int(round(wt_y * ry))
+                        ww = max(320, int(round(ww * rx)))
+                        wh = max(240, int(round(wh * ry)))
+                    return (wl, wt_y, ww, wh)
+
+            # Fallback: SystemParametersInfoW(SPI_GETWORKAREA = 0x0030)
+            rc = wt.RECT()
+            if user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rc), 0):
+                ww = max(320, int(rc.right - rc.left))
+                wh = max(240, int(rc.bottom - rc.top))
+                if wh > tk_sh + 24 and tk_sh > 0:
+                    ratio = tk_sh / float(max(wh + 48, tk_sh))
+                    ww = max(320, int(round(ww * ratio)))
+                    wh = max(240, int(round(wh * ratio)))
+                return (int(rc.left), int(rc.top), ww, wh)
+        except Exception:
+            pass
+
+    return (0, 0, tk_sw, max(240, tk_sh - 48))
+
+
+def max_client_size_for_work_area(
+    widget: Any = None,
+    *,
+    margin_x: int = 12,
+    margin_y: int = 12,
+) -> tuple[int, int]:
+    """Returns the maximum safe client `(width, height)` that fits inside the active monitor work area
+    including title bar and window borders."""
+    _wx, _wy, work_w, work_h = get_monitor_work_area(widget)
+    nc_w, nc_h = get_window_frame_chrome(widget)
+    max_w = max(320, work_w - nc_w - max(0, int(margin_x)))
+    max_h = max(220, work_h - nc_h - max(0, int(margin_y)))
+    return (max_w, max_h)
+
+
+def center_modal_on_parent(
+    top: tk.Toplevel,
+    parent: Any,
+    width: int,
+    height: int,
+    *,
+    margin_x: int = 12,
+    margin_y: int = 12,
+) -> tuple[int, int, int, int]:
+    """Clamps `(width, height)` to the active monitor work area and centers `top` on `parent`,
+    guaranteeing the entire outer frame (title bar + footer) stays visible inside the work area."""
+    clamped_w = int(width)
+    clamped_h = int(height)
+    x = 8
+    y = 8
     try:
         top.update_idletasks()
-        sw = max(640, top.winfo_screenwidth())
-        sh = max(480, top.winfo_screenheight())
+        ref_widget = parent if (parent is not None and getattr(parent, "winfo_exists", lambda: False)()) else top
+        work_x, work_y, work_w, work_h = get_monitor_work_area(ref_widget)
+        nc_w, nc_h = get_window_frame_chrome(top)
+        max_cw = max(320, work_w - nc_w - max(0, int(margin_x)))
+        max_ch = max(220, work_h - nc_h - max(0, int(margin_y)))
+        clamped_w = min(int(width), max_cw)
+        clamped_h = min(int(height), max_ch)
+
         use_parent = False
         if parent is not None:
             try:
@@ -167,22 +317,132 @@ def center_modal_on_parent(top: tk.Toplevel, parent: Any, width: int, height: in
                     ph = parent.winfo_height()
                     px = parent.winfo_rootx()
                     py = parent.winfo_rooty()
-                    x = px + (pw - width) // 2
-                    y = py + (ph - height) // 2
+                    x = px + (pw - clamped_w) // 2
+                    y = py + (ph - clamped_h) // 2
                     use_parent = True
             except Exception:
                 use_parent = False
         if not use_parent:
-            x = (sw - width) // 2
-            y = (sh - height) // 2
+            x = work_x + (work_w - (clamped_w + nc_w)) // 2
+            y = work_y + (work_h - (clamped_h + nc_h)) // 2
 
-        max_x = max(0, sw - width - 8)
-        max_y = max(0, sh - height - 48)
-        x = max(8, min(x, max_x))
-        y = max(8, min(y, max_y))
-        top.geometry(f"{int(width)}x{int(height)}+{int(x)}+{int(y)}")
+        min_x = work_x + 4
+        min_y = work_y + 4
+        max_x = max(min_x, work_x + work_w - (clamped_w + nc_w) - 4)
+        max_y = max(min_y, work_y + work_h - (clamped_h + nc_h) - 4)
+        x = max(min_x, min(x, max_x))
+        y = max(min_y, min(y, max_y))
+        top.geometry(f"{int(clamped_w)}x{int(clamped_h)}+{int(x)}+{int(y)}")
     except Exception:
         pass
+    return (clamped_w, clamped_h, x, y)
+
+
+class ScrollableModalBody(tk.Frame):
+    """Modal body container that acts identically to a plain Frame when content fits,
+    and automatically activates a thin vertical GlassThinScrollbar when work-area height
+    clamps the modal — keeping fixed footers anchored and visible."""
+
+    def __init__(self, parent: tk.Widget, *, bg: str, scale: float = 1.0):
+        super().__init__(parent, bg=bg, bd=0, highlightthickness=0)
+        self._bg = bg
+        self._scale = float(scale or 1.0)
+        self._overflow = False
+        self._sb_width = max(6, scale_px(6, scale=self._scale))
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(0, weight=1)
+
+        self.canvas = tk.Canvas(self, bg=bg, highlightthickness=0, bd=0)
+        self.canvas.grid(row=0, column=0, sticky=tk.NSEW)
+
+        from jpd_gui.theme import GlassThinScrollbar
+
+        self.scrollbar = GlassThinScrollbar(
+            self,
+            command=self.canvas.yview,
+            width=self._sb_width,
+            bg=bg,
+        )
+        self.scrollbar.grid(row=0, column=1, sticky=tk.NS, padx=(2, 2))
+        self.scrollbar.grid_remove()
+        self.canvas.configure(yscrollcommand=self.scrollbar.set)
+
+        self.body = tk.Frame(self.canvas, bg=bg, bd=0, highlightthickness=0)
+        self._win_id = self.canvas.create_window(0, 0, window=self.body, anchor=tk.NW)
+
+        self.body.bind("<Configure>", self._sync_scroll_state, add="+")
+        self.canvas.bind("<Configure>", self._sync_scroll_state, add="+")
+        self._wheel_bound_top: Optional[tk.Misc] = None
+        try:
+            top = self.winfo_toplevel()
+            top.bind("<MouseWheel>", self._on_mousewheel, add="+")
+            self._wheel_bound_top = top
+        except Exception:
+            pass
+
+    @property
+    def is_scrolling(self) -> bool:
+        return self._overflow
+
+    def content_reqheight(self) -> int:
+        try:
+            self.body.update_idletasks()
+            return max(1, int(self.body.winfo_reqheight()))
+        except Exception:
+            return 1
+
+    def content_reqwidth(self) -> int:
+        try:
+            self.body.update_idletasks()
+            return max(1, int(self.body.winfo_reqwidth()))
+        except Exception:
+            return 1
+
+    def _sync_scroll_state(self, _event=None):
+        try:
+            if not self.winfo_exists() or not self.canvas.winfo_exists():
+                return
+            cw = max(1, int(self.canvas.winfo_width()))
+            ch = max(1, int(self.canvas.winfo_height()))
+            bh = max(1, int(self.body.winfo_reqheight()))
+            if cw > 4:
+                self.canvas.itemconfigure(self._win_id, width=cw)
+            self.canvas.configure(scrollregion=(0, 0, max(cw, int(self.body.winfo_reqwidth())), bh))
+            needs_scroll = ch > 20 and bh > ch + 2
+            if needs_scroll != self._overflow:
+                self._overflow = needs_scroll
+                if needs_scroll:
+                    self.scrollbar.grid()
+                    self.scrollbar.set(*self.canvas.yview())
+                else:
+                    self.scrollbar.grid_remove()
+                    self.canvas.yview_moveto(0.0)
+            elif needs_scroll:
+                self.scrollbar.set(*self.canvas.yview())
+        except Exception:
+            pass
+
+    def _on_mousewheel(self, event):
+        if not self._overflow:
+            return
+        try:
+            if not self.winfo_exists() or not self.canvas.winfo_exists():
+                return
+            # Yield scroll events if pointer is directly inside a nested ConnectionTableViewport
+            w_under = getattr(event, "widget", None)
+            cur = w_under
+            while cur is not None:
+                if cur.__class__.__name__ == "ConnectionTableViewport":
+                    return
+                if cur is self:
+                    break
+                cur = getattr(cur, "master", None)
+            delta = int(getattr(event, "delta", 0) or 0)
+            if delta != 0:
+                step = -1 if delta > 0 else 1
+                self.canvas.yview_scroll(step * 2, "units")
+        except Exception:
+            pass
 
 
 def middle_ellipsis(text: str, max_px: int, font_spec: Any, widget: Optional[tk.Misc] = None) -> str:
@@ -2639,6 +2899,7 @@ class ConnectionTableViewport(tk.Frame):
         self._hdr_font = dialog_font(11, semibold=True, scale=self._scale)
         self._row_font = dialog_font(12, scale=self._scale)
         self._bar_cache: dict[tuple[int, int, int, str], Any] = {}
+        self._slot_photos: list[Optional[Any]] = [None] * self.VISIBLE_ROWS
         self._fade_photo: Optional[Any] = None
         self._fade_w: int = -1
         self._slots: list[dict[str, int]] = []
@@ -2726,8 +2987,9 @@ class ConnectionTableViewport(tk.Frame):
             supersample=4,
         )
         if photo is not None:
-            if len(self._bar_cache) > 128:
-                self._bar_cache.clear()
+            while len(self._bar_cache) >= 24:
+                oldest_key = next(iter(self._bar_cache))
+                self._bar_cache.pop(oldest_key, None)
             self._bar_cache[key] = photo
         return photo
 
@@ -2848,6 +3110,7 @@ class ConnectionTableViewport(tk.Frame):
                     float(row.get("ratio", 0.0)),
                     str(row.get("bar_color", THEME["accent_primary"])),
                 )
+                self._slot_photos[i] = bar_photo
                 self.viewport.itemconfigure(slot["name"], text=row.get("name", ""), state="normal")
                 if bar_photo is not None:
                     self.viewport.itemconfigure(slot["bar"], image=bar_photo, state="normal")

@@ -144,12 +144,17 @@ def test_k2_item4_progress_dialog_notice_row_visible_non_jumping_no_overlap_and_
         try:
             h_initial = dlg.top.winfo_height()
             exp_h = int(round(672 * scale))
+            max_w, max_h = dw_mod.max_client_size_for_work_area(root, margin_x=12, margin_y=12)
             assert dlg._expanded_h == exp_h
-            screen_h = dlg.top.winfo_screenheight()
-            if exp_h + 48 <= screen_h:
+            if exp_h <= max_h:
+                assert dlg._compact_by_workarea is False
+                assert dlg.show_details is True
                 assert h_initial == exp_h
             else:
-                assert h_initial >= min(exp_h, screen_h - 60)
+                assert dlg._compact_by_workarea is True
+                assert dlg.show_details is False
+                assert h_initial <= max_h
+                assert h_initial >= min(dlg._collapsed_h, max_h)
 
             short_msg = (
                 "Resumed from 42.5%"

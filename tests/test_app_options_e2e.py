@@ -1268,12 +1268,25 @@ def test_e2e_setting_launch_on_windows_startup(tmp_path, monkeypatch):
 
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, test_subkey, 0, winreg.KEY_READ) as k:
             val, reg_type = winreg.QueryValueEx(k, settings_mod.APP_RUN_NAME)
+        import shlex
+
         assert reg_type == winreg.REG_SZ
         assert val.endswith(" --autostart")
-        exe_part = val[: -len(" --autostart")].strip().strip('"')
+        parts = [p.strip('"') for p in shlex.split(val, posix=False)]
+        assert parts[-1] == "--autostart"
+        exe_part = parts[0]
         assert os.path.isabs(exe_part)
         assert exe_part.lower().endswith(".exe")
         assert os.path.exists(exe_part)
+        if len(parts) == 3:
+            # Clean source checkout / CI runner without prebuilt dist/JustPressDownload.exe
+            script_part = parts[1]
+            assert os.path.isabs(script_part)
+            assert script_part.lower().endswith("main_app.py")
+            assert os.path.exists(script_part)
+        else:
+            assert len(parts) == 2
+            assert os.path.basename(exe_part).lower() == "justpressdownload.exe"
 
         # 2. Disable via real OptionsDialog Save -> removes registry value cleanly
         _apply_options_via_real_ui(app, lambda od: _set_switch_via_real_ui(od, od.cb_startup_var, False))

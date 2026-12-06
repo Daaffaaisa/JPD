@@ -64,15 +64,18 @@ def test_c1_progress_dialog_visual_skeleton_dpi_i18n_opaque_and_dwm(tk_root, mon
 
                         exp_w = max(1, int(round(620 * scale)))
                         exp_h = max(1, int(round(672 * scale)))
+                        max_w, max_h = dw_mod.max_client_size_for_work_area(tk_root, margin_x=12, margin_y=12)
                         assert dlg._expanded_h == exp_h
-                        assert dlg.top.winfo_width() == exp_w
-                        # Win32 WM_GETMINMAXINFO physically clamps window client height to monitor height
-                        # (e.g. 1366x768 laptop display or 1024x768 GitHub Actions runner clamps 840/1008px).
-                        screen_h = dlg.top.winfo_screenheight()
-                        if exp_h + 48 <= screen_h:
+                        assert dlg.top.winfo_width() == min(exp_w, max_w)
+                        if exp_h <= max_h:
+                            assert dlg._compact_by_workarea is False
+                            assert dlg.show_details is True
                             assert dlg.top.winfo_height() == exp_h
                         else:
-                            assert dlg.top.winfo_height() >= min(exp_h, screen_h - 60)
+                            assert dlg._compact_by_workarea is True
+                            assert dlg.show_details is False
+                            assert dlg.top.winfo_height() <= max_h
+                            assert dlg.top.winfo_height() >= min(dlg._collapsed_h, max_h)
 
                         # Mockup sample state checks
                         assert dlg.lbl_pct.cget("text") == "38%"
@@ -90,13 +93,14 @@ def test_c1_progress_dialog_visual_skeleton_dpi_i18n_opaque_and_dwm(tk_root, mon
                             assert dlg.lbl_tab3.cget("text") == "When done"
                             assert dlg.status_badge.cget("text") == "Receiving data"
                             assert dlg.resume_badge.cget("text") == "Yes"
-                            assert dlg.btn_toggle.cget("text") == "Hide details"
+                            assert dlg.btn_toggle.cget("text") == ("Hide details" if dlg.show_details else "Show details")
                         else:
                             assert dlg.lbl_tab1.cget("text") == "Status"
                             assert dlg.lbl_tab2.cget("text") == "Batas kecepatan"
                             assert dlg.lbl_tab3.cget("text") == "Saat selesai"
                             assert dlg.status_badge.cget("text") == "Menerima data"
                             assert dlg.resume_badge.cget("text") == "Ya"
+                            assert dlg.btn_toggle.cget("text") == ("Sembunyikan detail" if dlg.show_details else "Tampilkan detail")
 
                         # No right-edge clipping in header or footer
                         assert dlg.btn_cancel.winfo_rootx() + dlg.btn_cancel.winfo_width() <= (
@@ -204,8 +208,9 @@ def test_c1_collapsed_toggle_button_never_clipped_across_dpi_and_lang(tk_root, m
     dlg.top.update()
     try:
         footer_div = dlg._root_panel.grid_slaves(row=1, column=0)[0]
-        dlg._toggle_details()
-        dlg.top.update()
+        if dlg.show_details:
+            dlg._toggle_details()
+            dlg.top.update()
         assert dlg.show_details is False
         assert dlg.btn_toggle.winfo_ismapped() == 1
         assert dlg.btn_toggle.winfo_height() >= 18

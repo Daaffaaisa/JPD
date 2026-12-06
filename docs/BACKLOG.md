@@ -78,3 +78,10 @@ Seluruh kontrol utama di `OptionsDialog` (Tab *General*, *File Types*, *Save To*
   3. Alur rilis otomatis dan dapat direproduksi di GitHub Actions (`.github/workflows/release.yml` — saat ini menghasilkan artefak *unsigned* `.zip` + `SHA256SUMS.txt` yang siap dihubungkan ke langkah `signpath/github-action-submit-signing-request` setelah disetujui).
   4. Kebijakan persetujuan (*approver*) penandatanganan terpisah dari pemicu build CI agar rilis yang ditandatangani diverifikasi oleh maintainer sebelum diterbitkan.
   5. Catatan: Penandatanganan kode melalui SignPath Foundation secara bertahap membangun reputasi Microsoft Defender SmartScreen untuk `JustPressDownload.exe` dan `JustPressDownloadHost.exe` tanpa biaya sertifikat EV komersial.
+
+## 7. Pra-Publikasi: Uji Kering GitHub Actions CI di Repositori Privat
+- **Status:** **Wajib sebelum publikasi publik**
+- **Catatan:** Alur GitHub Actions CI (`.github/workflows/ci.yml` dan `.github/workflows/release.yml`) **belum pernah dijalankan di runner GitHub Actions sungguhan** (baru disimulasikan secara lokal pada hasil ekspor publik). Sebelum menerbitkan repositori publik:
+  1. Buat repositori **private** sementara di GitHub dari hasil ekspor bersih (`scripts/export_public_repo.py --strict`).
+  2. Jalankan workflow GitHub Actions (`ci.yml` dan dry-run `release.yml`) pada runner Windows resmi GitHub (`windows-latest`).
+  3. Perbaiki setiap tes, dependensi, atau langkah build yang gagal di runner sungguhan hingga seluruh job hijau penuh sebelum mengubah repositori menjadi publik atau memublikasikan repositori final.
