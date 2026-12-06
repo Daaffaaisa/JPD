@@ -181,28 +181,7 @@ def test_progress_dialog_occlusion_partial_full_minimized_topmost_and_instant_re
         assert dlg.progress_bar.fraction == pytest.approx(0.78)
 
         # (e) Minimized (`iconic`) -> 0 redraws, then `deiconify()` -> instant flush without next tick!
-        # First test parent minimize (transient dialog hides with parent), then direct non-transient iconify!
-        root.iconify()
-        root.update()
-        assert is_window_effectively_visible(dlg.top) is False
-        before_parent_min = dlg._canvas_redraw_count
-        dlg.update_progress(86_000, 100_000, 9200)
-        root.update()
-        assert dlg._canvas_redraw_count == before_parent_min
-        assert dlg._canvas_dirty is True
-
-        root.deiconify()
-        dlg.top.lift()
-        dlg.top.focus_force()
-        root.update()
-        dlg.top.update()
-        assert is_window_effectively_visible(dlg.top) is True
-        assert dlg._canvas_dirty is False
-        assert dlg._canvas_redraw_count > before_parent_min
-        assert dlg.progress_bar.fraction == pytest.approx(0.86)
-
-        # Direct iconify on the dialog itself (detached transient) -> 0 redraws -> deiconify instant flush
-        dlg.top.transient("")
+        # DownloadProgressDialog is an independent minimizable window, so direct iconify() works out of the box.
         dlg.top.iconify()
         root.update()
         assert is_window_effectively_visible(dlg.top) is False
@@ -211,7 +190,7 @@ def test_progress_dialog_occlusion_partial_full_minimized_topmost_and_instant_re
         root.update()
         assert dlg._canvas_redraw_count == before_min
         assert dlg._canvas_dirty is True
-        assert dlg.progress_bar.fraction == pytest.approx(0.86)
+        assert dlg.progress_bar.fraction == pytest.approx(0.78)
 
         dlg.top.deiconify()
         dlg.top.lift()

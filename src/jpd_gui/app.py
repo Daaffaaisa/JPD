@@ -6247,8 +6247,8 @@ class JPDApp:
                 dlg = self._complete_dialog
                 if dlg is not None and hasattr(dlg, "top") and dlg.top.winfo_exists():
                     try:
-                        dlg.top.transient(self.root)
-                        dlg.top.lift()
+                        if dlg.top.state() != "iconic":
+                            dlg.top.lift()
                     except Exception:
                         pass
                 self._pump_complete_queue()

@@ -431,7 +431,8 @@ def test_f1b_modal_queueing_concurrent_batch_orphan_prevention_tray_and_quit(tk_
         app.restore_from_tray()
         _pump(app_win, 0.12)
         assert app._complete_dialog is not None and app._complete_dialog.top.winfo_exists() == 1
-        assert str(app._complete_dialog.top.transient()) == str(app_win)
+        # Complete dialog remains an independent minimizable window (never re-attached as transient)
+        assert app._complete_dialog.top.transient() == ""
 
         # 3. Active DownloadCompleteDialog stays non-blocking on minimize_to_tray and quits cleanly
         app.minimize_to_tray()

@@ -155,6 +155,57 @@ class ModalAfterTracker:
                 pass
 
 
+def configure_minimizable_dialog_chrome(top: tk.Toplevel, *, allow_maximize: bool = False) -> None:
+    """Configures a standalone download dialog Toplevel on Windows so its native Minimize button
+    (`WS_MINIMIZEBOX` + `SC_MINIMIZE` + `WS_EX_APPWINDOW`) works reliably and independently
+    whether the main window is visible or minimized to the system tray."""
+    if sys.platform != "win32" or top is None:
+        return
+    try:
+        if not top.winfo_exists():
+            return
+        user32 = ctypes.windll.user32
+        raw_id = int(top.winfo_id())
+        hwnd = int(user32.GetAncestor(raw_id, 2) or user32.GetParent(raw_id) or raw_id)
+        if not hwnd:
+            return
+        GWL_STYLE = -16
+        GWL_EXSTYLE = -20
+        WS_MINIMIZEBOX = 0x00020000
+        WS_MAXIMIZEBOX = 0x00010000
+        WS_EX_APPWINDOW = 0x00040000
+        WS_EX_TOOLWINDOW = 0x00000080
+        SWP_FLAGS = 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020  # NOSIZE|NOMOVE|NOZORDER|NOACTIVATE|FRAMECHANGED
+
+        style = int(user32.GetWindowLongW(hwnd, GWL_STYLE) or 0)
+        new_style = style | WS_MINIMIZEBOX
+        if not allow_maximize:
+            new_style &= ~WS_MAXIMIZEBOX
+        if new_style != style:
+            user32.SetWindowLongW(hwnd, GWL_STYLE, new_style)
+
+        ex_style = int(user32.GetWindowLongW(hwnd, GWL_EXSTYLE) or 0)
+        new_ex = (ex_style | WS_EX_APPWINDOW) & ~WS_EX_TOOLWINDOW
+        if new_ex != ex_style:
+            user32.SetWindowLongW(hwnd, GWL_EXSTYLE, new_ex)
+
+        # Ensure SC_MINIMIZE is enabled in the native system menu
+        SC_MINIMIZE = 0xF020
+        SC_MAXIMIZE = 0xF030
+        MF_BYCOMMAND = 0x0000
+        MF_ENABLED = 0x0000
+        MF_GRAYED = 0x0001
+        hmenu = user32.GetSystemMenu(hwnd, False)
+        if hmenu:
+            user32.EnableMenuItem(hmenu, SC_MINIMIZE, MF_BYCOMMAND | MF_ENABLED)
+            if not allow_maximize:
+                user32.EnableMenuItem(hmenu, SC_MAXIMIZE, MF_BYCOMMAND | MF_GRAYED)
+
+        user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, SWP_FLAGS)
+    except Exception:
+        pass
+
+
 def release_widget_tree_photos(root_widget: Any) -> None:
     """Deterministically releases all per-widget PhotoImage references across a Tk subtree on dialog close,
     freeing Win32 HBITMAP GDI handles immediately even when widget<->callback cycles delay cyclic GC."""

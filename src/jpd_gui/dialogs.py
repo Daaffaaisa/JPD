@@ -70,6 +70,7 @@ from jpd_gui.dialog_widgets import (
     ScrollableModalBody,
     bind_modal_keyboard_focus_navigation,
     center_modal_on_parent,
+    configure_minimizable_dialog_chrome,
     get_monitor_work_area,
     get_window_frame_chrome,
     is_window_effectively_visible,
@@ -290,16 +291,9 @@ class DownloadInfoDialog:
         self.top.geometry(f"{win_w}x{win_h}")
         self.top.minsize(min_w, min_h)
         self.top.resizable(True, True)
-        try:
-            if self.parent is not None and self.parent.winfo_exists() and self.parent.winfo_viewable():
-                self.top.transient(self.parent)
-        except Exception:
-            pass
+        # Standalone minimizable download confirmation window (do NOT set transient/grab_set,
+        # which strip WS_MINIMIZEBOX and block SC_MINIMIZE on Windows).
         self.top.protocol("WM_DELETE_WINDOW", self._on_cancel)
-        try:
-            self.top.grab_set()
-        except Exception:
-            pass
 
         self._root_panel = tk.Frame(self.top, bg=bg, bd=0, highlightthickness=0)
         self._root_panel.pack(fill=tk.BOTH, expand=True)
@@ -687,8 +681,11 @@ class DownloadInfoDialog:
         self.top.bind("<Button-1>", self._on_modal_outside_click, add="+")
 
         try:
+            self.top.update_idletasks()
+            configure_minimizable_dialog_chrome(self.top, allow_maximize=False)
             self.top.deiconify()
             self.top.update_idletasks()
+            configure_minimizable_dialog_chrome(self.top, allow_maximize=False)
             self._url_box._redraw()
             self._path_box._redraw()
             self._filename_field._redraw()
@@ -1210,11 +1207,6 @@ class DownloadInfoDialog:
         if not os.path.exists(cur_dir):
             cur_dir = os.path.expanduser("~/Downloads")
 
-        try:
-            self.top.grab_release()
-        except Exception:
-            pass
-
         chosen_dir = filedialog.askdirectory(
             parent=self.top,
             initialdir=cur_dir,
@@ -1222,9 +1214,9 @@ class DownloadInfoDialog:
         )
 
         try:
-            self.top.grab_set()
             self.top.lift()
             self.top.focus_force()
+            configure_minimizable_dialog_chrome(self.top, allow_maximize=False)
         except Exception:
             pass
 
@@ -1711,11 +1703,7 @@ class DownloadProgressDialog:
         self.top.geometry(f"{win_w}x{self._expanded_h}")
         self.top.minsize(scale_px(560, scale=s), scale_px(360, scale=s))
         self.top.resizable(True, False)
-        try:
-            if self.parent is not None and self.parent.winfo_exists() and self.parent.winfo_viewable():
-                self.top.transient(self.parent)
-        except Exception:
-            pass
+        # Standalone minimizable progress window (non-transient so native Minimize works cleanly)
         self.top.protocol("WM_DELETE_WINDOW", self.close)
 
         self._root_panel = tk.Frame(self.top, bg=bg, bd=0, highlightthickness=0)
@@ -2227,8 +2215,10 @@ class DownloadProgressDialog:
             target_h = min(compact_req_h, max_h)
         self.top.minsize(min(scale_px(560, scale=s), target_w), min(scale_px(360, scale=s), target_h))
         center_modal_on_parent(self.top, self.parent, width=target_w, height=target_h)
+        configure_minimizable_dialog_chrome(self.top, allow_maximize=False)
         self.top.deiconify()
         self.top.update_idletasks()
+        configure_minimizable_dialog_chrome(self.top, allow_maximize=False)
         self._body_scroller._sync_scroll_state()
         apply_dark_titlebar(self.top, caption_color=bg, border_color=bg, text_color=fg)
         self._fit_header_texts()
@@ -3148,11 +3138,7 @@ class DownloadCompleteDialog:
         self.top.geometry(f"{win_w}x{win_h}")
         self.top.minsize(win_w, min_h)
         self.top.resizable(True, False)
-        try:
-            if self.parent is not None and self.parent.winfo_exists() and self.parent.winfo_viewable():
-                self.top.transient(self.parent)
-        except Exception:
-            pass
+        # Standalone minimizable completion window (non-transient so native Minimize works cleanly)
         self.top.protocol("WM_DELETE_WINDOW", self.close)
 
         self._root_panel = tk.Frame(self.top, bg=bg, bd=0, highlightthickness=0)
@@ -3379,8 +3365,11 @@ class DownloadCompleteDialog:
         # When user is in another application, never call focus_force() or steal OS focus.
         own_fg = _is_own_process_foreground(self.parent)
         try:
+            self.top.update_idletasks()
+            configure_minimizable_dialog_chrome(self.top, allow_maximize=False)
             self.top.deiconify()
             self.top.update_idletasks()
+            configure_minimizable_dialog_chrome(self.top, allow_maximize=False)
             self._fit_card_labels()
             self._fit_footer_checkbox()
             self.top.lift()
