@@ -2206,18 +2206,50 @@ class DownloadProgressDialog:
         self._fit_header_texts()
         self.top.lift()
         set_programmatic_focus(self.top, self.btn_pause)
-        for ev_name in ("<Map>", "<FocusIn>", "<Expose>", "<Visibility>"):
+        for ev_name in ("<Map>", "<Activate>", "<FocusIn>", "<Expose>", "<Visibility>", "<Enter>", "<Button-1>"):
             self.top.bind(ev_name, self._on_visibility_restore, add="+")
+
+    def bring_to_front(self) -> None:
+        """Restores (if minimized/withdrawn), lifts, focuses, and immediately flushes any deferred canvas updates."""
+        try:
+            if not self.top.winfo_exists():
+                return
+            if self.top.state() in ("iconic", "withdrawn"):
+                self.top.deiconify()
+            self.top.lift()
+            try:
+                self.top.focus_force()
+            except Exception:
+                self.top.focus_set()
+            if self._canvas_dirty:
+                self._flush_deferred_canvas()
+        except Exception:
+            pass
 
     def _set_cached_label(self, key: str, widget: tk.Widget, text: str) -> None:
         if self._ui_cache.get(key) != text:
             self._ui_cache[key] = text
             widget.config(text=text)
 
-    def _on_visibility_restore(self, _event=None):
+    def _on_visibility_restore(self, event=None):
         if not self._canvas_dirty:
             return
         if not is_window_effectively_visible(self.top):
+            # When restoring from minimized (`<Map>` / `<Activate>` / `<FocusIn>`), Win32 DWM
+            # visibility state can finalize one idle frame later — retry immediately on idle
+            # so updated values appear without waiting for the next periodic timer tick.
+            ev_type = str(getattr(event, "type", "") or "")
+            if ev_type in ("Map", "Activate", "FocusIn", "19", "9", "36"):
+                if not getattr(self, "_vis_restore_retry_pending", False):
+                    self._vis_restore_retry_pending = True
+                    def _retry_restore():
+                        self._vis_restore_retry_pending = False
+                        if self._canvas_dirty and is_window_effectively_visible(self.top):
+                            self._flush_deferred_canvas()
+                    try:
+                        self.top.after_idle(_retry_restore)
+                    except Exception:
+                        self._vis_restore_retry_pending = False
             return
         self._flush_deferred_canvas()
 
@@ -2233,7 +2265,10 @@ class DownloadProgressDialog:
             if spec is not None:
                 kind = spec[0]
                 if kind == "det":
-                    self.progress_bar.set_progress(spec[1])
+                    if len(spec) >= 4:
+                        self.progress_bar.set_progress(spec[1], fill_start=spec[2], fill_end=spec[3])
+                    else:
+                        self.progress_bar.set_progress(spec[1])
                 elif kind == "ind":
                     self.progress_bar.set_indeterminate(True, timers=self._timers)
             if self.show_details and self.active_tab == 1:
@@ -2497,7 +2532,12 @@ class DownloadProgressDialog:
         elif self._state_key == "completed":
             self._last_pct = 100
             self._set_cached_label("pct", self.lbl_pct, "100%")
-            self.progress_bar.set_progress(1.0, fill_start=THEME["success"], fill_end=THEME["success"])
+            if is_window_effectively_visible(self.top):
+                self.progress_bar.set_progress(1.0, fill_start=THEME["success"], fill_end=THEME["success"])
+                self._pending_bar_spec = None
+            else:
+                self._pending_bar_spec = ("det", 1.0, THEME["success"], THEME["success"])
+                self._canvas_dirty = True
             self._set_cached_label("speed", self.lbl_speed, "-")
             self._set_cached_label("eta", self.lbl_eta, tr("prog_status_completed"))
             self.btn_pause.config(text=tr("prog_pause"), icon="pause")
@@ -2657,7 +2697,7 @@ class DownloadProgressDialog:
                         self.set_status_state("completed")
                 else:
                     self._set_cached_label("eta", self.lbl_eta, tr("prog_calculating"))
-                if self._state_key != "merging":
+                if self._state_key not in ("merging", "completed"):
                     if visible:
                         prev_key = self.progress_bar._last_key
                         self.progress_bar.set_progress(pct / 100.0)

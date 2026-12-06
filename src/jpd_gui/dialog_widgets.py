@@ -284,9 +284,77 @@ def max_client_size_for_work_area(
     return (max_w, max_h)
 
 
+def _is_rect_fully_covered(
+    target_rect: tuple[int, int, int, int],
+    occluder_rects: list[tuple[int, int, int, int]],
+    *,
+    max_fragments: int = 32,
+) -> bool:
+    """Returns True iff `target_rect` `(l, t, r, b)` is 100% covered by the union of `occluder_rects`.
+
+    Uses exact virtual-screen rectangle subtraction (safe with negative multi-monitor coordinates).
+    If even a 1px strip remains uncovered (partial overlap), returns False so partially visible
+    dialogs continue updating normally.
+    """
+    tl, tt, tr_x, tb = target_rect
+    if tr_x <= tl or tb <= tt:
+        return True
+    uncovered: list[tuple[int, int, int, int]] = [(tl, tt, tr_x, tb)]
+    for ol, ot, or_x, ob in occluder_rects:
+        if or_x <= ol or ob <= ot:
+            continue
+        # Fast reject: occluder does not intersect target at all (e.g., on another monitor)
+        if or_x <= tl or ol >= tr_x or ob <= tt or ot >= tb:
+            continue
+        next_uncovered: list[tuple[int, int, int, int]] = []
+        for ul, ut, ur, ub in uncovered:
+            if or_x <= ul or ol >= ur or ob <= ut or ot >= ub:
+                next_uncovered.append((ul, ut, ur, ub))
+                continue
+            # Split remaining uncovered region around intersection into up to 4 disjoint rects
+            if ot > ut:
+                next_uncovered.append((ul, ut, ur, ot))
+            if ob < ub:
+                next_uncovered.append((ul, ob, ur, ub))
+            mid_t = max(ut, ot)
+            mid_b = min(ub, ob)
+            if mid_b > mid_t:
+                if ol > ul:
+                    next_uncovered.append((ul, mid_t, ol, mid_b))
+                if or_x < ur:
+                    next_uncovered.append((or_x, mid_t, ur, mid_b))
+        uncovered = next_uncovered
+        if not uncovered:
+            return True
+        if len(uncovered) > max_fragments:
+            # Conservative fallback: treat complex fragmented stacks as visible
+            return False
+    return False
+
+
+def _get_win32_visible_rect(user32: Any, dwmapi: Any, hwnd: int) -> Optional[tuple[int, int, int, int]]:
+    """Returns actual visible frame bounds `(l, t, r, b)` excluding Windows 10/11 invisible drop-shadow borders."""
+    import ctypes.wintypes as wt
+
+    DWMWA_EXTENDED_FRAME_BOUNDS = 9
+    rc = wt.RECT()
+    if dwmapi is not None:
+        try:
+            hr = int(dwmapi.DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, ctypes.byref(rc), ctypes.sizeof(rc)))
+            if hr == 0 and rc.right > rc.left and rc.bottom > rc.top:
+                return (int(rc.left), int(rc.top), int(rc.right), int(rc.bottom))
+        except Exception:
+            pass
+    if user32.GetWindowRect(hwnd, ctypes.byref(rc)) and rc.right > rc.left and rc.bottom > rc.top:
+        return (int(rc.left), int(rc.top), int(rc.right), int(rc.bottom))
+    return None
+
+
 def is_window_effectively_visible(top: Any) -> bool:
-    """Returns False if `top` is destroyed, minimized (`iconic`), withdrawn, unmapped,
-    or completely occluded behind a higher visible opaque Win32 top-level window."""
+    """Returns False ONLY if `top` is destroyed, minimized (`iconic`), withdrawn, unmapped,
+    or 100% geometrically covered by opaque higher Win32 top-level windows (walking `GW_HWNDPREV`,
+    which covers both normal and `WS_EX_TOPMOST` bands across all monitors).
+    Partially visible dialogs always return True."""
     if top is None:
         return False
     try:
@@ -309,17 +377,19 @@ def is_window_effectively_visible(top: Any) -> bool:
             hwnd = int(user32.GetAncestor(raw_id, 2) or user32.GetParent(raw_id) or raw_id)
             if not hwnd or not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
                 return False
-            rc = wt.RECT()
-            if not user32.GetWindowRect(hwnd, ctypes.byref(rc)):
+            target_rect = _get_win32_visible_rect(user32, dwmapi, hwnd)
+            if target_rect is None:
                 return True
-            if rc.right <= rc.left or rc.bottom <= rc.top:
-                return False
+            tl, tt, tr_x, tb = target_rect
 
             GW_HWNDPREV = 3
             DWMWA_CLOAKED = 14
+            WS_EX_LAYERED = 0x00080000
+            WS_EX_TRANSPARENT = 0x00000020
+            occluders: list[tuple[int, int, int, int]] = []
             cur = user32.GetWindow(hwnd, GW_HWNDPREV)
             steps = 0
-            while cur and steps < 48:
+            while cur and steps < 64:
                 steps += 1
                 if user32.IsWindowVisible(cur) and not user32.IsIconic(cur):
                     # Skip cloaked UWP/system windows
@@ -330,20 +400,12 @@ def is_window_effectively_visible(top: Any) -> bool:
                         except Exception:
                             cloaked.value = 0
                     if cloaked.value == 0:
-                        hrc = wt.RECT()
-                        if user32.GetWindowRect(cur, ctypes.byref(hrc)):
-                            # Ignore tiny/degenerate or transparent layered tooltips
-                            if (
-                                hrc.left <= rc.left
-                                and hrc.top <= rc.top
-                                and hrc.right >= rc.right
-                                and hrc.bottom >= rc.bottom
-                                and (hrc.right - hrc.left) >= (rc.right - rc.left)
-                                and (hrc.bottom - hrc.top) >= (rc.bottom - rc.top)
-                            ):
+                        hrect = _get_win32_visible_rect(user32, dwmapi, cur)
+                        if hrect is not None:
+                            hl, ht, hr_x, hb = hrect
+                            # Only consider higher windows that actually overlap target_rect
+                            if hr_x > tl and hl < tr_x and hb > tt and ht < tb:
                                 ex_style = int(user32.GetWindowLongW(cur, -20) or 0)  # GWL_EXSTYLE
-                                WS_EX_LAYERED = 0x00080000
-                                WS_EX_TRANSPARENT = 0x00000020
                                 if not (ex_style & WS_EX_TRANSPARENT):
                                     is_opaque = True
                                     if ex_style & WS_EX_LAYERED:
@@ -353,7 +415,9 @@ def is_window_effectively_visible(top: Any) -> bool:
                                             if (flags.value & 0x2) and alpha.value < 245:
                                                 is_opaque = False
                                     if is_opaque:
-                                        return False
+                                        occluders.append(hrect)
+                                        if _is_rect_fully_covered(target_rect, occluders):
+                                            return False
                 cur = user32.GetWindow(cur, GW_HWNDPREV)
         except Exception:
             pass
@@ -2590,8 +2654,34 @@ def _make_fast_hgrad_rgba(sw: int, sh: int, x0: int, span: int, c1: tuple[int, .
     return strip.resize((sw, sh), Image.Resampling.NEAREST)
 
 
-def render_progress_composite_photo(
-    master: tk.Misc,
+def quantize_progress_fill_width(width: int, height: int, fraction: float, step: int = 4) -> int:
+    """Computes quantized pill fill width in pixels with exact boundary guarantees:
+    - `fraction <= 0.001` -> `0` (empty track)
+    - `fraction >= 1.0 - 1e-6` -> exact `width` (fills edge-to-edge with zero gap, never truncated by step)
+    - `0 < fraction < 1.0` -> quantized to `step` px, strictly `< width` so 99% never appears prematurely full
+      and transitions directly to `width` at 100% with zero waiting step."""
+    w = max(0, int(width))
+    h = max(1, int(height))
+    f = max(0.0, min(1.0, float(fraction)))
+    if w <= 0 or f <= 0.001:
+        return 0
+    if f >= 1.0 - 1e-6:
+        return w
+    raw = round(w * f)
+    max_incomplete = max(0, w - 1)
+    if max_incomplete == 0:
+        return 0
+    raw = max(min(h, max_incomplete), min(max_incomplete, raw))
+    if step > 1 and raw > h:
+        mask = ~(step - 1)
+        q = raw & mask
+        if q < min(h, max_incomplete):
+            q = min(h, max_incomplete)
+        return min(max_incomplete, q)
+    return raw
+
+
+def render_progress_composite_pil(
     width: int,
     height: int,
     fill_w: int,
@@ -2601,9 +2691,9 @@ def render_progress_composite_photo(
     parent_bg: str,
     supersample: int = 2,
 ) -> Optional[Any]:
-    """Renders a supersampled track + gradient/solid rounded pill fill in a single fast C-accelerated pass."""
+    """Renders a supersampled track + gradient/solid rounded pill fill and returns an RGB PIL Image."""
     try:
-        from PIL import Image, ImageDraw, ImageTk
+        from PIL import Image, ImageDraw
         from jpd_gui.theme import parse_rgba
     except Exception:
         return None
@@ -2624,7 +2714,37 @@ def render_progress_composite_photo(
         fill_layer = _make_fast_hgrad_rgba(sw, sh, 0, sfw, c1, c2)
         base = Image.composite(fill_layer, base, fill_mask)
 
-    out_im = base.resize((w, h), Image.Resampling.BILINEAR).convert("RGB")
+    return base.resize((w, h), Image.Resampling.BILINEAR).convert("RGB")
+
+
+def render_progress_composite_photo(
+    master: tk.Misc,
+    width: int,
+    height: int,
+    fill_w: int,
+    track_hex: str,
+    fill_left: Any,
+    fill_right: Any,
+    parent_bg: str,
+    supersample: int = 2,
+) -> Optional[Any]:
+    """Renders a supersampled track + gradient/solid rounded pill fill in a single fast C-accelerated pass."""
+    try:
+        from PIL import ImageTk
+    except Exception:
+        return None
+    out_im = render_progress_composite_pil(
+        width=width,
+        height=height,
+        fill_w=fill_w,
+        track_hex=track_hex,
+        fill_left=fill_left,
+        fill_right=fill_right,
+        parent_bg=parent_bg,
+        supersample=supersample,
+    )
+    if out_im is None:
+        return None
     return ImageTk.PhotoImage(out_im, master=master)
 
 
@@ -2821,10 +2941,7 @@ class GlassGradientProgressBar(tk.Canvas):
                 supersample=2,
             )
         else:
-            raw_fill_w = round(w * self._fraction) if self._fraction > 0.001 else 0
-            if raw_fill_w > 0:
-                raw_fill_w = max(h, min(w, raw_fill_w))
-            fill_w = raw_fill_w if raw_fill_w in (0, w) or raw_fill_w <= h else (raw_fill_w & ~3)
+            fill_w = quantize_progress_fill_width(w, h, self._fraction, step=4)
             key = ("det", w, h, fill_w, self._fill_start, self._fill_end, self._track_hex)
             if key == self._last_key:
                 return
@@ -3072,10 +3189,7 @@ class ConnectionTableViewport(tk.Frame):
         self._layout_columns()
 
     def _get_row_bar_photo(self, bar_w: int, ratio: float, bar_color: str) -> tuple[tuple[int, int, int, str], Optional[Any]]:
-        raw_w = max(0, min(bar_w, round(bar_w * max(0.0, min(1.0, ratio)))))
-        if raw_w > 0:
-            raw_w = max(self._bar_h, raw_w)
-        q_w = raw_w if raw_w in (0, bar_w) or raw_w <= self._bar_h else (raw_w & ~3)
+        q_w = quantize_progress_fill_width(bar_w, self._bar_h, ratio, step=4)
         key = (bar_w, self._bar_h, q_w, bar_color)
         cached = self._bar_cache.get(key)
         if cached is not None:
