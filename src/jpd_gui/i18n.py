@@ -124,7 +124,7 @@ STRINGS = {
         "det_multi_completed": "{count} selesai",
         # Empty state
         "empty_title": "Belum Ada Unduhan",
-        "empty_desc": "Salin tautan dari peramban atau klik tombol di bawah untuk memulai unduhan baru.",
+        "empty_desc": "Klik tombol di bawah untuk menambahkan tautan unduhan baru (atau aktifkan pemantauan clipboard di Pengaturan).",
         "empty_btn": "+ Tambah Unduhan Baru",
         # Menus
         "menu_tasks": "Tugas",
@@ -419,7 +419,7 @@ STRINGS = {
         "tray_notify_minimized": "Aplikasi diminimalkan ke System Tray",
         # Menu Dialogs
         "tip_dialog_title": "Tip Hari Ini - Just Press Download",
-        "tip_dialog_body": "💡 Tip Cepat:\n\n1. Anda dapat menyalin tautan berkas di browser, dan Just Press Download otomatis menangkapnya.\n2. Gunakan tombol '⚙ Opsi' di menu atas untuk mengubah jumlah koneksi paralel hingga 32 jalur.\n3. Klik dua kali baris unduhan untuk langsung membuka berkas yang telah selesai diunduh.",
+        "tip_dialog_body": "💡 Tip Cepat:\n\n1. Aktifkan 'Pantau clipboard untuk tautan' di Pengaturan jika ingin Just Press Download menangkap tautan yang Anda salin (bawaan nonaktif).\n2. Gunakan tombol '⚙ Pengaturan' di menu atas untuk mengubah jumlah koneksi paralel hingga 32 jalur.\n3. Klik dua kali baris unduhan untuk langsung membuka berkas yang telah selesai diunduh.",
         "update_dialog_title": "Periksa Pembaruan - Just Press Download",
         "update_dialog_body": "✔ Anda telah menggunakan versi terbaru Just Press Download (v1.1.0 High-Performance Release)!\n\nSemua komponen sistem mutakhir dan terintegrasi.",
         "about_dialog_title": "Tentang Just Press Download",
@@ -550,7 +550,7 @@ STRINGS = {
         "det_multi_completed": "{count} completed",
         # Empty state
         "empty_title": "No Downloads Yet",
-        "empty_desc": "Copy a link from your browser or click the button below to start a new download.",
+        "empty_desc": "Click the button below to add a new download link (or enable clipboard monitoring in Settings).",
         "empty_btn": "+ Add New Download",
         # Menus
         "menu_tasks": "Tasks",
@@ -845,7 +845,7 @@ STRINGS = {
         "tray_notify_minimized": "Application minimized to System Tray",
         # Menu Dialogs
         "tip_dialog_title": "Tip of the Day - Just Press Download",
-        "tip_dialog_body": "💡 Quick Tips:\n\n1. You can copy a download link in your browser, and Just Press Download will automatically capture it.\n2. Use the '⚙ Options' button to configure up to 32 parallel connections.\n3. Double-click any completed download row to immediately open the file.",
+        "tip_dialog_body": "💡 Quick Tips:\n\n1. Enable 'Monitor clipboard for links' in Settings if you want Just Press Download to detect copied download links (off by default).\n2. Use the '⚙ Settings' button to configure up to 32 parallel connections.\n3. Double-click any completed download row to immediately open the file.",
         "update_dialog_title": "Check for Updates - Just Press Download",
         "update_dialog_body": "✔ You are using the latest version of Just Press Download (v1.1.0 High-Performance Release)!\n\nAll system components are up to date.",
         "about_dialog_title": "About Just Press Download",

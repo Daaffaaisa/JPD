@@ -71,6 +71,7 @@ from jpd_gui.dialog_widgets import (
     center_modal_on_parent,
     get_monitor_work_area,
     get_window_frame_chrome,
+    is_window_effectively_visible,
     max_client_size_for_work_area,
     middle_ellipsis,
     modal_surface_palette,
@@ -1618,6 +1619,10 @@ class DownloadProgressDialog:
         self._last_error_text: Optional[str] = None
         self._last_more_conns: int = 0
         self._last_progress_args: Optional[tuple[int, int, float, Optional[list[dict]]]] = None
+        self._ui_cache: dict[str, Any] = {}
+        self._canvas_dirty: bool = False
+        self._canvas_redraw_count: int = 0
+        self._pending_bar_spec: Optional[tuple[Any, ...]] = None
         self._metric_caption_lbls: list[tuple[tk.Label, str]] = []
         self._build_ui()
 
@@ -2201,6 +2206,42 @@ class DownloadProgressDialog:
         self._fit_header_texts()
         self.top.lift()
         set_programmatic_focus(self.top, self.btn_pause)
+        for ev_name in ("<Map>", "<FocusIn>", "<Expose>", "<Visibility>"):
+            self.top.bind(ev_name, self._on_visibility_restore, add="+")
+
+    def _set_cached_label(self, key: str, widget: tk.Widget, text: str) -> None:
+        if self._ui_cache.get(key) != text:
+            self._ui_cache[key] = text
+            widget.config(text=text)
+
+    def _on_visibility_restore(self, _event=None):
+        if not self._canvas_dirty:
+            return
+        if not is_window_effectively_visible(self.top):
+            return
+        self._flush_deferred_canvas()
+
+    def _flush_deferred_canvas(self):
+        if not self._canvas_dirty:
+            return
+        try:
+            if not self.top.winfo_exists():
+                return
+            self._canvas_dirty = False
+            spec = self._pending_bar_spec
+            self._pending_bar_spec = None
+            if spec is not None:
+                kind = spec[0]
+                if kind == "det":
+                    self.progress_bar.set_progress(spec[1])
+                elif kind == "ind":
+                    self.progress_bar.set_indeterminate(True, timers=self._timers)
+            if self.show_details and self.active_tab == 1:
+                self.conn_table._render_visible()
+                self.conn_table._sync_scrollbar(show_thumb=False)
+            self._canvas_redraw_count += 1
+        except Exception:
+            pass
 
     def _fit_header_texts(self):
         try:
@@ -2283,6 +2324,8 @@ class DownloadProgressDialog:
         if hasattr(self, "_body_scroller"):
             self.top.update_idletasks()
             self._body_scroller._sync_scroll_state()
+        if self.show_details and self._canvas_dirty:
+            self._flush_deferred_canvas()
 
     def _switch_tab(self, tab_num: int):
         self.active_tab = tab_num
@@ -2296,6 +2339,8 @@ class DownloadProgressDialog:
 
         if tab_num == 1:
             self.tab1_frame.pack(fill=tk.BOTH, expand=True)
+            if self._canvas_dirty:
+                self._flush_deferred_canvas()
         elif tab_num == 2:
             self.tab2_frame.pack(fill=tk.BOTH, expand=True)
         elif tab_num == 3:
@@ -2329,26 +2374,28 @@ class DownloadProgressDialog:
             if not self.top.winfo_exists():
                 return
             if self.preview_demo:
-                self.top.title(f"38% - {self.filename}")
-                return
-            st = getattr(self, "_state_key", "receiving")
-            if st == "paused":
-                self.top.title(f"{tr('prog_status_paused')} - {self.filename}")
-            elif st == "failed":
-                self.top.title(f"{tr('prog_status_failed')} - {self.filename}")
-            elif st == "queued":
-                self.top.title(f"{tr('prog_status_queued')} - {self.filename}")
-            elif st == "probing":
-                self.top.title(f"{tr('prog_status_probing')} - {self.filename}")
-            elif st == "merging":
-                self.top.title(f"{tr('prog_status_merging')} - {self.filename}")
-            elif st == "completed":
-                self.top.title(f"100% - {self.filename}")
+                new_title = f"38% - {self.filename}"
             else:
-                if self._last_pct is not None:
-                    self.top.title(f"{self._last_pct}% - {self.filename}")
+                st = getattr(self, "_state_key", "receiving")
+                if st == "paused":
+                    new_title = f"{tr('prog_status_paused')} - {self.filename}"
+                elif st == "failed":
+                    new_title = f"{tr('prog_status_failed')} - {self.filename}"
+                elif st == "queued":
+                    new_title = f"{tr('prog_status_queued')} - {self.filename}"
+                elif st == "probing":
+                    new_title = f"{tr('prog_status_probing')} - {self.filename}"
+                elif st == "merging":
+                    new_title = f"{tr('prog_status_merging')} - {self.filename}"
+                elif st == "completed":
+                    new_title = f"100% - {self.filename}"
+                elif self._last_pct is not None:
+                    new_title = f"{self._last_pct}% - {self.filename}"
                 else:
-                    self.top.title(f"{tr('prog_status_receiving')} - {self.filename}")
+                    new_title = f"{tr('prog_status_receiving')} - {self.filename}"
+            if self._ui_cache.get("title") != new_title:
+                self._ui_cache["title"] = new_title
+                self.top.title(new_title)
         except Exception:
             pass
 
@@ -2408,8 +2455,8 @@ class DownloadProgressDialog:
                 fill_start=THEME["warning"],
                 fill_end=THEME["warning"],
             )
-            self.lbl_speed.config(text="-")
-            self.lbl_eta.config(text=tr("prog_status_paused"))
+            self._set_cached_label("speed", self.lbl_speed, "-")
+            self._set_cached_label("eta", self.lbl_eta, tr("prog_status_paused"))
             self.btn_pause.config(text=tr("prog_resume"), icon="resume")
             self._recolor_table_rows_for_state("paused")
         elif self._state_key == "failed":
@@ -2419,8 +2466,8 @@ class DownloadProgressDialog:
                 fill_start=THEME["danger"],
                 fill_end=THEME["danger"],
             )
-            self.lbl_speed.config(text="-")
-            self.lbl_eta.config(text="-")
+            self._set_cached_label("speed", self.lbl_speed, "-")
+            self._set_cached_label("eta", self.lbl_eta, "-")
             self.btn_pause.config(text=tr("prog_retry"), icon="resume")
             if self._last_error_text:
                 short_err = " ".join(str(self._last_error_text).split())
@@ -2430,29 +2477,29 @@ class DownloadProgressDialog:
             self._recolor_table_rows_for_state("failed")
         elif self._state_key == "queued":
             self.progress_bar.set_progress(self.progress_bar.fraction)
-            self.lbl_speed.config(text="-")
-            self.lbl_eta.config(text=tr("prog_status_queued"))
+            self._set_cached_label("speed", self.lbl_speed, "-")
+            self._set_cached_label("eta", self.lbl_eta, tr("prog_status_queued"))
             self.btn_pause.config(text=tr("prog_pause"), icon="pause")
         elif self._state_key == "probing":
             if self.total_bytes <= 0 and not self.preview_demo:
                 self._last_pct = None
-                self.lbl_pct.config(text="-")
-            self.lbl_speed.config(text="-")
-            self.lbl_eta.config(text=tr("prog_calculating"))
+                self._set_cached_label("pct", self.lbl_pct, "-")
+            self._set_cached_label("speed", self.lbl_speed, "-")
+            self._set_cached_label("eta", self.lbl_eta, tr("prog_calculating"))
             self.progress_bar.set_indeterminate(True, timers=self._timers)
             self.btn_pause.config(text=tr("prog_pause"), icon="pause")
         elif self._state_key == "merging":
-            self.lbl_speed.config(text="-")
-            self.lbl_eta.config(text=tr("prog_status_merging"))
+            self._set_cached_label("speed", self.lbl_speed, "-")
+            self._set_cached_label("eta", self.lbl_eta, tr("prog_status_merging"))
             self.progress_bar.set_indeterminate(True, timers=self._timers)
             self.btn_pause.config(text=tr("prog_pause"), icon="pause")
             self._recolor_table_rows_for_state("merging")
         elif self._state_key == "completed":
             self._last_pct = 100
-            self.lbl_pct.config(text="100%")
+            self._set_cached_label("pct", self.lbl_pct, "100%")
             self.progress_bar.set_progress(1.0, fill_start=THEME["success"], fill_end=THEME["success"])
-            self.lbl_speed.config(text="-")
-            self.lbl_eta.config(text=tr("prog_status_completed"))
+            self._set_cached_label("speed", self.lbl_speed, "-")
+            self._set_cached_label("eta", self.lbl_eta, tr("prog_status_completed"))
             self.btn_pause.config(text=tr("prog_pause"), icon="pause")
         else:
             # receiving
@@ -2587,32 +2634,52 @@ class DownloadProgressDialog:
             if tot_b > 0:
                 self.total_bytes = tot_b
 
+            visible = is_window_effectively_visible(self.top)
+            bar_changed = False
+
             if tot_b > 0:
                 pct = min(100.0, (dl_b / tot_b) * 100.0)
                 pct_int = int(round(pct))
                 self._last_pct = pct_int
-                self.lbl_pct.config(text=f"{pct_int}%")
-                self.lbl_downloaded.config(text=tr("prog_of_total", dl=format_size_id(dl_b), tot=format_size_id(tot_b)))
-                self.lbl_speed.config(text=f"{format_size_id(int(spd))}/{tr('prog_sec_unit')}")
+                self._set_cached_label("pct", self.lbl_pct, f"{pct_int}%")
+                self._set_cached_label(
+                    "dl",
+                    self.lbl_downloaded,
+                    tr("prog_of_total", dl=format_size_id(dl_b), tot=format_size_id(tot_b)),
+                )
+                self._set_cached_label("speed", self.lbl_speed, f"{format_size_id(int(spd))}/{tr('prog_sec_unit')}")
                 if spd > 0 and tot_b > dl_b:
                     rem_sec = (tot_b - dl_b) / spd
-                    self.lbl_eta.config(text=f"~{format_time_left(rem_sec)}")
+                    self._set_cached_label("eta", self.lbl_eta, f"~{format_time_left(rem_sec)}")
                 elif pct >= 100.0:
-                    self.lbl_eta.config(text=tr("prog_status_completed"))
+                    self._set_cached_label("eta", self.lbl_eta, tr("prog_status_completed"))
                     if self._state_key != "merging":
                         self.set_status_state("completed")
                 else:
-                    self.lbl_eta.config(text=tr("prog_calculating"))
+                    self._set_cached_label("eta", self.lbl_eta, tr("prog_calculating"))
                 if self._state_key != "merging":
-                    self.progress_bar.set_progress(pct / 100.0)
+                    if visible:
+                        prev_key = self.progress_bar._last_key
+                        self.progress_bar.set_progress(pct / 100.0)
+                        bar_changed = self.progress_bar._last_key != prev_key
+                        self._pending_bar_spec = None
+                    else:
+                        self._pending_bar_spec = ("det", pct / 100.0)
+                        self._canvas_dirty = True
             else:
                 pct = 0.0
                 self._last_pct = None
-                self.lbl_pct.config(text="-")
-                self.lbl_downloaded.config(text=format_size_id(dl_b))
-                self.lbl_speed.config(text=f"{format_size_id(int(spd))}/{tr('prog_sec_unit')}" if spd > 0 else "-")
-                self.lbl_eta.config(text=tr("prog_calculating") if dl_b <= 0 else "-")
-                self.progress_bar.set_indeterminate(True, timers=self._timers)
+                self._set_cached_label("pct", self.lbl_pct, "-")
+                self._set_cached_label("dl", self.lbl_downloaded, format_size_id(dl_b))
+                self._set_cached_label("speed", self.lbl_speed, f"{format_size_id(int(spd))}/{tr('prog_sec_unit')}" if spd > 0 else "-")
+                self._set_cached_label("eta", self.lbl_eta, tr("prog_calculating") if dl_b <= 0 else "-")
+                if visible:
+                    self.progress_bar.set_indeterminate(True, timers=self._timers)
+                    self._pending_bar_spec = None
+                else:
+                    self.progress_bar.stop_animation()
+                    self._pending_bar_spec = ("ind",)
+                    self._canvas_dirty = True
 
             self._update_window_title()
 
@@ -2625,13 +2692,12 @@ class DownloadProgressDialog:
                 capped_parts = None
                 row_count = min(32, max(1, self.parts))
 
-            # Keep persistent compat seg_canvas coordinates updated without delete("all")
-            seg_w = max(520, self.top.winfo_width() - 36)
+            # Only update compat seg_canvas coordinates when mapped & visible (zero wasted Tcl calls)
+            seg_mapped = bool(visible and self.seg_canvas.winfo_ismapped())
+            seg_w = max(520, self.top.winfo_width() - 36) if seg_mapped else 520
             chunk_width = seg_w / max(1, row_count)
             rows = []
             for i in range(row_count):
-                x0 = i * chunk_width
-                x1 = (i + 1) * chunk_width
                 if capped_parts is not None:
                     p_data = capped_parts[i]
                     p_dl = max(0, int(p_data.get("downloaded", 0) or 0))
@@ -2658,13 +2724,16 @@ class DownloadProgressDialog:
                     raw_st = ""
                     row_name = tr("prog_row_name", idx=i + 1)
 
-                part_fill_w = chunk_width * part_ratio
-                if i < len(self.seg_bg_rects):
-                    self.seg_canvas.coords(self.seg_bg_rects[i], x0, 2, x1, 20)
-                if i < len(self.seg_fill_rects):
-                    self.seg_canvas.coords(self.seg_fill_rects[i], x0, 2, x0 + part_fill_w, 20)
-                if i > 0 and (i - 1) < len(self.seg_dividers):
-                    self.seg_canvas.coords(self.seg_dividers[i - 1], x0, 0, x0, 22)
+                if seg_mapped:
+                    x0 = i * chunk_width
+                    x1 = (i + 1) * chunk_width
+                    part_fill_w = chunk_width * part_ratio
+                    if i < len(self.seg_bg_rects):
+                        self.seg_canvas.coords(self.seg_bg_rects[i], x0, 2, x1, 20)
+                    if i < len(self.seg_fill_rects):
+                        self.seg_canvas.coords(self.seg_fill_rects[i], x0, 2, x0 + part_fill_w, 20)
+                    if i > 0 and (i - 1) < len(self.seg_dividers):
+                        self.seg_canvas.coords(self.seg_dividers[i - 1], x0, 0, x0, 22)
 
                 if "done" in raw_st or "selesai" in raw_st or (tot_b > 0 and part_ratio >= 0.999):
                     st_txt, col = tr("prog_row_done"), THEME["success"]
@@ -2684,8 +2753,15 @@ class DownloadProgressDialog:
                     "bar_color": THEME["success"] if st_txt == tr("prog_row_done") else THEME["accent_primary"],
                     "status_color": col,
                 })
-            self.conn_table.set_rows(rows)
-            self.lbl_connections.config(text=str(len(rows)))
+            render_table = bool(visible and self.show_details and self.active_tab == 1)
+            prev_sigs = tuple(self.conn_table._slot_render_sigs)
+            self.conn_table.set_rows(rows, render=render_table)
+            if render_table:
+                if bar_changed or tuple(self.conn_table._slot_render_sigs) != prev_sigs:
+                    self._canvas_redraw_count += 1
+            else:
+                self._canvas_dirty = True
+            self._set_cached_label("conns", self.lbl_connections, str(len(rows)))
         except Exception:
             pass
 
@@ -2762,6 +2838,17 @@ class DownloadProgressDialog:
         try:
             if hasattr(self, "progress_bar") and self.progress_bar is not None:
                 self.progress_bar.stop_animation()
+                self.progress_bar._bar_photo = None
+        except Exception:
+            pass
+        try:
+            if hasattr(self, "conn_table") and self.conn_table is not None:
+                self.conn_table.clear_caches()
+        except Exception:
+            pass
+        try:
+            self._ext_tile_photo = None
+            self._ui_cache.clear()
         except Exception:
             pass
         try:
@@ -2771,6 +2858,11 @@ class DownloadProgressDialog:
             pass
         try:
             self.top.destroy()
+        except Exception:
+            pass
+        try:
+            from jpd_gui.theme import drain_deferred_tk_gc
+            drain_deferred_tk_gc()
         except Exception:
             pass
 
@@ -4598,7 +4690,12 @@ class OptionsDialog:
                     "other_chromium": bool(self.cb_other_chromium_var.get()),
                 })
                 self.sm.data["browser_integration"] = bi_out
-                self.sm.set_autorun_startup(bool(self.cb_startup_var.get()))
+                prev_startup = self.sm.get_autorun_startup()
+                new_startup = bool(self.cb_startup_var.get())
+                if new_startup != prev_startup or new_startup:
+                    self.sm.set_autorun_startup(new_startup)
+                else:
+                    self.sm.data["autorun_startup"] = False
                 self.sm.set_close_to_tray(bool(self.cb_close_tray_var.get()))
                 self.sm.set_start_minimized(bool(self.cb_start_minimized_var.get()))
                 self.sm.set_play_sound_on_complete(bool(self.cb_sound_var.get()))

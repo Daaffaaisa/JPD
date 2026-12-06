@@ -11,21 +11,24 @@ from jpd_gui.settings import (
 )
 
 
-def test_settings_manager_system_options():
+def test_settings_manager_system_options(monkeypatch):
+    monkeypatch.setattr("jpd_gui.settings.set_windows_startup", lambda _v: True)
     with tempfile.TemporaryDirectory() as tmpdir:
         cfg = os.path.join(tmpdir, "settings.json")
         sm = SettingsManager(config_path=cfg)
 
-        # Check default values
+        # Check default values for a brand-new user (autorun_startup & monitor_clipboard default OFF)
         assert sm.get_close_to_tray() is True
-        assert sm.get_autorun_startup() is True
+        assert sm.get_autorun_startup() is False
+        assert sm.get_monitor_clipboard() is False
         assert sm.get_start_minimized() is False
         assert sm.get_play_sound_on_complete() is True
         assert sm.get_confirm_on_delete() is True
 
-        # Mutate values
+        # Mutate values (including enabling & disabling startup/clipboard)
         sm.set_close_to_tray(False)
-        sm.set_autorun_startup(False)
+        sm.set_autorun_startup(True)
+        sm.set_monitor_clipboard(True)
         sm.set_start_minimized(True)
         sm.set_play_sound_on_complete(False)
         sm.set_confirm_on_delete(False)
@@ -33,10 +36,15 @@ def test_settings_manager_system_options():
         # Verify on reloaded instance
         sm2 = SettingsManager(config_path=cfg)
         assert sm2.get_close_to_tray() is False
-        assert sm2.get_autorun_startup() is False
+        assert sm2.get_autorun_startup() is True
+        assert sm2.get_monitor_clipboard() is True
         assert sm2.get_start_minimized() is True
         assert sm2.get_play_sound_on_complete() is False
         assert sm2.get_confirm_on_delete() is False
+
+        # Cleanly disable autorun again so test leaves HKCU Run clean
+        sm2.set_autorun_startup(False)
+        assert SettingsManager(config_path=cfg).get_autorun_startup() is False
 
 
 @pytest.mark.unit_stub

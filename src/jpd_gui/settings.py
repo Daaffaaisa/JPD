@@ -227,14 +227,14 @@ class SettingsManager:
     DEFAULT_EXCEPTIONS = "*.speedtest.net *.fast.com"
 
     DEFAULT_BOOLS = {
-        "autorun_startup": True,
+        "autorun_startup": False,
         "close_to_tray": True,
         "start_minimized": False,
         "play_sound_on_complete": True,
         "confirm_on_delete": True,
         "autoclose_progress": False,
         "show_complete_dialog": True,
-        "monitor_clipboard": True,
+        "monitor_clipboard": False,
         "reduced_motion": False,
         "opaque_mode": False,
         "write_motw_zone_identifier": True,
@@ -826,7 +826,7 @@ class SettingsManager:
             self._save()
 
     def get_autorun_startup(self) -> bool:
-        return self._get_bool("autorun_startup", True)
+        return self._get_bool("autorun_startup", False)
 
     def set_autorun_startup(self, val: bool) -> None:
         with self._lock:
@@ -891,7 +891,7 @@ class SettingsManager:
             self._save()
 
     def get_monitor_clipboard(self) -> bool:
-        return self._get_bool("monitor_clipboard", True)
+        return self._get_bool("monitor_clipboard", False)
 
     def set_monitor_clipboard(self, val: bool) -> None:
         with self._lock:

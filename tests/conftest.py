@@ -206,7 +206,7 @@ def isolate_test_settings(monkeypatch, tmp_path):
         "confirm_on_delete": True,
         "autoclose_progress": False,
         "show_complete_dialog": True,
-        "monitor_clipboard": True,
+        "monitor_clipboard": False,
         "reduced_motion": False,
         "opaque_mode": False,
         "file_types": settings.DEFAULT_FILE_TYPES,

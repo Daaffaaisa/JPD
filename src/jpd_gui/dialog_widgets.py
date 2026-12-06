@@ -284,6 +284,82 @@ def max_client_size_for_work_area(
     return (max_w, max_h)
 
 
+def is_window_effectively_visible(top: Any) -> bool:
+    """Returns False if `top` is destroyed, minimized (`iconic`), withdrawn, unmapped,
+    or completely occluded behind a higher visible opaque Win32 top-level window."""
+    if top is None:
+        return False
+    try:
+        if not top.winfo_exists():
+            return False
+        if top.state() in ("iconic", "withdrawn"):
+            return False
+        if not top.winfo_viewable():
+            return False
+    except Exception:
+        return False
+
+    if sys.platform == "win32":
+        try:
+            import ctypes.wintypes as wt
+
+            user32 = ctypes.windll.user32
+            dwmapi = getattr(ctypes.windll, "dwmapi", None)
+            raw_id = int(top.winfo_id())
+            hwnd = int(user32.GetAncestor(raw_id, 2) or user32.GetParent(raw_id) or raw_id)
+            if not hwnd or not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
+                return False
+            rc = wt.RECT()
+            if not user32.GetWindowRect(hwnd, ctypes.byref(rc)):
+                return True
+            if rc.right <= rc.left or rc.bottom <= rc.top:
+                return False
+
+            GW_HWNDPREV = 3
+            DWMWA_CLOAKED = 14
+            cur = user32.GetWindow(hwnd, GW_HWNDPREV)
+            steps = 0
+            while cur and steps < 48:
+                steps += 1
+                if user32.IsWindowVisible(cur) and not user32.IsIconic(cur):
+                    # Skip cloaked UWP/system windows
+                    cloaked = wt.DWORD(0)
+                    if dwmapi is not None:
+                        try:
+                            dwmapi.DwmGetWindowAttribute(cur, DWMWA_CLOAKED, ctypes.byref(cloaked), ctypes.sizeof(cloaked))
+                        except Exception:
+                            cloaked.value = 0
+                    if cloaked.value == 0:
+                        hrc = wt.RECT()
+                        if user32.GetWindowRect(cur, ctypes.byref(hrc)):
+                            # Ignore tiny/degenerate or transparent layered tooltips
+                            if (
+                                hrc.left <= rc.left
+                                and hrc.top <= rc.top
+                                and hrc.right >= rc.right
+                                and hrc.bottom >= rc.bottom
+                                and (hrc.right - hrc.left) >= (rc.right - rc.left)
+                                and (hrc.bottom - hrc.top) >= (rc.bottom - rc.top)
+                            ):
+                                ex_style = int(user32.GetWindowLongW(cur, -20) or 0)  # GWL_EXSTYLE
+                                WS_EX_LAYERED = 0x00080000
+                                WS_EX_TRANSPARENT = 0x00000020
+                                if not (ex_style & WS_EX_TRANSPARENT):
+                                    is_opaque = True
+                                    if ex_style & WS_EX_LAYERED:
+                                        alpha = wt.BYTE(255)
+                                        flags = wt.DWORD(0)
+                                        if user32.GetLayeredWindowAttributes(cur, None, ctypes.byref(alpha), ctypes.byref(flags)):
+                                            if (flags.value & 0x2) and alpha.value < 245:
+                                                is_opaque = False
+                                    if is_opaque:
+                                        return False
+                cur = user32.GetWindow(cur, GW_HWNDPREV)
+        except Exception:
+            pass
+    return True
+
+
 def center_modal_on_parent(
     top: tk.Toplevel,
     parent: Any,
@@ -2450,6 +2526,70 @@ class GlassPillBadge(tk.Canvas):
         return super().cget(key)
 
 
+_PROGRESS_TRACK_PIL_CACHE: dict[tuple[Any, ...], Any] = {}
+_PROGRESS_GRAD_PIL_CACHE: dict[tuple[Any, ...], Any] = {}
+
+
+def _get_cached_progress_track(sw: int, sh: int, sr: int, track_hex: str, parent_bg: str):
+    """Returns cached (track_base_rgba, track_mask_l) pure PIL images (zero GDI handles)."""
+    from PIL import Image, ImageDraw
+    from jpd_gui.theme import parse_rgba
+
+    key = (sw, sh, sr, track_hex, parent_bg)
+    hit = _PROGRESS_TRACK_PIL_CACHE.get(key)
+    if hit is not None:
+        return hit
+    bg_rgba = parse_rgba(parent_bg)
+    trk_rgba = parse_rgba(track_hex)
+    base = Image.new("RGBA", (sw, sh), (bg_rgba[0], bg_rgba[1], bg_rgba[2], 255))
+    track_layer = Image.new("RGBA", (sw, sh), (trk_rgba[0], trk_rgba[1], trk_rgba[2], 255))
+    track_mask = Image.new("L", (sw, sh), 0)
+    ImageDraw.Draw(track_mask).rounded_rectangle([0, 0, sw - 1, sh - 1], radius=sr, fill=255)
+    composited = Image.composite(track_layer, base, track_mask)
+    if len(_PROGRESS_TRACK_PIL_CACHE) >= 24:
+        _PROGRESS_TRACK_PIL_CACHE.pop(next(iter(_PROGRESS_TRACK_PIL_CACHE)), None)
+    _PROGRESS_TRACK_PIL_CACHE[key] = (composited, track_mask)
+    return composited, track_mask
+
+
+def _make_fast_hgrad_rgba(sw: int, sh: int, x0: int, span: int, c1: tuple[int, ...], c2: tuple[int, ...]):
+    """Builds a horizontal RGBA linear gradient in C via cached PIL linear_gradient + ImageOps.colorize."""
+    from PIL import Image, ImageOps
+
+    if c1[:3] == c2[:3]:
+        gkey = ("solid", sw, sh, c1[:3])
+        hit = _PROGRESS_GRAD_PIL_CACHE.get(gkey)
+        if hit is not None:
+            return hit
+        img = Image.new("RGBA", (sw, sh), (c1[0], c1[1], c1[2], 255))
+        if len(_PROGRESS_GRAD_PIL_CACHE) >= 24:
+            _PROGRESS_GRAD_PIL_CACHE.pop(next(iter(_PROGRESS_GRAD_PIL_CACHE)), None)
+        _PROGRESS_GRAD_PIL_CACHE[gkey] = img
+        return img
+
+    span_w = max(2, int(span))
+    # Cache canonical 256x1 RGB ramp per color pair (pure PIL, 0 GDI handles)
+    rkey = ("ramp", c1[:3], c2[:3])
+    grad_rgb_256 = _PROGRESS_GRAD_PIL_CACHE.get(rkey)
+    if grad_rgb_256 is None:
+        ramp = Image.linear_gradient("L").crop((0, 0, 1, 256)).transpose(Image.Transpose.ROTATE_90)
+        grad_rgb_256 = ImageOps.colorize(ramp, black=c1[:3], white=c2[:3]).convert("RGBA")
+        if len(_PROGRESS_GRAD_PIL_CACHE) >= 24:
+            _PROGRESS_GRAD_PIL_CACHE.pop(next(iter(_PROGRESS_GRAD_PIL_CACHE)), None)
+        _PROGRESS_GRAD_PIL_CACHE[rkey] = grad_rgb_256
+
+    grad_span = grad_rgb_256.resize((span_w, 1), Image.Resampling.BILINEAR)
+    if x0 == 0 and span_w >= sw:
+        strip = grad_span.crop((0, 0, sw, 1))
+    else:
+        strip = Image.new("RGBA", (sw, 1), (c2[0], c2[1], c2[2], 255))
+        if x0 > 0:
+            left_pad = Image.new("RGBA", (min(sw, x0), 1), (c1[0], c1[1], c1[2], 255))
+            strip.paste(left_pad, (0, 0))
+        strip.paste(grad_span, (x0, 0))
+    return strip.resize((sw, sh), Image.Resampling.NEAREST)
+
+
 def render_progress_composite_photo(
     master: tk.Misc,
     width: int,
@@ -2459,9 +2599,9 @@ def render_progress_composite_photo(
     fill_left: Any,
     fill_right: Any,
     parent_bg: str,
-    supersample: int = 4,
+    supersample: int = 2,
 ) -> Optional[Any]:
-    """Renders a 4x-SSAA track + gradient/solid rounded pill fill in a single halo-free pass."""
+    """Renders a supersampled track + gradient/solid rounded pill fill in a single fast C-accelerated pass."""
     try:
         from PIL import Image, ImageDraw, ImageTk
         from jpd_gui.theme import parse_rgba
@@ -2473,38 +2613,18 @@ def render_progress_composite_photo(
     ss = max(2, min(4, int(supersample)))
     sw, sh = w * ss, h * ss
     sr = max(2, sh // 2)
-    bg_rgba = parse_rgba(parent_bg)
-    trk_rgba = parse_rgba(track_hex)
 
-    base = Image.new("RGBA", (sw, sh), (bg_rgba[0], bg_rgba[1], bg_rgba[2], 255))
-    track_layer = Image.new("RGBA", (sw, sh), (trk_rgba[0], trk_rgba[1], trk_rgba[2], 255))
-    track_mask = Image.new("L", (sw, sh), 0)
-    ImageDraw.Draw(track_mask).rounded_rectangle([0, 0, sw - 1, sh - 1], radius=sr, fill=255)
-    base = Image.composite(track_layer, base, track_mask)
-
+    base, _track_mask = _get_cached_progress_track(sw, sh, sr, track_hex, parent_bg)
     if fw > 0:
-        sfw = max(sh, fw * ss)
-        sfw = min(sw, sfw)
+        sfw = min(sw, max(sh, fw * ss))
         c1 = parse_rgba(fill_left)
         c2 = parse_rgba(fill_right)
         fill_mask = Image.new("L", (sw, sh), 0)
         ImageDraw.Draw(fill_mask).rounded_rectangle([0, 0, sfw - 1, sh - 1], radius=sr, fill=255)
-        if c1[:3] == c2[:3]:
-            fill_layer = Image.new("RGBA", (sw, sh), (c1[0], c1[1], c1[2], 255))
-        else:
-            strip = Image.new("RGBA", (sw, 1))
-            spx = strip.load()
-            denom = max(1, sfw - 1)
-            for x in range(sw):
-                t = min(1.0, x / denom)
-                r = round(c1[0] + (c2[0] - c1[0]) * t)
-                g = round(c1[1] + (c2[1] - c1[1]) * t)
-                b = round(c1[2] + (c2[2] - c1[2]) * t)
-                spx[x, 0] = (r, g, b, 255)
-            fill_layer = strip.resize((sw, sh), Image.Resampling.NEAREST)
+        fill_layer = _make_fast_hgrad_rgba(sw, sh, 0, sfw, c1, c2)
         base = Image.composite(fill_layer, base, fill_mask)
 
-    out_im = base.resize((w, h), Image.Resampling.LANCZOS).convert("RGB")
+    out_im = base.resize((w, h), Image.Resampling.BILINEAR).convert("RGB")
     return ImageTk.PhotoImage(out_im, master=master)
 
 
@@ -2518,9 +2638,9 @@ def render_indeterminate_progress_photo(
     fill_left: Any,
     fill_right: Any,
     parent_bg: str,
-    supersample: int = 4,
+    supersample: int = 2,
 ) -> Optional[Any]:
-    """Renders a 4x-SSAA indeterminate sliding pill segment clipped cleanly inside the rounded track."""
+    """Renders a supersampled indeterminate sliding pill segment clipped cleanly inside the rounded track."""
     try:
         from PIL import Image, ImageChops, ImageDraw, ImageTk
         from jpd_gui.theme import parse_rgba
@@ -2531,15 +2651,8 @@ def render_indeterminate_progress_photo(
     ss = max(2, min(4, int(supersample)))
     sw, sh = w * ss, h * ss
     sr = max(2, sh // 2)
-    bg_rgba = parse_rgba(parent_bg)
-    trk_rgba = parse_rgba(track_hex)
 
-    base = Image.new("RGBA", (sw, sh), (bg_rgba[0], bg_rgba[1], bg_rgba[2], 255))
-    track_layer = Image.new("RGBA", (sw, sh), (trk_rgba[0], trk_rgba[1], trk_rgba[2], 255))
-    track_mask = Image.new("L", (sw, sh), 0)
-    ImageDraw.Draw(track_mask).rounded_rectangle([0, 0, sw - 1, sh - 1], radius=sr, fill=255)
-    base = Image.composite(track_layer, base, track_mask)
-
+    base, track_mask = _get_cached_progress_track(sw, sh, sr, track_hex, parent_bg)
     sx0 = int(seg_x0) * ss
     sx1 = int(seg_x1) * ss
     if sx1 > sx0 and sx1 > 0 and sx0 < sw:
@@ -2548,22 +2661,10 @@ def render_indeterminate_progress_photo(
         seg_mask = Image.new("L", (sw, sh), 0)
         ImageDraw.Draw(seg_mask).rounded_rectangle([sx0, 0, sx1 - 1, sh - 1], radius=sr, fill=255)
         clipped_mask = ImageChops.darker(seg_mask, track_mask)
-        if c1[:3] == c2[:3]:
-            fill_layer = Image.new("RGBA", (sw, sh), (c1[0], c1[1], c1[2], 255))
-        else:
-            strip = Image.new("RGBA", (sw, 1))
-            spx = strip.load()
-            seg_span = max(1, sx1 - sx0 - 1)
-            for x in range(sw):
-                t = max(0.0, min(1.0, (x - sx0) / seg_span))
-                r = round(c1[0] + (c2[0] - c1[0]) * t)
-                g = round(c1[1] + (c2[1] - c1[1]) * t)
-                b = round(c1[2] + (c2[2] - c1[2]) * t)
-                spx[x, 0] = (r, g, b, 255)
-            fill_layer = strip.resize((sw, sh), Image.Resampling.NEAREST)
+        fill_layer = _make_fast_hgrad_rgba(sw, sh, sx0, sx1 - sx0, c1, c2)
         base = Image.composite(fill_layer, base, clipped_mask)
 
-    out_im = base.resize((w, h), Image.Resampling.LANCZOS).convert("RGB")
+    out_im = base.resize((w, h), Image.Resampling.BILINEAR).convert("RGB")
     return ImageTk.PhotoImage(out_im, master=master)
 
 
@@ -2717,12 +2818,13 @@ class GlassGradientProgressBar(tk.Canvas):
                 fill_left=self._fill_start,
                 fill_right=self._fill_end,
                 parent_bg=self._parent_bg,
-                supersample=4,
+                supersample=2,
             )
         else:
-            fill_w = round(w * self._fraction) if self._fraction > 0.001 else 0
-            if fill_w > 0:
-                fill_w = max(h, min(w, fill_w))
+            raw_fill_w = round(w * self._fraction) if self._fraction > 0.001 else 0
+            if raw_fill_w > 0:
+                raw_fill_w = max(h, min(w, raw_fill_w))
+            fill_w = raw_fill_w if raw_fill_w in (0, w) or raw_fill_w <= h else (raw_fill_w & ~3)
             key = ("det", w, h, fill_w, self._fill_start, self._fill_end, self._track_hex)
             if key == self._last_key:
                 return
@@ -2736,7 +2838,7 @@ class GlassGradientProgressBar(tk.Canvas):
                 fill_left=self._fill_start,
                 fill_right=self._fill_end,
                 parent_bg=self._parent_bg,
-                supersample=4,
+                supersample=2,
             )
         if photo is not None:
             self._bar_photo = photo
@@ -2900,6 +3002,8 @@ class ConnectionTableViewport(tk.Frame):
         self._row_font = dialog_font(12, scale=self._scale)
         self._bar_cache: dict[tuple[int, int, int, str], Any] = {}
         self._slot_photos: list[Optional[Any]] = [None] * self.VISIBLE_ROWS
+        self._slot_render_sigs: list[Optional[tuple[Any, ...]]] = [None] * self.VISIBLE_ROWS
+        self._last_more_below: int = -1
         self._fade_photo: Optional[Any] = None
         self._fade_w: int = -1
         self._slots: list[dict[str, int]] = []
@@ -2967,14 +3071,15 @@ class ConnectionTableViewport(tk.Frame):
         self._fade_item = self.viewport.create_image(0, self._view_h, anchor=tk.SW, state="hidden")
         self._layout_columns()
 
-    def _get_row_bar_photo(self, bar_w: int, ratio: float, bar_color: str) -> Optional[Any]:
-        q_w = max(0, min(bar_w, round(bar_w * max(0.0, min(1.0, ratio)))))
-        if q_w > 0:
-            q_w = max(self._bar_h, q_w)
+    def _get_row_bar_photo(self, bar_w: int, ratio: float, bar_color: str) -> tuple[tuple[int, int, int, str], Optional[Any]]:
+        raw_w = max(0, min(bar_w, round(bar_w * max(0.0, min(1.0, ratio)))))
+        if raw_w > 0:
+            raw_w = max(self._bar_h, raw_w)
+        q_w = raw_w if raw_w in (0, bar_w) or raw_w <= self._bar_h else (raw_w & ~3)
         key = (bar_w, self._bar_h, q_w, bar_color)
         cached = self._bar_cache.get(key)
         if cached is not None:
-            return cached
+            return key, cached
         photo = render_progress_composite_photo(
             self.viewport,
             width=bar_w,
@@ -2984,14 +3089,22 @@ class ConnectionTableViewport(tk.Frame):
             fill_left=bar_color,
             fill_right=bar_color,
             parent_bg=self._parent_bg,
-            supersample=4,
+            supersample=2,
         )
         if photo is not None:
             while len(self._bar_cache) >= 24:
                 oldest_key = next(iter(self._bar_cache))
                 self._bar_cache.pop(oldest_key, None)
             self._bar_cache[key] = photo
-        return photo
+        return key, photo
+
+    def clear_caches(self):
+        """Releases all cached Tk PhotoImages (Win32 HBITMAP GDI handles) on dialog close."""
+        self._bar_cache.clear()
+        self._slot_photos = [None] * self.VISIBLE_ROWS
+        self._slot_render_sigs = [None] * self.VISIBLE_ROWS
+        self._fade_photo = None
+        self._fade_w = -1
 
     def _ensure_fade_overlay(self, w: int):
         if w <= 8 or w == self._fade_w:
@@ -3042,15 +3155,16 @@ class ConnectionTableViewport(tk.Frame):
             for item_id, text in zip(self._hdr_items[:4], headers):
                 self.header_canvas.itemconfigure(item_id, text=text)
 
-    def set_rows(self, rows: list[dict[str, Any]], reset_scroll: bool = False):
+    def set_rows(self, rows: list[dict[str, Any]], reset_scroll: bool = False, *, render: bool = True):
         self._rows = list(rows)
         max_off = max(0, len(self._rows) - self.VISIBLE_ROWS)
         if reset_scroll:
             self._scroll_offset = 0
         else:
             self._scroll_offset = max(0, min(max_off, self._scroll_offset))
-        self._render_visible()
-        self._sync_scrollbar(show_thumb=False)
+        if render:
+            self._render_visible()
+            self._sync_scrollbar(show_thumb=False)
 
     def _sync_scrollbar(self, show_thumb: bool = True):
         total = len(self._rows)
@@ -3103,36 +3217,54 @@ class ConnectionTableViewport(tk.Frame):
         total = len(self._rows)
         for i, slot in enumerate(self._slots):
             idx = self._scroll_offset + i
+            prev_sig = self._slot_render_sigs[i]
             if idx < total:
                 row = self._rows[idx]
-                bar_photo = self._get_row_bar_photo(
-                    flex,
-                    float(row.get("ratio", 0.0)),
-                    str(row.get("bar_color", THEME["accent_primary"])),
-                )
-                self._slot_photos[i] = bar_photo
-                self.viewport.itemconfigure(slot["name"], text=row.get("name", ""), state="normal")
-                if bar_photo is not None:
-                    self.viewport.itemconfigure(slot["bar"], image=bar_photo, state="normal")
-                else:
-                    self.viewport.itemconfigure(slot["bar"], state="hidden")
-                self.viewport.itemconfigure(slot["size"], text=row.get("size_text", ""), state="normal")
-                self.viewport.itemconfigure(
-                    slot["status"],
-                    text=row.get("status_text", ""),
-                    fill=row.get("status_color", THEME["text_muted"]),
-                    state="normal",
-                )
+                r_name = row.get("name", "")
+                r_size = row.get("size_text", "")
+                r_stat = row.get("status_text", "")
+                r_col = row.get("status_color", THEME["text_muted"])
+                r_bcol = str(row.get("bar_color", THEME["accent_primary"]))
+                r_ratio = float(row.get("ratio", 0.0))
+                raw_w = max(0, min(flex, round(flex * max(0.0, min(1.0, r_ratio)))))
+                if raw_w > 0:
+                    raw_w = max(self._bar_h, raw_w)
+                q_w = raw_w if raw_w in (0, flex) or raw_w <= self._bar_h else (raw_w & ~3)
+                bar_key = (flex, self._bar_h, q_w, r_bcol)
+                new_sig = (True, r_name, bar_key, r_size, r_stat, r_col)
+                if prev_sig == new_sig:
+                    continue
+                self._slot_render_sigs[i] = new_sig
+
+                if prev_sig is None or not prev_sig[0] or prev_sig[1] != r_name:
+                    self.viewport.itemconfigure(slot["name"], text=r_name, state="normal")
+                if prev_sig is None or not prev_sig[0] or prev_sig[2] != bar_key:
+                    _, bar_photo = self._get_row_bar_photo(flex, r_ratio, r_bcol)
+                    self._slot_photos[i] = bar_photo
+                    if bar_photo is not None:
+                        self.viewport.itemconfigure(slot["bar"], image=bar_photo, state="normal")
+                    else:
+                        self.viewport.itemconfigure(slot["bar"], state="hidden")
+                if prev_sig is None or not prev_sig[0] or prev_sig[3] != r_size:
+                    self.viewport.itemconfigure(slot["size"], text=r_size, state="normal")
+                if prev_sig is None or not prev_sig[0] or prev_sig[4] != r_stat or prev_sig[5] != r_col:
+                    self.viewport.itemconfigure(slot["status"], text=r_stat, fill=r_col, state="normal")
             else:
+                if prev_sig == (False,):
+                    continue
+                self._slot_render_sigs[i] = (False,)
+                self._slot_photos[i] = None
                 for key in ("name", "bar", "size", "status"):
                     self.viewport.itemconfigure(slot[key], state="hidden")
 
         more_below = max(0, total - (self._scroll_offset + self.VISIBLE_ROWS))
-        self.viewport.itemconfigure(self._fade_item, state="normal" if more_below > 0 else "hidden")
-        if more_below > 0:
-            self.viewport.tag_raise(self._fade_item)
-        if self._on_scroll_change is not None:
-            self._on_scroll_change(self._scroll_offset, more_below)
+        if more_below != self._last_more_below:
+            self._last_more_below = more_below
+            self.viewport.itemconfigure(self._fade_item, state="normal" if more_below > 0 else "hidden")
+            if more_below > 0:
+                self.viewport.tag_raise(self._fade_item)
+            if self._on_scroll_change is not None:
+                self._on_scroll_change(self._scroll_offset, more_below)
 
     def hidden_below_count(self) -> int:
         return max(0, len(self._rows) - (self._scroll_offset + self.VISIBLE_ROWS))

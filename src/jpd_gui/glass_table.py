@@ -2110,9 +2110,13 @@ class GlassTableView(tk.Frame):
                 rsig["shim_key"] = shim_coords
                 if shim_coords is not None:
                     self.viewport.coords(rw["prog_shim"], *shim_coords)
-                    self.viewport.itemconfigure(rw["prog_shim"], state="normal")
+                    if not rsig.get("shim_vis"):
+                        self.viewport.itemconfigure(rw["prog_shim"], state="normal")
+                        rsig["shim_vis"] = True
                 else:
-                    self.viewport.itemconfigure(rw["prog_shim"], state="hidden")
+                    if rsig.get("shim_vis", True):
+                        self.viewport.itemconfigure(rw["prog_shim"], state="hidden")
+                        rsig["shim_vis"] = False
         return True
 
     def _schedule_shimmer(self):
@@ -2121,37 +2125,50 @@ class GlassTableView(tk.Frame):
         if self._shimmer_timer_id is not None:
             return
 
+        from jpd_gui.dialog_widgets import is_window_effectively_visible
+        occ_state = [0, True]  # [tick_counter, last_visible]
+
         def _step():
             self._shimmer_timer_id = None
             if not self.winfo_exists():
                 return
             if is_reduced_motion():
                 self._clear_all_shimmers()
-                self._shimmer_timer_id = self.after(1000, _step)
+                # Stop polling completely while Reduced Motion is enabled; woken on toggle in Settings
                 return
             if getattr(self, "_resizing", False) or getattr(self, "_sliding", False) or getattr(self, "_shimmer_paused", False):
                 return
             try:
-                if not self.winfo_toplevel().winfo_viewable():
+                top_w = self.winfo_toplevel()
+                if not top_w.winfo_viewable():
                     self._shimmer_paused = True
+                    return
+                if (occ_state[0] % 5) == 0:
+                    occ_state[1] = is_window_effectively_visible(top_w)
+                occ_state[0] += 1
+                if not occ_state[1]:
+                    occ_state[0] = 0
+                    self._shimmer_timer_id = self.after(500, _step)
                     return
             except Exception:
                 pass
 
             if self._update_shimmer_only():
-                # Active linear 1200ms sweep (~25 FPS) on visible Downloading rows
-                self._shimmer_timer_id = self.after(40, _step)
+                # Active linear 1200ms sweep (~10 FPS) on visible Downloading rows
+                self._shimmer_timer_id = self.after(100, _step)
             else:
-                # Idle: check once per second
-                self._shimmer_timer_id = self.after(1000, _step)
+                # Idle (0 visible Downloading rows): stop timer completely instead of 1 Hz background polling.
+                # Woken immediately when a Downloading row is inserted or updated.
+                self._shimmer_timer_id = None
 
         self._shimmer_timer_id = self.after(100, _step)
 
     def _clear_all_shimmers(self):
         for iid, rw in self._row_widgets.items():
             rsig = self._row_sigs.get(iid)
-            if rsig and rsig.get("shim_key") is not None:
+            if rsig and (rsig.get("shim_key") is not None or rsig.get("shim_vis")):
                 rsig["shim_key"] = None
+                rsig["shim_vis"] = False
                 try:
                     self.viewport.itemconfigure(rw["prog_shim"], state="hidden")
                 except Exception:
@@ -2246,6 +2263,8 @@ class GlassTableView(tk.Frame):
                 self._items.insert(int(index), row_id)
 
         self._update_scroll_bounds()
+        if any(str(t).lower() == "downloading" for t in tags):
+            self._schedule_shimmer()
         self._schedule_coalesced_render()
         return row_id
 
@@ -2280,6 +2299,8 @@ class GlassTableView(tk.Frame):
             self._data[row_id]["meta"] = dict(kwargs["meta"] or {})
         if kwargs:
             self._schedule_coalesced_render()
+            if "tags" in kwargs and any(str(t).lower() == "downloading" for t in self._data[row_id]["tags"]):
+                self._schedule_shimmer()
 
         rec = self._data[row_id]
         if option == "values":

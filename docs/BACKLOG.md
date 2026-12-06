@@ -85,3 +85,14 @@ Seluruh kontrol utama di `OptionsDialog` (Tab *General*, *File Types*, *Save To*
   1. Buat repositori **private** sementara di GitHub dari hasil ekspor bersih (`scripts/export_public_repo.py --strict`).
   2. Jalankan workflow GitHub Actions (`ci.yml` dan dry-run `release.yml`) pada runner Windows resmi GitHub (`windows-latest`).
   3. Perbaiki setiap tes, dependensi, atau langkah build yang gagal di runner sungguhan hingga seluruh job hijau penuh sebelum mengubah repositori menjadi publik atau memublikasikan repositori final.
+
+## 8. Strategi Distribusi `ffmpeg` (Varian LGPL Dibundel pada Artefak Rilis)
+- **Status:** **Keputusan disetujui pengguna — dijadwalkan pada tahap distribusi / rilis (bukan di repositori git)**
+- **Spesifikasi Wajib:**
+  1. **Varian & Versi Tersemat:** Gunakan build **LGPL shared** (`ffmpeg` + `ffprobe` + DLL berdampingan) dengan **versi rilis tertentu yang disematkan** (mis. `ffmpeg-7.1.x-essentials_shared` / rilis LGPL ber-tag tetap — **dilarang** memakai `master-latest` atau URL bergeser).
+  2. **Integritas & Sumber Pengunduhan:** Biner `ffmpeg` **tidak pernah di-commit ke git**. Skrip rilis / `.github/workflows/release.yml` mengunduh arsip versi tersemat saat build rilis dan memverifikasi **checksum SHA-256** secara ketat sebelum ekstraksi.
+  3. **Tata Letak Shared DLL (Kepatuhan LGPL Relinking):** Sertakan `ffmpeg.exe`, `ffprobe.exe`, dan pustaka **DLL berdampingan** di dalam folder distribusi aplikasi (`--onedir`) sehingga pengguna akhir dapat mengganti/memperbarui pustaka LGPL secara mandiri.
+  4. **Lisensi & Tautan Kode Sumber:** Cantumkan teks penuh lisensi **LGPL** serta **tautan kode sumber persis untuk versi yang sama** di `THIRD_PARTY_NOTICES.txt`.
+  5. **Gerbang Verifikasi CI:** Workflow CI/rilis wajib menjalankan `ffmpeg -version` pada biner yang dibundel dan memverifikasi keluarannya **tidak mengandung `--enable-gpl`** dan **tidak mengandung `--enable-nonfree`**.
+  6. **Deteksi Cadangan & Pengaturan Pengguna:** Resolusi runtime memeriksa biner yang dibundel terlebih dahulu, dengan **deteksi `ffmpeg` di `PATH` sebagai cadangan**, serta menyediakan pengaturan di `Settings` bagi pengguna untuk memilih **"Pakai `ffmpeg` saya sendiri"** (*Use my own ffmpeg*).
+  7. **Pelaporan Ukuran & Pengujian Stream HD:** Laporkan ukuran artefak rilis `.zip` **sebelum dan sesudah** pembundelan `ffmpeg`, serta jalankan rangkaian tes E2E **Stream HD** menggunakan biner `ffmpeg` yang dibundel.

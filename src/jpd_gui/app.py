@@ -5674,6 +5674,10 @@ class JPDApp:
         self.speed_history: deque[float] = deque([0.0] * 60, maxlen=60)
         self._last_spark_sample_ts: float = 0.0
         self.progress_dialogs: dict[str, DownloadProgressDialog] = {}
+        self._progress_flush_lock = threading.Lock()
+        self._dirty_progress_snapshots: dict[str, tuple[DownloadProgressDialog, int, int, float, Optional[list[dict]]]] = {}
+        self._progress_flush_timer_id: Optional[str] = None
+        self._progress_flush_interval_ms: int = 240  # Single shared ~4.2 Hz refresh timer across all progress dialogs
         self.toolbar_buttons: list[tuple[Any, str]] = []
         self.secondary_buttons: list[Any] = []
         self.empty_state_frame: Optional[Any] = None
@@ -6352,6 +6356,16 @@ class JPDApp:
             except Exception:
                 pass
             self._tick_ui_id = None
+        p_flush = getattr(self, "_progress_flush_timer_id", None)
+        if p_flush is not None:
+            try:
+                self.root.after_cancel(p_flush)
+            except Exception:
+                pass
+            self._progress_flush_timer_id = None
+        if hasattr(self, "_dirty_progress_snapshots"):
+            with self._progress_flush_lock:
+                self._dirty_progress_snapshots.clear()
         c_wait = getattr(self, "_complete_wait_after_id", None)
         if c_wait is not None:
             try:
@@ -8987,17 +9001,14 @@ class JPDApp:
             prev_b = self.last_bytes.get(task_id, int(task.bytes_downloaded or 0))
             prev_t = self.last_time.get(task_id, now)
             dt = now - prev_t
-            if dt >= 0.15:
+            if dt >= 0.18:
                 speed = max(0.0, (task.bytes_downloaded - prev_b) / dt) if dt > 0 else 0.0
                 self.task_speeds[task_id] = speed
                 self.last_bytes[task_id] = task.bytes_downloaded
                 self.last_time[task_id] = now
                 if progress_dlg:
-                    curr_b = task.bytes_downloaded
-                    tot_b = task.total_bytes
-                    dlg = progress_dlg
                     part_snap = getattr(task, "latest_part_progress", None)
-                    self._post_to_main(lambda b=curr_b, t=tot_b, s=speed, d=dlg, p=part_snap: d.update_progress(b, t, s, part_progress=p))
+                    self._queue_progress_snapshot(task_id, progress_dlg, task.bytes_downloaded, task.total_bytes, speed, part_snap)
 
         def progress_cb(chunk_len: int):
             if _is_stale():
@@ -9351,16 +9362,11 @@ class JPDApp:
                             speed = d.get("speed") or 0.0
                             self.task_speeds[task_id] = float(speed)
                             now_s = time.monotonic()
-                            if progress_dlg and (now_s - last_stream_ui_t >= 0.15 or last_stream_ui_t == 0.0):
+                            if progress_dlg and (now_s - last_stream_ui_t >= 0.18 or last_stream_ui_t == 0.0):
                                 last_stream_ui_t = now_s
-                                curr_b = task.bytes_downloaded
-                                tot_b = task.total_bytes
-                                dlg = progress_dlg
                                 track_rows = _build_stream_track_rows(cur_fn, cur_dl, cur_total, "receiving", info_d)
-                                self._post_to_main(
-                                    lambda b=curr_b, t=tot_b, s=float(speed), dl=dlg, trs=track_rows: dl.update_progress(
-                                        b, t, s, part_progress=trs
-                                    )
+                                self._queue_progress_snapshot(
+                                    task_id, progress_dlg, task.bytes_downloaded, task.total_bytes, float(speed), track_rows
                                 )
                         elif d.get("status") == "finished":
                             if cur_fn and os.path.isfile(cur_fn):
@@ -9889,7 +9895,86 @@ class JPDApp:
         if self._enqueue_main_callback(fn, drop_on_shutdown=drop_on_shutdown):
             self._wake_main_callbacks()
 
+    def _queue_progress_snapshot(
+        self,
+        task_id: str,
+        dlg: DownloadProgressDialog,
+        bytes_downloaded: int,
+        total_bytes: int,
+        speed_bps: float,
+        part_progress: Optional[list[dict]],
+    ) -> None:
+        """Coalesces progress snapshots from any number of worker threads into a single shared 5 Hz main-thread flush timer."""
+        if getattr(self, "_shutting_down", False) or getattr(self, "_is_destroyed", False):
+            return
+        with self._progress_flush_lock:
+            self._dirty_progress_snapshots[task_id] = (dlg, bytes_downloaded, total_bytes, speed_bps, part_progress)
+            need_start = self._progress_flush_timer_id is None
+        if need_start:
+            self._post_to_main(self._ensure_shared_progress_timer)
+
+    def _ensure_shared_progress_timer(self) -> None:
+        if getattr(self, "_shutting_down", False) or getattr(self, "_is_destroyed", False):
+            return
+        try:
+            if not self.root.winfo_exists():
+                return
+        except Exception:
+            return
+        with self._progress_flush_lock:
+            if self._progress_flush_timer_id is not None:
+                return
+            if not self._dirty_progress_snapshots:
+                return
+            self._progress_flush_timer_id = self.root.after(
+                self._progress_flush_interval_ms,
+                self._flush_progress_dialogs_tick,
+            )
+
+    def _flush_progress_dialogs_tick(self, *, from_drain: bool = False) -> None:
+        if not from_drain:
+            with self._progress_flush_lock:
+                self._progress_flush_timer_id = None
+        if getattr(self, "_shutting_down", False) or getattr(self, "_is_destroyed", False):
+            with self._progress_flush_lock:
+                self._dirty_progress_snapshots.clear()
+            return
+        with self._progress_flush_lock:
+            if not self._dirty_progress_snapshots:
+                return
+            batch = list(self._dirty_progress_snapshots.items())
+            self._dirty_progress_snapshots.clear()
+        for _tid, (dlg, b, t, spd, parts_snap) in batch:
+            try:
+                if dlg.top.winfo_exists():
+                    dlg.update_progress(b, t, spd, part_progress=parts_snap)
+            except Exception:
+                pass
+        # Keep the single shared timer alive ONLY while at least one open dialog is actively downloading
+        has_active_dlg = False
+        for tid_k, pd in list(self.progress_dialogs.items()):
+            try:
+                if pd.top.winfo_exists() and getattr(pd, "_state_key", "") in ("receiving", "probing", "merging"):
+                    tk_obj = self.queue.get_task(tid_k)
+                    if tk_obj is not None and tk_obj.status == TaskStatus.DOWNLOADING:
+                        has_active_dlg = True
+                        break
+            except Exception:
+                pass
+        if has_active_dlg:
+            try:
+                if self.root.winfo_exists():
+                    with self._progress_flush_lock:
+                        if self._progress_flush_timer_id is None:
+                            self._progress_flush_timer_id = self.root.after(
+                                self._progress_flush_interval_ms,
+                                self._flush_progress_dialogs_tick,
+                            )
+            except Exception:
+                pass
+
     def _drain_main_callbacks(self) -> None:
+        self._flush_progress_dialogs_tick(from_drain=True)
         while True:
             if getattr(self, "_shutting_down", False) or getattr(self, "_is_destroyed", False):
                 self._flush_main_callbacks_on_shutdown()
