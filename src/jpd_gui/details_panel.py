@@ -413,6 +413,7 @@ def build_details_snapshot(app: Any, tasks: list[Any], lang: str = "en") -> dict
             "lbl_retry": tr("btn_retry", lang=lang),
             "lbl_resume": tr("tb_resume", lang=lang),
             "lbl_folder": tr("det_folder", lang=lang),
+            "lbl_show_progress": tr("det_show_progress", lang=lang),
             "lbl_copied": tr("det_copied", lang=lang),
         }
 
@@ -578,6 +579,7 @@ def _ensure_details_pool(canvas: tk.Canvas, state: dict[str, Any], tags: str):
         "src_box": canvas.create_polygon([0, 0, 10, 0, 10, 10, 0, 10], smooth=True, fill=THEME["input_bg"], outline=THEME["glass_border"], width=1, state="hidden", tags=tags),
         "src_txt": canvas.create_text(0, 0, text="", fill=THEME["text_secondary"], font=f_code, anchor=tk.NW, state="hidden", tags=tags),
         "multi_hint": canvas.create_text(0, 0, text="", fill=THEME["text_muted"], font=f_sub, anchor=tk.NW, state="hidden", tags=tags),
+        "btn_progress": canvas.create_image(0, 0, anchor=tk.NW, state="hidden", tags=tags),
         "btn_primary": canvas.create_image(0, 0, anchor=tk.NW, state="hidden", tags=tags),
         "btn_secondary": canvas.create_image(0, 0, anchor=tk.NW, state="hidden", tags=tags),
         "btn_copy": canvas.create_image(0, 0, anchor=tk.NW, state="hidden", tags=tags),
@@ -623,6 +625,7 @@ def _details_snap_sig(snap: dict[str, Any]) -> Any:
             snap.get("lbl_size"),
             snap.get("lbl_save"),
             snap.get("lbl_last_event"),
+            snap.get("lbl_show_progress"),
             snap.get("lbl_source"),
             snap.get("lbl_pause"),
             snap.get("lbl_resume"),
@@ -696,6 +699,9 @@ def paint_details_surface(
     # Bottom button dimensions (pinned cleanly at footer bottom)
     btn_h = 28 if ultra_v else (30 if compact_v else 34)
     btn_y = (oy + ph) - bot_pad - btn_h
+    prog_btn_h = 24 if ultra_v else (26 if compact_v else 30)
+    prog_gap = 6 if ultra_v else 8
+    prog_btn_y = btn_y - prog_btn_h - prog_gap
 
     static_sig = (
         tags,
@@ -720,10 +726,11 @@ def paint_details_surface(
             canvas.move(it["btn_secondary"], 0, btn_dy)
             if mode == "single":
                 canvas.move(it["btn_copy"], 0, btn_dy)
+                canvas.move(it["btn_progress"], 0, btn_dy)
         if mode == "single":
             url_y = oy + state["url_rel_y"]
-            box_max_bot = btn_y - (8 if ultra_v else (10 if compact_v else 14))
-            avail_box_h = max(26 if ultra_v else 32, box_max_bot - url_y)
+            box_max_bot = prog_btn_y - (6 if ultra_v else (8 if compact_v else 10))
+            avail_box_h = max(24 if ultra_v else 30, box_max_bot - url_y)
             code_line_h = 13 if compact_v else 15
             pad_box_v = 10 if ultra_v else 14
             max_url_lines = max(1, min(3 if ultra_v else 5, (avail_box_h - pad_box_v) // code_line_h))
@@ -735,7 +742,7 @@ def paint_details_surface(
                 canvas.itemconfigure(it["src_txt"], text="\n".join(url_lines))
             else:
                 url_lines = state["prev_url_lines"]
-            box_h = max(26 if ultra_v else 34, min(avail_box_h, len(url_lines) * code_line_h + (10 if ultra_v else 16)))
+            box_h = max(24 if ultra_v else 30, min(avail_box_h, len(url_lines) * code_line_h + (10 if ultra_v else 16)))
             if box_h != state["prev_box_h"]:
                 box_pts = round_rectangle_points(in_x, url_y, in_x + in_w, url_y + box_h, RADIUS_SM)
                 canvas.coords(it["src_box"], *box_pts)
@@ -743,7 +750,10 @@ def paint_details_surface(
         for k, (rx0, ry0, rx1, ry1) in state["rel_bounds_top"].items():
             bounds[k] = (ox + rx0, oy + ry0, ox + rx1, oy + ry1)
         for k, (rx0, rx1) in state["rel_bounds_bot"].items():
-            bounds[k] = (ox + rx0, btn_y, ox + rx1, btn_y + btn_h)
+            if k == "progress":
+                bounds[k] = (ox + rx0, prog_btn_y, ox + rx1, prog_btn_y + prog_btn_h)
+            else:
+                bounds[k] = (ox + rx0, btn_y, ox + rx1, btn_y + btn_h)
         state["prev_ox"] = ox
         state["prev_oy"] = oy
         state["prev_btn_y"] = btn_y
@@ -896,14 +906,14 @@ def paint_details_surface(
 
         cur_y += (12 if ultra_v else (14 if compact_v else 18))
         state["url_rel_y"] = cur_y - oy
-        box_max_bot = btn_y - (8 if ultra_v else (10 if compact_v else 14))
-        avail_box_h = max(26 if ultra_v else 32, box_max_bot - cur_y)
+        box_max_bot = prog_btn_y - (6 if ultra_v else (8 if compact_v else 10))
+        avail_box_h = max(24 if ultra_v else 30, box_max_bot - cur_y)
         f_code = _get_font(canvas, state, FONT_CODE, dpi=dpi)
         code_line_h = 13 if compact_v else 15
         pad_box_v = 10 if ultra_v else 14
         max_url_lines = max(1, min(3 if ultra_v else 5, (avail_box_h - pad_box_v) // code_line_h))
         url_lines = wrap_lines_to_width(snap["source_url"], max(40, in_w - 20), f_code, max_lines=max_url_lines)
-        box_h = max(26 if ultra_v else 34, min(avail_box_h, len(url_lines) * code_line_h + (10 if ultra_v else 16)))
+        box_h = max(24 if ultra_v else 30, min(avail_box_h, len(url_lines) * code_line_h + (10 if ultra_v else 16)))
         state["prev_max_url_lines"] = max_url_lines
         state["prev_url_lines"] = url_lines
         state["prev_box_h"] = box_h
@@ -922,6 +932,16 @@ def paint_details_surface(
             fill=_fade_hex(THEME["text_secondary"], a),
             state="normal",
         )
+
+        # Show progress full-width action row above footer buttons
+        prog_lbl = snap.get("lbl_show_progress") or tr("det_show_progress", lang=snap.get("lang"))
+        pg_ph = _get_faded_btn_photo(
+            canvas, photos, in_w, prog_btn_h, RADIUS_BTN, "secondary_card", prog_lbl, None, "normal", dpi, hover_btn == "progress", a
+        )
+        canvas.coords(it["btn_progress"], in_x, prog_btn_y)
+        canvas.itemconfigure(it["btn_progress"], image=pg_ph, state="normal")
+        bounds["progress"] = (in_x, prog_btn_y, in_x + in_w, prog_btn_y + prog_btn_h)
+        rel_bounds_bot["progress"] = (in_x - ox, in_x - ox + in_w)
 
         # Footer action buttons: Pause/Resume | Folder | Copy icon (34x34)
         copy_w = btn_h
@@ -991,7 +1011,7 @@ def paint_details_surface(
         else:
             canvas.itemconfigure(it["hero_status"], state="hidden")
 
-        for k_hide in ("prog_trough", "prog_fill", "src_box", "btn_copy"):
+        for k_hide in ("prog_trough", "prog_fill", "src_box", "btn_copy", "btn_progress"):
             canvas.itemconfigure(it[k_hide], state="hidden")
         for k_hide_txt in ("prog_sub", "src_hdr", "copied_badge", "src_txt"):
             canvas.itemconfigure(it[k_hide_txt], state="hidden", text="")
@@ -1205,13 +1225,16 @@ def render_details_bitmaps(
             d.text((in_x + in_w, cur_y - 1), f"✓ {snap['lbl_copied']}", fill=_hex_rgba(THEME["accent_primary"]), font=f_cop, anchor="rt")
 
         cur_y += 12 if ultra_v else (14 if compact_v else 18)
-        box_max_bot = btn_y - (8 if ultra_v else (10 if compact_v else 14))
-        avail_box_h = max(26 if ultra_v else 32, box_max_bot - cur_y)
+        prog_btn_h = 24 if ultra_v else (26 if compact_v else 30)
+        prog_gap = 6 if ultra_v else 8
+        prog_btn_y = btn_y - prog_btn_h - prog_gap
+        box_max_bot = prog_btn_y - (6 if ultra_v else (8 if compact_v else 10))
+        avail_box_h = max(24 if ultra_v else 30, box_max_bot - cur_y)
         code_line_h = 13 if compact_v else 15
         pad_box_v = 10 if ultra_v else 14
         max_url_lines = max(1, min(3 if ultra_v else 5, (avail_box_h - pad_box_v) // code_line_h))
         url_lines = wrap_lines_to_width(snap["source_url"], max(40, in_w - 20), _PilFontMeas(f_code), max_lines=max_url_lines)
-        box_h = max(26 if ultra_v else 34, min(avail_box_h, len(url_lines) * code_line_h + (10 if ultra_v else 16)))
+        box_h = max(24 if ultra_v else 30, min(avail_box_h, len(url_lines) * code_line_h + (10 if ultra_v else 16)))
         d.rounded_rectangle(
             [in_x, cur_y, in_x + in_w, cur_y + box_h],
             radius=RADIUS_SM,
@@ -1222,6 +1245,10 @@ def render_details_bitmaps(
         url_pad_y = 5 if ultra_v else 8
         for idx_ul, uline in enumerate(url_lines):
             d.text((in_x + 10, cur_y + url_pad_y + idx_ul * code_line_h), uline, fill=_hex_rgba(THEME["text_secondary"]), font=f_code, anchor="lt")
+
+        prog_lbl = snap.get("lbl_show_progress") or tr("det_show_progress", lang=snap.get("lang"))
+        pg_im = render_button_rgba(in_w, prog_btn_h, RADIUS_BTN, "secondary_card", prog_lbl, None, state="normal", dpi=dpi)
+        fg.alpha_composite(pg_im, (in_x, prog_btn_y))
 
         copy_w = btn_h
         gap = 8
@@ -1291,6 +1318,7 @@ class LiquidGlassDetailsPanel(tk.Canvas):
         on_remove_action: Callable[[], Any],
         on_copy_action: Callable[[], Any],
         on_close_action: Callable[[], Any],
+        on_progress_action: Optional[Callable[[], Any]] = None,
         render_bg_fn: Callable[..., bool],
         r: int = RADIUS_PANEL,
     ):
@@ -1303,6 +1331,7 @@ class LiquidGlassDetailsPanel(tk.Canvas):
         self._on_remove = on_remove_action
         self._on_copy = on_copy_action
         self._on_close = on_close_action
+        self._on_progress = on_progress_action
 
         self._snap: dict[str, Any] = {"mode": "hidden", "sel_sig": ()}
         self._paint_state: dict[str, Any] = {}
@@ -1384,10 +1413,10 @@ class LiquidGlassDetailsPanel(tk.Canvas):
         if hit != self._hover_btn:
             prev_btn = self._hover_btn
             self._hover_btn = hit
-            is_clickable = hit in ("primary", "secondary", "copy", "close")
+            is_clickable = hit in ("primary", "secondary", "copy", "close", "progress")
             self.configure(cursor="hand2" if is_clickable else "")
             self._update_hover_tooltip(hit)
-            if (prev_btn in ("primary", "secondary", "copy", "close")) or is_clickable:
+            if (prev_btn in ("primary", "secondary", "copy", "close", "progress")) or is_clickable:
                 self._redraw_fg()
 
     def _update_hover_tooltip(self, hit: Optional[str]):
@@ -1396,6 +1425,8 @@ class LiquidGlassDetailsPanel(tk.Canvas):
             txt = tr("det_copied") if self.copied_feedback_active else tr("det_copy_tip")
         elif hit == "close":
             txt = tr("det_close_tip")
+        elif hit == "progress":
+            txt = tr("tip_show_progress")
         elif hit == "primary":
             pmode = self._snap.get("primary_mode", "disabled")
             txt = tr("tip_resume") if pmode == "resume" else tr("tip_pause")
@@ -1440,6 +1471,9 @@ class LiquidGlassDetailsPanel(tk.Canvas):
         elif name == "copy" and mode == "single":
             self._on_copy()
             self.trigger_copied_feedback()
+        elif name == "progress" and mode == "single":
+            if self._on_progress is not None:
+                self._on_progress()
         elif name == "close":
             self._on_close()
 

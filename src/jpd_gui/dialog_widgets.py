@@ -155,6 +155,49 @@ class ModalAfterTracker:
                 pass
 
 
+def release_widget_tree_photos(root_widget: Any) -> None:
+    """Deterministically releases all per-widget PhotoImage references across a Tk subtree on dialog close,
+    freeing Win32 HBITMAP GDI handles immediately even when widget<->callback cycles delay cyclic GC."""
+    if root_widget is None:
+        return
+    try:
+        from PIL import ImageTk
+        photo_types: tuple[type, ...] = (tk.PhotoImage, ImageTk.PhotoImage)
+    except Exception:
+        photo_types = (tk.PhotoImage,)
+
+    stack: list[Any] = [root_widget]
+    seen: set[int] = set()
+    while stack:
+        w = stack.pop()
+        wid = id(w)
+        if wid in seen:
+            continue
+        seen.add(wid)
+        try:
+            for ch in w.winfo_children():
+                stack.append(ch)
+        except Exception:
+            pass
+        try:
+            wdict = getattr(w, "__dict__", None)
+            if not isinstance(wdict, dict):
+                continue
+            for attr, val in list(wdict.items()):
+                if attr in ("master", "tk", "_w", "children", "widgetName"):
+                    continue
+                if isinstance(val, photo_types):
+                    wdict[attr] = None
+                elif isinstance(val, dict) and any(isinstance(v, photo_types) for v in val.values()):
+                    val.clear()
+                elif isinstance(val, list) and any(isinstance(v, photo_types) for v in val):
+                    val.clear()
+                elif isinstance(val, tuple) and any(isinstance(v, photo_types) for v in val):
+                    wdict[attr] = ()
+        except Exception:
+            pass
+
+
 _WORK_AREA_OVERRIDE: Optional[tuple[int, int, int, int]] = None
 
 

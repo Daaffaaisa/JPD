@@ -53,6 +53,7 @@ from jpd_gui.dialog_widgets import (
     FileWarningBanner,
     GlassBrowserChip,
     GlassCardBox,
+    release_widget_tree_photos,
     GlassCheckBox,
     GlassGradientProgressBar,
     GlassInputBox,
@@ -2725,7 +2726,9 @@ class DownloadProgressDialog:
 
     def _on_cancel_click(self):
         if self.on_cancel:
-            self.on_cancel(self.task_id)
+            res = self.on_cancel(self.task_id)
+            if res is False:
+                return
         self.close()
 
     def update_progress(
@@ -2975,12 +2978,25 @@ class DownloadProgressDialog:
         except Exception:
             pass
         try:
+            release_widget_tree_photos(self.top)
+        except Exception:
+            pass
+        try:
             self.top.destroy()
         except Exception:
             pass
-        if not was_closed and self.on_close:
+        cb_close = self.on_close
+        self.on_pause = None
+        self.on_cancel = None
+        self.on_resume = None
+        self.on_speed_limit_change = None
+        self.on_autoclose_change = None
+        self.on_close = None
+        self._last_progress_args = None
+        self._metric_caption_lbls.clear()
+        if not was_closed and cb_close:
             try:
-                self.on_close(self.task_id)
+                cb_close(self.task_id)
             except Exception:
                 pass
         try:

@@ -6108,26 +6108,7 @@ class JPDApp:
                 task.url = final_url
                 task.output_path = final_path
                 if action == DialogAction.START:
-                    init_n = self._translate_resume_notice(task.resume_notice) if (task and task.resume_notice) else None
-                    prog_dlg = DownloadProgressDialog(
-                        parent=self.root,
-                        task_id=task_id,
-                        url=final_url,
-                        output_path=final_path,
-                        total_bytes=task.total_bytes,
-                        parts=1 if task.resume_supported is False else chosen_parts,
-                        resume_supported=task.resume_supported,
-                        initial_notice=init_n,
-                        initial_autoclose=self.settings.get_autoclose_progress(),
-                        initial_speed_limit_bps=int(getattr(task, "speed_limit_bps", 0) or 0),
-                        on_pause=lambda tid: self.pause_task_by_id(tid),
-                        on_cancel=lambda tid: self.delete_task_by_id(tid),
-                        on_resume=lambda tid: self.resume_task_by_id(tid),
-                        on_close=lambda tid: self._on_progress_dialog_closed(tid),
-                    )
-                    if init_n and task and task.resume_notice:
-                        prog_dlg._raw_notice_text = task.resume_notice
-                    self.progress_dialogs[task_id] = prog_dlg
+                    prog_dlg = self.show_progress_for_task(task_id, override_parts=chosen_parts)
                     tok_inc = self._reserve_single_slot(task_id)
                     self._run_task_thread(task_id, parts=chosen_parts, progress_dlg=prog_dlg, _pre_reserved_token=tok_inc)
                 elif action == DialogAction.LATER:
@@ -6661,6 +6642,8 @@ class JPDApp:
         self.context_menu.add_command(label=tr("ctx_open_file"), command=self.open_selected_file)
         self.context_menu.add_command(label=tr("ctx_open_folder"), command=self.open_selected_folder)
         self.context_menu.add_command(label=tr("ctx_copy_url"), command=self.copy_selected_url)
+        self.context_menu.add_command(label=tr("ctx_show_progress"), command=self.show_progress_selected)
+        self._ctx_show_progress_idx = 6
         self.context_menu.add_separator()
         self.context_menu.add_command(label=tr("ctx_delete_list"), command=self.delete_selected)
         self.context_menu.add_command(label=tr("ctx_delete_file"), command=self.delete_selected_file_from_disk)
@@ -6682,6 +6665,13 @@ class JPDApp:
             else:
                 self.context_menu.entryconfig(0, label=tr("ctx_resume"), command=self.resume_selected, state=tk.DISABLED)
             self.context_menu.entryconfig(1, label=tr("ctx_pause"), state=tk.NORMAL if has_dl else tk.DISABLED)
+            sp_idx = getattr(self, "_ctx_show_progress_idx", None)
+            if sp_idx is not None:
+                self.context_menu.entryconfig(
+                    sp_idx,
+                    label=tr("ctx_show_progress"),
+                    state=tk.NORMAL if len(valid) == 1 else tk.DISABLED,
+                )
         except Exception:
             pass
 
@@ -7076,6 +7066,7 @@ class JPDApp:
             on_remove_action=self.delete_selected,
             on_copy_action=self._copy_details_link,
             on_close_action=self._close_details_overlay,
+            on_progress_action=self.show_progress_selected,
             render_bg_fn=_render_panel_glass_bg,
             r=RADIUS_PANEL,
         )
@@ -8693,6 +8684,126 @@ class JPDApp:
         res_ok = self._run_task_thread(task_id, parts=conns, progress_dlg=dlg, _pre_reserved_token=slot_tok)
         return res_ok is not False
 
+    def show_progress_selected(self) -> Optional[DownloadProgressDialog]:
+        """Opens or brings to front the single DownloadProgressDialog for the selected task."""
+        tid = self._get_selected_task_id()
+        if not tid:
+            return None
+        return self.show_progress_for_task(tid)
+
+    def show_progress_for_task(
+        self,
+        task_id: str,
+        *,
+        override_parts: Optional[int] = None,
+    ) -> Optional[DownloadProgressDialog]:
+        """Single-source factory enforcing at most ONE DownloadProgressDialog per task.
+
+        If a dialog already exists for `task_id`, brings it to front and flushes deferred UI immediately.
+        Otherwise creates a fresh dialog hydrated with the task's live state and attaches callbacks.
+        """
+        existing = self.progress_dialogs.get(task_id)
+        if existing is not None:
+            try:
+                if existing.top.winfo_exists():
+                    existing.bring_to_front()
+                    return existing
+            except Exception:
+                pass
+            self.progress_dialogs.pop(task_id, None)
+
+        task = self.queue.get_task(task_id)
+        if task is None:
+            return None
+
+        part_snap = getattr(task, "latest_part_progress", None)
+        if override_parts is not None and override_parts > 0:
+            eff_parts = 1 if task.resume_supported is False else int(override_parts)
+        elif part_snap:
+            eff_parts = max(1, min(32, len(part_snap)))
+        elif task.resume_supported is False:
+            eff_parts = 1
+        else:
+            eff_parts = max(1, int(getattr(task, "num_parts", 0) or self.settings.get_max_connections() or 4))
+
+        init_n = self._translate_resume_notice(task.resume_notice) if task.resume_notice else None
+        dlg = DownloadProgressDialog(
+            parent=self.root,
+            task_id=task_id,
+            url=task.url,
+            output_path=task.output_path,
+            total_bytes=int(task.total_bytes or 0),
+            parts=eff_parts,
+            resume_supported=task.resume_supported,
+            initial_notice=init_n,
+            initial_autoclose=self.settings.get_autoclose_progress(),
+            initial_speed_limit_bps=int(getattr(task, "speed_limit_bps", 0) or 0),
+            on_pause=lambda tid: self.pause_task_by_id(tid),
+            on_cancel=lambda tid: self.cancel_task_from_progress_dialog(tid),
+            on_resume=lambda tid: self.resume_task_by_id(tid),
+            on_speed_limit_change=lambda bps, t=task: setattr(t, "speed_limit_bps", int(bps or 0)),
+            on_close=lambda tid: self._on_progress_dialog_closed(tid),
+        )
+        if init_n and task.resume_notice:
+            dlg._raw_notice_text = task.resume_notice
+        self.progress_dialogs[task_id] = dlg
+
+        # Hydrate live metrics & state immediately so reopened dialogs never appear stale/blank
+        curr_b = int(task.bytes_downloaded or 0)
+        tot_b = int(task.total_bytes or 0)
+        curr_spd = float(self.task_speeds.get(task_id, 0.0) or 0.0)
+        phase = self._task_phases.get(task_id)
+        if curr_b > 0 or part_snap:
+            dlg.update_progress(curr_b, tot_b, curr_spd, part_progress=part_snap)
+        if phase == "merging":
+            dlg.set_merging()
+        elif task.status == TaskStatus.PAUSED:
+            dlg.set_paused()
+        elif task.status == TaskStatus.QUEUED:
+            cur_lang = getattr(self, "_active_lang", None)
+            q_notice = tr("tip_waiting_for_slot", lang=cur_lang) if self.is_waiting_for_slot(task_id) else None
+            dlg.set_queued(q_notice)
+        elif task.status == TaskStatus.FAILED:
+            dlg.set_failed(task.error)
+        elif task.status == TaskStatus.COMPLETED:
+            dlg.set_complete(tot_b or curr_b, auto_close=False)
+        elif task.status == TaskStatus.DOWNLOADING and tot_b <= 0 and curr_b <= 0:
+            dlg.set_probing()
+        return dlg
+
+    def cancel_task_from_progress_dialog(self, task_id: str) -> bool:
+        """Cancels an active/incomplete download from its progress dialog, respecting `confirm_on_delete`.
+
+        Returns True if the dialog should close (cancelled or already completed), False if user declined confirmation.
+        """
+        task = self.queue.get_task(task_id)
+        if task is None or task.status == TaskStatus.COMPLETED:
+            return True
+        if self.settings.get_confirm_on_delete():
+            fname = os.path.basename(task.output_path) or task.url or task_id
+            dlg = self.progress_dialogs.get(task_id)
+            parent_win = self.root
+            if dlg is not None:
+                try:
+                    if dlg.top.winfo_exists():
+                        parent_win = dlg.top
+                except Exception:
+                    parent_win = self.root
+            self._blocking_modal_depth += 1
+            try:
+                confirmed = messagebox.askyesno(
+                    tr("confirm_cancel_download_title"),
+                    tr("confirm_cancel_download_msg", name=fname),
+                    parent=parent_win,
+                )
+            finally:
+                self._blocking_modal_depth = max(0, self._blocking_modal_depth - 1)
+            if not confirmed:
+                return False
+        self.delete_task_by_id(task_id)
+        self._sync_contextual_toolbar()
+        return True
+
     def delete_task_by_id(self, task_id: str):
         removed_waiting = False
         with self._task_ctrl_lock:
@@ -8844,27 +8955,7 @@ class JPDApp:
                     task.total_bytes = current_size
 
             if action == DialogAction.START:
-                eff_parts = 1 if (task and task.resume_supported is False) else chosen_parts
-                init_n = self._translate_resume_notice(task.resume_notice) if (task and task.resume_notice) else None
-                prog_dlg = DownloadProgressDialog(
-                    parent=self.root,
-                    task_id=task_id,
-                    url=final_url,
-                    output_path=final_path,
-                    total_bytes=task.total_bytes if task else 0,
-                    parts=eff_parts,
-                    resume_supported=task.resume_supported if task else None,
-                    initial_notice=init_n,
-                    initial_autoclose=self.settings.get_autoclose_progress(),
-                    initial_speed_limit_bps=int(getattr(task, "speed_limit_bps", 0) or 0) if task else 0,
-                    on_pause=lambda tid: self.pause_task_by_id(tid),
-                    on_cancel=lambda tid: self.delete_task_by_id(tid),
-                    on_resume=lambda tid: self.resume_task_by_id(tid),
-                    on_close=lambda tid: self._on_progress_dialog_closed(tid),
-                )
-                if init_n and task and task.resume_notice:
-                    prog_dlg._raw_notice_text = task.resume_notice
-                self.progress_dialogs[task_id] = prog_dlg
+                prog_dlg = self.show_progress_for_task(task_id, override_parts=chosen_parts)
                 tok_start = self._reserve_single_slot(task_id)
                 self._run_task_thread(task_id, parts=chosen_parts, progress_dlg=prog_dlg, _pre_reserved_token=tok_start)
             elif action == DialogAction.LATER:
@@ -9018,6 +9109,16 @@ class JPDApp:
 
         progress_lock = threading.Lock()
 
+        def _live_dlg() -> Optional[DownloadProgressDialog]:
+            cur = self.progress_dialogs.get(task_id)
+            if cur is not None:
+                if getattr(cur, "_closed", False):
+                    return None
+                return cur
+            if progress_dlg is not None and not getattr(progress_dlg, "_closed", False):
+                return progress_dlg
+            return None
+
         if progress_dlg:
             def _on_speed_limit(bps: int):
                 task.speed_limit_bps = bps
@@ -9036,9 +9137,10 @@ class JPDApp:
                 self.task_speeds[task_id] = speed
                 self.last_bytes[task_id] = task.bytes_downloaded
                 self.last_time[task_id] = now
-                if progress_dlg:
+                cur_dlg = _live_dlg()
+                if cur_dlg is not None:
                     part_snap = getattr(task, "latest_part_progress", None)
-                    self._queue_progress_snapshot(task_id, progress_dlg, task.bytes_downloaded, task.total_bytes, speed, part_snap)
+                    self._queue_progress_snapshot(task_id, cur_dlg, task.bytes_downloaded, task.total_bytes, speed, part_snap)
 
         def progress_cb(chunk_len: int):
             if _is_stale():
@@ -9066,9 +9168,11 @@ class JPDApp:
                 self.queue.update_task_metadata(task_id, **meta)
                 if "bytes_downloaded" in meta:
                     self.last_bytes[task_id] = int(meta["bytes_downloaded"] or 0)
-            if "resume_supported" in meta and progress_dlg:
+            if "resume_supported" in meta:
                 rs = meta.get("resume_supported")
-                self._post_to_main(lambda d=progress_dlg, v=rs: d.set_resume_supported(v))
+                cur_dlg = _live_dlg()
+                if cur_dlg is not None:
+                    self._post_to_main(lambda v=rs: (d := _live_dlg()) and d.set_resume_supported(v))
             self._persist_queue(force=False)
 
         def _record_notice_state(raw_msg: str) -> None:
@@ -9080,10 +9184,11 @@ class JPDApp:
                 task.engine_resume_reason = raw_msg
 
         def _dispatch_notice_ui(raw_msg: str) -> None:
-            def _apply_notice_ui(m=raw_msg, d=progress_dlg):
+            def _apply_notice_ui(m=raw_msg):
                 if _is_stale():
                     return
                 self._show_resume_notice(m)
+                d = _live_dlg()
                 if d is not None:
                     try:
                         d.set_notice(self._translate_resume_notice(m), raw_message=m)
@@ -9245,11 +9350,11 @@ class JPDApp:
                                 prev_stream_bytes,
                             )
                             notice_cb(HONEST_FRAGMENT_RESTART_NOTICE)
-                            if progress_dlg:
-                                dl_r = progress_dlg
+                            cur_dlg = _live_dlg()
+                            if cur_dlg is not None:
                                 pb_r = prev_stream_bytes
                                 tb_r = int(task.total_bytes or 0)
-                                self._post_to_main(lambda b=pb_r, t=tb_r, dl=dl_r: dl.update_progress(b, t, 0.0))
+                                self._post_to_main(lambda b=pb_r, t=tb_r: (dl := _live_dlg()) and dl.update_progress(b, t, 0.0))
                         else:
                             part_disk_bytes = 0
                             if os.path.isdir(out_dir):
@@ -9392,11 +9497,12 @@ class JPDApp:
                             speed = d.get("speed") or 0.0
                             self.task_speeds[task_id] = float(speed)
                             now_s = time.monotonic()
-                            if progress_dlg and (now_s - last_stream_ui_t >= 0.18 or last_stream_ui_t == 0.0):
+                            cur_dlg = _live_dlg()
+                            if cur_dlg is not None and (now_s - last_stream_ui_t >= 0.18 or last_stream_ui_t == 0.0):
                                 last_stream_ui_t = now_s
                                 track_rows = _build_stream_track_rows(cur_fn, cur_dl, cur_total, "receiving", info_d)
                                 self._queue_progress_snapshot(
-                                    task_id, progress_dlg, task.bytes_downloaded, task.total_bytes, float(speed), track_rows
+                                    task_id, cur_dlg, task.bytes_downloaded, task.total_bytes, float(speed), track_rows
                                 )
                         elif d.get("status") == "finished":
                             if cur_fn and os.path.isfile(cur_fn):
@@ -9408,13 +9514,13 @@ class JPDApp:
                             if done_sum > 0:
                                 task.bytes_downloaded = max(int(task.bytes_downloaded or 0), done_sum)
                                 task.total_bytes = max(int(task.total_bytes or 0), done_sum)
-                            if progress_dlg:
+                            cur_dlg = _live_dlg()
+                            if cur_dlg is not None:
                                 track_rows = _build_stream_track_rows(cur_fn, completed_tracks.get(cur_fn, 0), completed_tracks.get(cur_fn, 0), "done", info_d)
                                 curr_b = task.bytes_downloaded
                                 tot_b = task.total_bytes
-                                dlg = progress_dlg
                                 self._post_to_main(
-                                    lambda b=curr_b, t=tot_b, dl=dlg, trs=track_rows: dl.update_progress(
+                                    lambda b=curr_b, t=tot_b, trs=track_rows: (dl := _live_dlg()) and dl.update_progress(
                                         b, t, 0.0, part_progress=trs
                                     )
                                 )
@@ -9424,14 +9530,16 @@ class JPDApp:
                             return
                         if d.get("status") == "started":
                             phase_cb("merging")
-                            if progress_dlg:
-                                def _set_merging_ui(dl=progress_dlg):
+                            if _live_dlg() is not None:
+                                def _set_merging_ui():
                                     if _is_stale():
                                         return
-                                    try:
-                                        dl.set_merging()
-                                    except Exception:
-                                        pass
+                                    dl = _live_dlg()
+                                    if dl is not None:
+                                        try:
+                                            dl.set_merging()
+                                        except Exception:
+                                            pass
                                 self._post_to_main(_set_merging_ui)
 
                     headers = {
@@ -9533,7 +9641,7 @@ class JPDApp:
                     self.task_speeds[task_id] = 0.0
                     self._persist_queue(force=True)
                     _release_active_worker()
-                    self._on_download_complete(task, progress_dlg)
+                    self._on_download_complete(task, _live_dlg())
                 except DownloadAborted:
                     if self._task_gen.get(task_id) == my_gen:
                         if (
@@ -9549,8 +9657,9 @@ class JPDApp:
                         self.task_speeds[task_id] = 0.0
                         self._persist_queue(force=True)
 
-                        def _finish_paused_stream(d=progress_dlg):
+                        def _finish_paused_stream():
                             if not _is_stale():
+                                d = _live_dlg()
                                 if task.status == TaskStatus.PAUSED and d is not None:
                                     try:
                                         d.set_paused()
@@ -9577,8 +9686,9 @@ class JPDApp:
                     self.task_speeds[task_id] = 0.0
                     self._persist_queue(force=True)
 
-                    def _finish_failed_stream(d=progress_dlg, err=str(e)):
+                    def _finish_failed_stream(err=str(e)):
                         self._advance_slot_scheduler()
+                        d = _live_dlg()
                         if not _is_stale() and d is not None:
                             try:
                                 d.set_failed(err)
@@ -9592,8 +9702,8 @@ class JPDApp:
             else:
                 if getattr(task, "_needs_initial_probe_explicit", False):
                     task._needs_initial_probe_explicit = False  # type: ignore[attr-defined]
-                    if progress_dlg is not None:
-                        self._post_to_main(lambda d=progress_dlg: d.set_probing())
+                    if _live_dlg() is not None:
+                        self._post_to_main(lambda: (d := _live_dlg()) and d.set_probing())
                     try:
                         pinfo_init = self.engine.probe_info(task.url)
                         if not _is_stale() and not stop_event.is_set():
@@ -9693,8 +9803,9 @@ class JPDApp:
                     self.task_speeds[task_id] = 0.0
                     self._persist_queue(force=True)
 
-                    def _finish_paused_http(d=progress_dlg, notices=tuple(pending_ui_notices)):
+                    def _finish_paused_http(notices=tuple(pending_ui_notices)):
                         if not _is_stale():
+                            d = _live_dlg()
                             for nm in notices:
                                 self._show_resume_notice(nm)
                                 if d is not None:
@@ -9725,7 +9836,7 @@ class JPDApp:
                     for nm in pending_ui_notices:
                         _dispatch_notice_ui(nm)
                     _release_active_worker()
-                    self._on_download_complete(task, progress_dlg)
+                    self._on_download_complete(task, _live_dlg())
                 else:
                     task.error = res.error
                     if res.bytes_downloaded >= 0:
@@ -9737,9 +9848,10 @@ class JPDApp:
                     _free_my_slot(TaskStatus.FAILED)
                     self._persist_queue(force=True)
 
-                    def _finish_failed_http(d=progress_dlg, err=str(res.error), notices=tuple(pending_ui_notices)):
+                    def _finish_failed_http(err=str(res.error), notices=tuple(pending_ui_notices)):
                         self._advance_slot_scheduler()
                         if not _is_stale():
+                            d = _live_dlg()
                             for nm in notices:
                                 self._show_resume_notice(nm)
                                 if d is not None:
@@ -10078,16 +10190,19 @@ class JPDApp:
                 return
             drain_deferred_tk_gc()
             self._sync_contextual_toolbar()
+            active_dlg = self.progress_dialogs.get(task.task_id)
+            if active_dlg is None and progress_dlg is not None and not getattr(progress_dlg, "_closed", False):
+                active_dlg = progress_dlg
             should_auto_close = bool(self.settings.get_autoclose_progress())
-            if progress_dlg:
-                if hasattr(progress_dlg, "should_autoclose"):
-                    should_auto_close = progress_dlg.should_autoclose(should_auto_close)
+            if active_dlg:
+                if hasattr(active_dlg, "should_autoclose"):
+                    should_auto_close = active_dlg.should_autoclose(should_auto_close)
                 try:
-                    progress_dlg.set_complete(task.total_bytes, auto_close=should_auto_close)
+                    active_dlg.set_complete(task.total_bytes, auto_close=should_auto_close)
                 except Exception:
                     if should_auto_close:
                         try:
-                            progress_dlg.close()
+                            active_dlg.close()
                         except Exception:
                             pass
             fname = os.path.basename(task.output_path)
@@ -10119,7 +10234,7 @@ class JPDApp:
                     )
                 self._pump_complete_queue()
 
-            self._cleanup_task_tracking(task.task_id, keep_progress_dialog=(bool(progress_dlg) and not should_auto_close))
+            self._cleanup_task_tracking(task.task_id, keep_progress_dialog=(bool(active_dlg) and not should_auto_close))
             self._advance_slot_scheduler()
             try:
                 if self.root.state() == "withdrawn":

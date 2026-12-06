@@ -83,6 +83,7 @@ STRINGS = {
         "ctx_open_file": "📂 Buka Berkas",
         "ctx_open_folder": "📁 Buka Folder Penyimpanan",
         "ctx_copy_url": "📋 Salin tautan",
+        "ctx_show_progress": "📊 Lihat progres",
         "ctx_delete_list": "🗑 Hapus dari Daftar",
         "ctx_delete_file": "❌ Hapus Berkas dari Komputer",
         # Statuses
@@ -110,6 +111,8 @@ STRINGS = {
         "notice_dismiss": "Tutup",
         "notice_click_hint": "Klik untuk melihat teks lengkap",
         "det_folder": "Folder",
+        "det_show_progress": "Lihat progres",
+        "tip_show_progress": "Buka atau tampilkan jendela progres unduhan",
         "det_copy_tip": "Salin tautan sumber",
         "det_copied": "Disalin",
         "det_close_tip": "Tutup panel detail (Esc)",
@@ -286,6 +289,8 @@ STRINGS = {
         "dlg_add_btn_cancel": "Batal",
         # Confirmation & Messages
         "confirm_delete_title": "Konfirmasi Hapus dari Daftar",
+        "confirm_cancel_download_title": "Batalkan Unduhan",
+        "confirm_cancel_download_msg": "Batalkan unduhan \"{name}\"? Berkas sementara yang belum selesai akan dihapus.",
         "confirm_delete_msg": "Hapus {count} unduhan yang dipilih dari daftar? Berkas di disk tidak akan ikut terhapus.",
         "confirm_delete_single": "Hapus unduhan yang dipilih dari daftar? Berkas di disk tidak akan ikut terhapus.",
         "confirm_clear_finished_title": "Konfirmasi Bersihkan Selesai",
@@ -509,6 +514,7 @@ STRINGS = {
         "ctx_open_file": "📂 Open File",
         "ctx_open_folder": "📁 Open Destination Folder",
         "ctx_copy_url": "📋 Copy link",
+        "ctx_show_progress": "📊 Show progress",
         "ctx_delete_list": "🗑 Remove from List",
         "ctx_delete_file": "❌ Delete File from Disk",
         # Statuses
@@ -536,6 +542,8 @@ STRINGS = {
         "notice_dismiss": "Dismiss",
         "notice_click_hint": "Click to view full message",
         "det_folder": "Folder",
+        "det_show_progress": "Show progress",
+        "tip_show_progress": "Open or bring the download progress window to front",
         "det_copy_tip": "Copy source link",
         "det_copied": "Copied",
         "det_close_tip": "Close details panel (Esc)",
@@ -712,6 +720,8 @@ STRINGS = {
         "dlg_add_btn_cancel": "Cancel",
         # Confirmation & Messages
         "confirm_delete_title": "Confirm Remove from List",
+        "confirm_cancel_download_title": "Cancel Download",
+        "confirm_cancel_download_msg": "Cancel download \"{name}\"? Incomplete temporary files will be removed.",
         "confirm_delete_msg": "Remove {count} selected downloads from the list? Files on disk will not be deleted.",
         "confirm_delete_single": "Remove the selected download from the list? The file on disk will not be deleted.",
         "confirm_clear_finished_title": "Confirm Clear Finished",
