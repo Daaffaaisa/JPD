@@ -1272,12 +1272,24 @@ class DownloadInfoDialog:
         if self._timers:
             self._timers.cancel_all()
         try:
+            self._tk_icon = None
+            release_widget_tree_photos(self.top)
+        except Exception:
+            pass
+        try:
             self.top.destroy()
         except Exception:
             pass
-        if self.on_action:
+        cb = self.on_action
+        self.on_action = None
+        try:
+            from jpd_gui.theme import drain_deferred_tk_gc
+            drain_deferred_tk_gc()
+        except Exception:
+            pass
+        if cb:
             parts = settings.get_max_connections()
-            self.on_action(self.action, self.url, self.resolved_output_path(), parts)
+            cb(self.action, self.url, self.resolved_output_path(), parts)
 
     def close(self):
         self._on_cancel()
@@ -1300,12 +1312,24 @@ class DownloadInfoDialog:
         if self._timers:
             self._timers.cancel_all()
         try:
+            self._tk_icon = None
+            release_widget_tree_photos(self.top)
+        except Exception:
+            pass
+        try:
             self.top.destroy()
         except Exception:
             pass
-        if self.on_action:
+        cb = self.on_action
+        self.on_action = None
+        try:
+            from jpd_gui.theme import drain_deferred_tk_gc
+            drain_deferred_tk_gc()
+        except Exception:
+            pass
+        if cb:
             parts = settings.get_max_connections()
-            self.on_action(self.action, self.url, final_path, parts)
+            cb(self.action, self.url, final_path, parts)
 
 
 def _is_valid_http_url(url: str) -> bool:
@@ -1531,18 +1555,39 @@ class AddUrlDialog:
         if self._timers:
             self._timers.cancel_all()
         try:
+            release_widget_tree_photos(self.top)
+        except Exception:
+            pass
+        try:
             self.top.destroy()
         except Exception:
             pass
-        if self.on_submit:
-            self.on_submit(u)
+        cb = self.on_submit
+        self.on_submit = None
+        try:
+            from jpd_gui.theme import drain_deferred_tk_gc
+            drain_deferred_tk_gc()
+        except Exception:
+            pass
+        if cb:
+            cb(u)
 
     def _on_cancel(self):
         self.submitted_url = None
         if self._timers:
             self._timers.cancel_all()
         try:
+            release_widget_tree_photos(self.top)
+        except Exception:
+            pass
+        try:
             self.top.destroy()
+        except Exception:
+            pass
+        self.on_submit = None
+        try:
+            from jpd_gui.theme import drain_deferred_tk_gc
+            drain_deferred_tk_gc()
         except Exception:
             pass
 
@@ -1579,6 +1624,7 @@ class DownloadProgressDialog:
         initial_notice: Optional[str] = None,
         initial_autoclose: Optional[bool] = None,
         initial_speed_limit_bps: int = 0,
+        is_stream: Optional[bool] = None,
     ):
         self.parent = parent
         self.task_id = task_id
@@ -1620,9 +1666,14 @@ class DownloadProgressDialog:
         self.cb_auto_close_var = tk.BooleanVar(master=self.parent, value=init_ac)
         self._autoclose_user_overridden: bool = False
         self._closed: bool = False
-        # Legacy compatibility vars (no Disconnect/Shutdown controls are rendered in UI; see BACKLOG)
-        self.cb_shutdown_var = tk.BooleanVar(master=self.parent, value=False)
-        self.cb_disconnect_var = tk.BooleanVar(master=self.parent, value=False)
+        low_u = str(self.url or "").lower()
+        low_path = low_u.split("?", 1)[0]
+        url_is_stream = (
+            low_u.startswith("ytdlp:")
+            or low_path.endswith(".m3u8")
+            or any(d in low_u for d in ("youtube.com", "youtu.be", "tiktok.com", "vimeo.com"))
+        )
+        self.is_stream_hd: bool = bool(is_stream) or url_is_stream
 
         self._ext_tile_photo: Optional[Any] = None
         self._state_key: str = "receiving"
@@ -2106,6 +2157,18 @@ class DownloadProgressDialog:
         init_status_fg = THEME["success"] if self.speed_limit_enabled_var.get() else fg_muted
         self.lbl_speed_limit_status = tk.Label(self.tab2_frame, text=init_status_txt, bg=bg, fg=init_status_fg, font=self._hint_font)
         self.lbl_speed_limit_status.pack(anchor=tk.W, pady=(4, 0))
+        self.lbl_speed_limit_note = tk.Label(
+            self.tab2_frame,
+            text=tr("prog_limiter_resume_note") if self.is_stream_hd else "",
+            bg=bg,
+            fg=fg_muted,
+            font=self._hint_font,
+            anchor=tk.W,
+            justify=tk.LEFT,
+            wraplength=scale_px(550, scale=s),
+        )
+        if self.is_stream_hd:
+            self.lbl_speed_limit_note.pack(anchor=tk.W, pady=(scale_px(4, scale=s), 0))
 
         self.tab3_frame = tk.Frame(self.tab_container, bg=bg, bd=0, highlightthickness=0)
         t3_card = GlassCardBox(self.tab3_frame, padx=16, pady=14, radius=12, parent_bg=bg)
@@ -2918,6 +2981,8 @@ class DownloadProgressDialog:
                 except Exception:
                     rate_kb = 512
                 self.lbl_speed_limit_status.config(text=tr("prog_limiter_status_on", rate=rate_kb))
+        if hasattr(self, "lbl_speed_limit_note") and self.is_stream_hd:
+            self.lbl_speed_limit_note.config(text=tr("prog_limiter_resume_note"))
         if hasattr(self, "lbl_auto_actions"):
             self.lbl_auto_actions.config(text=tr("prog_auto_actions"))
         if hasattr(self, "chk_auto_close"):
@@ -3694,13 +3759,26 @@ class DownloadCompleteDialog:
         if self._timers:
             self._timers.cancel_all()
         try:
+            self._check_photo = None
+            self._tk_icon = None
+            release_widget_tree_photos(self.top)
+        except Exception:
+            pass
+        try:
             if self.top.winfo_exists():
                 self.top.destroy()
         except Exception:
             pass
-        if self.on_close:
+        cb = self.on_close
+        self.on_close = None
+        try:
+            from jpd_gui.theme import drain_deferred_tk_gc
+            drain_deferred_tk_gc()
+        except Exception:
+            pass
+        if cb:
             try:
-                self.on_close()
+                cb()
             except Exception:
                 pass
 
@@ -4752,9 +4830,25 @@ class OptionsDialog:
                 pass
 
     def _close_modal(self):
-        """Releases modal grab, restores parent keyboard focus, and destroys the dialog."""
+        """Releases modal grab, restores parent keyboard focus, frees widget PhotoImages, and destroys the dialog."""
         try:
             self.top.grab_release()
+        except Exception:
+            pass
+        try:
+            if hasattr(self, "_timers") and self._timers:
+                self._timers.cancel_all()
+        except Exception:
+            pass
+        try:
+            for sb in getattr(self, "_select_boxes", ()):
+                if hasattr(sb, "close_popup"):
+                    sb.close_popup()
+        except Exception:
+            pass
+        try:
+            self._ipc_dot_photo = None
+            release_widget_tree_photos(self.top)
         except Exception:
             pass
         try:
@@ -4762,7 +4856,16 @@ class OptionsDialog:
                 self.parent.focus_set()
         except Exception:
             pass
-        self.top.destroy()
+        try:
+            self.top.destroy()
+        except Exception:
+            pass
+        self.on_save_callback = None
+        try:
+            from jpd_gui.theme import drain_deferred_tk_gc
+            drain_deferred_tk_gc()
+        except Exception:
+            pass
 
     def _on_cancel(self):
         self._close_modal()

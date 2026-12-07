@@ -78,3 +78,10 @@ If any timing-sensitive or desktop-focus test fails intermittently in future run
 1. Capture the exact run number, command, failing test name, assertion values, and timestamp.
 2. Record machine load / active foreground window state (Win32 `SC_SIZE` / `SetWinEventHook` tests are marked `@pytest.mark.desktop_focus`; strict wall-clock frame/settle tests are marked `@pytest.mark.timing`).
 3. Re-check `-m desktop_focus` / `-m timing` vs `-m "not desktop_focus and not timing"` before modifying thresholds.
+
+## Observed Intermittent `desktop_focus` Failure — `(c4)` Run 3 (`2026-12-06`)
+- **Test:** `tests/test_resize_performance_contract.py::test_real_modal_drag_settled_matches_fresh_render_pixel_diff` (`@pytest.mark.desktop_focus`).
+- **Context:** Observed once on Run 3 of the 3× full-suite pass prior to commit `89efdcb` (Runs 1 and 2 passed `394/394`).
+- **Environment:** Windows 11 1920×1080 interactive desktop (DPI 100%, Python 3.14.7, pytest 9.1.1).
+- **Failure symptom:** `[zigzag_end] Pixels outside panels differ after settle` at `x = 1892..1901, y = 0` (`11884` pixels), consistent with an interactive desktop focus shift / Aero Snap window maximize occurring during Win32 `WM_SYSCOMMAND(SC_SIZE_BR)` synthetic drag injection.
+- **Re-check:** Passed immediately on standalone re-run (`5.89s`) and passed `394/394` on the clean full-suite Run 3 (`550.17s`), as well as `396/396` on commit `95dc6d7`. No threshold was weakened.

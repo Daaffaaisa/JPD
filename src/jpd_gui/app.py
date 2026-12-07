@@ -6358,13 +6358,6 @@ class JPDApp:
             except Exception:
                 pass
             self._progress_flush_timer_id = None
-        nm_pump = getattr(self, "_no_mainloop_pump_id", None)
-        if nm_pump is not None:
-            try:
-                self.root.after_cancel(nm_pump)
-            except Exception:
-                pass
-            self._no_mainloop_pump_id = None
         if hasattr(self, "_dirty_progress_snapshots"):
             with self._progress_flush_lock:
                 self._dirty_progress_snapshots.clear()
@@ -8738,6 +8731,7 @@ class JPDApp:
             initial_notice=init_n,
             initial_autoclose=self.settings.get_autoclose_progress(),
             initial_speed_limit_bps=int(getattr(task, "speed_limit_bps", 0) or 0),
+            is_stream=bool(getattr(task, "is_stream", False)),
             on_pause=lambda tid: self.pause_task_by_id(tid),
             on_cancel=lambda tid: self.cancel_task_from_progress_dialog(tid),
             on_resume=lambda tid: self.resume_task_by_id(tid),
@@ -9102,7 +9096,6 @@ class JPDApp:
 
         self._persist_queue(force=True)
         self._notify_task_state_changed()
-        self._ensure_no_mainloop_drain_pump()
 
         class DownloadAborted(Exception):
             pass
@@ -9549,7 +9542,7 @@ class JPDApp:
 
                     def _build_ydl_opts(*, continuedl_flag: bool, overwrites_flag: bool, strict_fragments: bool = False) -> dict:
                         _req_to, _req_retries, _req_bo = _connection_preset_params()
-                        return {
+                        opts_out = {
                             "outtmpl": os.path.join(out_dir, f"{safe_stem}.%(ext)s"),
                             "http_headers": headers,
                             "continuedl": continuedl_flag,
@@ -9575,6 +9568,10 @@ class JPDApp:
                             "quiet": True,
                             "no_warnings": True,
                         }
+                        cur_speed_limit = int(getattr(task, "speed_limit_bps", 0) or 0)
+                        if cur_speed_limit > 0:
+                            opts_out["ratelimit"] = cur_speed_limit
+                        return opts_out
 
                     def _run_ydl(continuedl_flag: bool, overwrites_flag: bool, *, strict_fragments: bool = False):
                         opts = _build_ydl_opts(
@@ -10037,38 +10034,6 @@ class JPDApp:
             return
         if self._enqueue_main_callback(fn, drop_on_shutdown=drop_on_shutdown):
             self._wake_main_callbacks()
-
-    def _ensure_no_mainloop_drain_pump(self) -> None:
-        """Schedules a short-lived 50 ms main-thread drain ONLY when Tk is pumped via root.update()
-        instead of mainloop() (zero overhead in normal mainloop() execution)."""
-        if threading.current_thread() is not threading.main_thread():
-            return
-        if getattr(self, "_shutting_down", False) or getattr(self, "_is_destroyed", False):
-            return
-        if getattr(self, "_no_mainloop_pump_id", None) is not None:
-            return
-        try:
-            if self.root.winfo_exists():
-                self._no_mainloop_pump_id = self.root.after(50, self._pump_no_mainloop_callbacks)
-        except Exception:
-            self._no_mainloop_pump_id = None
-
-    def _pump_no_mainloop_callbacks(self) -> None:
-        self._no_mainloop_pump_id = None
-        if getattr(self, "_shutting_down", False) or getattr(self, "_is_destroyed", False):
-            return
-        self._drain_main_callbacks()
-        # Keep pumping at 50 ms ONLY while worker-thread wakeups are blocked (no mainloop) AND work is active
-        in_no_mainloop = time.monotonic() < getattr(self, "_no_mainloop_until", 0.0)
-        with self._main_cb_lock:
-            has_pending = bool(self._main_cb_queue)
-        has_active = bool(self.active_threads) or has_pending
-        if in_no_mainloop and has_active:
-            try:
-                if self.root.winfo_exists():
-                    self._no_mainloop_pump_id = self.root.after(50, self._pump_no_mainloop_callbacks)
-            except Exception:
-                self._no_mainloop_pump_id = None
 
     def _queue_progress_snapshot(
         self,

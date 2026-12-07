@@ -1748,6 +1748,7 @@ def test_e2e_setting_autoclose_progress_pending_c3(tmp_path):
 
         assert tid is not None
         for _ in range(10):
+            app._drain_main_callbacks()
             app.root.update()
             time.sleep(0.02)
 
@@ -1781,6 +1782,7 @@ def test_e2e_setting_autoclose_progress_pending_c3(tmp_path):
                     break
             time.sleep(0.02)
         for _ in range(10):
+            app._drain_main_callbacks()
             app.root.update()
             time.sleep(0.02)
         prog2 = app.progress_dialogs.get(tid2) if tid2 else None

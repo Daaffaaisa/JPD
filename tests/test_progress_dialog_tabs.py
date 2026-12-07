@@ -51,8 +51,8 @@ def test_progress_dialog_tab_switching(tk_root):
     dlg._switch_tab(3)
     assert dlg.active_tab == 3
     assert hasattr(dlg, "cb_auto_close_var")
-    assert hasattr(dlg, "cb_shutdown_var")
-    assert hasattr(dlg, "cb_disconnect_var")
+    assert not hasattr(dlg, "cb_shutdown_var")
+    assert not hasattr(dlg, "cb_disconnect_var")
 
     # Switch back to tab 1
     dlg._switch_tab(1)

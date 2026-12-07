@@ -28,6 +28,16 @@ A fast, open-source parallel download manager for Windows with multi-browser ext
 - **Bilingual UI & Accessibility:** Full English and Indonesian UI (`EN`/`ID`), High-DPI aware (100% / 125% / 150%), keyboard navigation, Reduced Motion, and Opaque Mode.
 - **Stream Media Support:** Optional HLS/DASH and `yt-dlp` stream downloading (requires external `ffmpeg` on `PATH` for audio/video muxing).
 
+### Progress Window Behavior (Auto-Close & Speed Limit)
+
+- **Auto-Close on Completion (`autoclose_progress`):**
+  - **Global default:** Controlled in **Settings -> General -> Automatically close progress window on completion** (default **OFF**, so completed progress windows stay open at `100% Completed` until closed).
+  - **Per-dialog override:** Each progress window's **When done** tab starts synced with the global setting. Checking or unchecking *"Close this dialog when download finishes"* overrides auto-close for that specific download only.
+  - **Live sync rule:** Saving a new global `autoclose_progress` value in Settings updates any open progress windows where the user has **not** manually toggled the **When done** checkbox. Once manually toggled in a dialog, that dialog keeps its per-dialog choice and stops following subsequent global Settings changes.
+- **Per-Download Speed Limit:**
+  - Direct HTTP downloads (both multi-connection Range and single-connection streams) apply KB/s changes **live** via a shared token-bucket limiter without pausing.
+  - Stream HD (`yt-dlp`) downloads pass `ratelimit` to `yt-dlp`; changes made mid-download take effect when the download is resumed (indicated directly on the **Speed limit** tab).
+
 ### Keyboard Shortcuts
 
 | Shortcut | Action |
