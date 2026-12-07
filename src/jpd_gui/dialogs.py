@@ -213,9 +213,14 @@ class DownloadInfoDialog:
         raw_filename: Optional[str] = None,
         is_probing: bool = False,
         probe_meta: Optional[dict[str, Any]] = None,
+        input_guard_sec: float = 0.0,
+        steal_focus: bool = True,
     ):
         self.parent = parent
         self.url = url
+        self._input_guard_sec = max(0.0, float(input_guard_sec or 0.0))
+        self._steal_focus = bool(steal_focus)
+        self._shown_monotonic: float = time.monotonic()
         self.title = title or "download"
         self.raw_filename = raw_filename
         self.probed_size = probed_size
@@ -661,6 +666,10 @@ class DownloadInfoDialog:
         center_modal_on_parent(self.top, self.parent, clamped_w, clamped_h)
         self._ui_initialized = True
 
+        if self._input_guard_sec > 0.0:
+            for _b in (self.btn_cancel, self.btn_later, self.btn_start):
+                _b._keyboard_guard = self._is_input_guarded
+
         bind_modal_keyboard_focus_navigation(
             self.top,
             on_default_enter=self._on_default_enter,
@@ -678,7 +687,16 @@ class DownloadInfoDialog:
                 self.btn_start,
             ),
         )
+        if self._input_guard_sec > 0.0:
+            self.top.bind("<space>", self._on_top_space_guard, add="+")
         self.top.bind("<Button-1>", self._on_modal_outside_click, add="+")
+
+        self._shown_monotonic = time.monotonic()
+        try:
+            from jpd_core.clipboard import is_own_process_foreground
+            own_fg = is_own_process_foreground()
+        except Exception:
+            own_fg = True
 
         try:
             self.top.update_idletasks()
@@ -692,14 +710,25 @@ class DownloadInfoDialog:
             self._security_banner._redraw()
             self.cb_remember._fit_suffix()
             self.top.lift()
-            self.top.attributes("-topmost", True)
-            if self._timers:
-                self._timers.schedule(500, self._release_topmost)
-            self.top.focus_force()
+            if self._steal_focus or own_fg:
+                self.top.attributes("-topmost", True)
+                if self._timers:
+                    self._timers.schedule(500, self._release_topmost)
+                self.top.focus_force()
+                # Initial focus rests on Start download so Enter begins download once guard clears
+                set_programmatic_focus(self.top, self.btn_start)
         except Exception:
             pass
-        # Initial focus rests on Start download so Enter immediately begins download without initial focus ring
-        set_programmatic_focus(self.top, self.btn_start)
+
+    def _is_input_guarded(self) -> bool:
+        if self._input_guard_sec <= 0.0:
+            return False
+        return (time.monotonic() - self._shown_monotonic) < self._input_guard_sec
+
+    def _on_top_space_guard(self, _event=None):
+        if self._is_input_guarded():
+            return "break"
+        return None
 
     def _release_topmost(self):
         try:
@@ -709,6 +738,8 @@ class DownloadInfoDialog:
             pass
 
     def _on_default_enter(self):
+        if self._is_input_guarded():
+            return
         if self._filename_field.is_editing():
             if self._can_commit_filename_edit():
                 self._filename_field.commit_edit(restore_focus=True)
@@ -3783,6 +3814,172 @@ class DownloadCompleteDialog:
                 pass
 
 
+class ClipboardConsentDialog:
+    """Explicit privacy consent modal shown when enabling `monitor_clipboard` in Settings."""
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        on_result: Optional[Callable[[bool], None]] = None,
+    ):
+        self.parent = parent
+        self.on_result = on_result
+        self.accepted: bool = False
+        self._closed: bool = False
+
+        self.top = tk.Toplevel(self.parent)
+        self.top.withdraw()
+        self._pal = modal_surface_palette()
+        bg = self._pal["modal"]
+        footer_bg = self._pal["footer"]
+        self._scale = get_dpi_scale(self.top)
+        s = self._scale
+
+        self.top.configure(bg=bg)
+        self.top.title(tr("clip_consent_title"))
+        self.top.resizable(False, False)
+        apply_window_icon(self.top)
+        apply_dark_titlebar(self.top, caption_color=bg, border_color=bg, text_color=THEME["text_primary"])
+        try:
+            self.top.transient(self.parent)
+            self.top.grab_set()
+        except Exception:
+            pass
+        self.top.protocol("WM_DELETE_WINDOW", self._on_cancel)
+
+        pad_x = scale_px(22, scale=s)
+        win_w = scale_px(456, scale=s)
+
+        # Fixed footer
+        footer_wrap = tk.Frame(self.top, bg=footer_bg)
+        footer_wrap.pack(side=tk.BOTTOM, fill=tk.X)
+        tk.Frame(footer_wrap, bg=self._pal["divider"], height=1).pack(fill=tk.X)
+        f_inner = tk.Frame(footer_wrap, bg=footer_bg)
+        f_inner.pack(fill=tk.X, padx=pad_x, pady=scale_px(14, scale=s))
+
+        en_txt = tr("clip_consent_enable")
+        en_font = dialog_font(13, weight="bold", scale=s)
+        self.btn_enable = RoundedButton(
+            f_inner,
+            text=en_txt,
+            command=self._on_enable,
+            kind="primary",
+            height=scale_px(36, scale=s),
+            radius=scale_px(12, scale=s),
+            padx=scale_px(18, scale=s),
+            specular=False,
+            font=en_font,
+        )
+        self.btn_enable.pack(side=tk.RIGHT)
+
+        self.btn_cancel = RoundedButton(
+            f_inner,
+            text=tr("clip_consent_cancel"),
+            command=self._on_cancel,
+            kind="ghost",
+            height=scale_px(36, scale=s),
+            radius=scale_px(12, scale=s),
+            padx=scale_px(16, scale=s),
+            specular=False,
+            hover_rgba=(255, 255, 255, 16),
+            fg_color=THEME["text_secondary"],
+            font=dialog_font(13, scale=s),
+        )
+        self.btn_cancel.pack(side=tk.RIGHT, padx=(0, scale_px(10, scale=s)))
+
+        body = tk.Frame(self.top, bg=bg)
+        body.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=pad_x, pady=scale_px(20, scale=s))
+
+        self.lbl_title = tk.Label(
+            body,
+            text=tr("clip_consent_title"),
+            bg=bg,
+            fg=THEME["text_primary"],
+            font=dialog_font(15, weight="bold", scale=s),
+            anchor=tk.W,
+            justify=tk.LEFT,
+            wraplength=win_w - pad_x * 2,
+        )
+        self.lbl_title.pack(fill=tk.X, pady=(0, scale_px(10, scale=s)))
+
+        self.lbl_body = tk.Label(
+            body,
+            text=tr("clip_consent_body"),
+            bg=bg,
+            fg=THEME["text_secondary"],
+            font=dialog_font(13, scale=s),
+            anchor=tk.W,
+            justify=tk.LEFT,
+            wraplength=win_w - pad_x * 2,
+        )
+        self.lbl_body.pack(fill=tk.X)
+
+        self.top.update_idletasks()
+        max_w, max_h = max_client_size_for_work_area(self.parent, margin_x=12, margin_y=12)
+        eff_w = min(win_w, max_w)
+        req_h = self.top.winfo_reqheight() + scale_px(8, scale=s)
+        eff_h = min(max(scale_px(190, scale=s), req_h), max_h)
+        center_modal_on_parent(self.top, self.parent, eff_w, eff_h)
+
+        bind_modal_keyboard_focus_navigation(
+            self.top,
+            on_default_enter=self._on_enable,
+            on_escape=self._on_cancel,
+            explicit_enter_widgets=(self.btn_cancel, self.btn_enable),
+        )
+        try:
+            self.top.deiconify()
+            self.top.lift()
+            self.top.focus_force()
+            set_programmatic_focus(self.top, self.btn_cancel)
+        except Exception:
+            pass
+
+    def _finish(self, accepted: bool):
+        if self._closed:
+            return
+        self._closed = True
+        self.accepted = bool(accepted)
+        try:
+            self.top.grab_release()
+        except Exception:
+            pass
+        try:
+            release_widget_tree_photos(self.top)
+        except Exception:
+            pass
+        try:
+            if self.top.winfo_exists():
+                self.top.destroy()
+        except Exception:
+            pass
+        try:
+            if self.parent is not None and self.parent.winfo_exists():
+                try:
+                    self.parent.grab_set()
+                except Exception:
+                    pass
+                self.parent.lift()
+                self.parent.focus_set()
+        except Exception:
+            pass
+        try:
+            from jpd_gui.theme import drain_deferred_tk_gc
+            drain_deferred_tk_gc()
+        except Exception:
+            pass
+        cb = self.on_result
+        self.on_result = None
+        if cb:
+            cb(self.accepted)
+
+    def _on_enable(self):
+        self._finish(True)
+
+    def _on_cancel(self):
+        self._finish(False)
+
+
 class OptionsDialog:
     """Redesigned Liquid Glass Options / Settings dialog (General, File types, Save to, Connection)."""
 
@@ -3817,6 +4014,7 @@ class OptionsDialog:
         self._select_boxes: list[GlassSelectBox] = []
         self._browse_btns: list[RoundedButton] = []
         self._syncing_cat_path = False
+        self._active_consent_dialog: Optional[ClipboardConsentDialog] = None
         self._build_ui()
 
     @classmethod
@@ -3933,6 +4131,7 @@ class OptionsDialog:
         dimmed: bool = False,
         wrap_px: int = 0,
         row_height_px: Optional[int] = None,
+        command: Optional[Callable[[], None]] = None,
     ) -> tk.Frame:
         if row_height_px is not None:
             min_h = scale_px(row_height_px, scale=scale)
@@ -3979,8 +4178,9 @@ class OptionsDialog:
                 bd=0,
             ).pack(anchor=tk.W)
 
-        sw = GlassSwitch(inner, variable=variable, parent_bg=card_bg, dimmed=dimmed)
+        sw = GlassSwitch(inner, variable=variable, command=command, parent_bg=card_bg, dimmed=dimmed)
         sw.pack(side=tk.RIGHT, padx=(scale_px(6, scale=scale), 0), anchor=tk.CENTER)
+        row._switch = sw  # type: ignore[attr-defined]
 
         if not_active:
             badge = self._make_not_active_badge(inner, parent_bg=card_bg, scale=scale)
@@ -4346,8 +4546,13 @@ class OptionsDialog:
                 Tooltip(chip, btip)
 
         self._add_card_divider(card_browser.body, divider)
-        self.cb_clipboard_var = tk.BooleanVar(value=bool(self.sm.data.get("monitor_clipboard", True)))
-        self._make_switch_row(
+        init_clip = (
+            self.sm.get_monitor_clipboard()
+            if hasattr(self.sm, "get_monitor_clipboard")
+            else bool(self.sm.data.get("monitor_clipboard", False))
+        )
+        self.cb_clipboard_var = tk.BooleanVar(value=bool(init_clip))
+        clip_row = self._make_switch_row(
             card_browser.body,
             tr("opt_row_clipboard"),
             self.cb_clipboard_var,
@@ -4355,7 +4560,30 @@ class OptionsDialog:
             s,
             wrap_px=scale_px(178, scale=s),
             row_height_px=40,
+            command=self._on_clipboard_switch_toggle,
         )
+        self.sw_clipboard = getattr(clip_row, "_switch", None)
+
+    def _on_clipboard_switch_toggle(self):
+        if not self.cb_clipboard_var.get():
+            return
+        # Show explicit privacy consent dialog before allowing clipboard monitoring ON
+        existing = getattr(self, "_active_consent_dialog", None)
+        if existing is not None:
+            try:
+                if existing.top.winfo_exists():
+                    existing.top.lift()
+                    return
+            except Exception:
+                pass
+        def _on_consent(accepted: bool):
+            self._active_consent_dialog = None
+            if not accepted:
+                try:
+                    self.cb_clipboard_var.set(False)
+                except Exception:
+                    pass
+        self._active_consent_dialog = ClipboardConsentDialog(self.top, on_result=_on_consent)
 
     def _build_tab_file_types(self, bg: str, s: float):
         tab = tk.Frame(self.tab_content, bg=bg)
@@ -4864,6 +5092,13 @@ class OptionsDialog:
 
     def _close_modal(self):
         """Releases modal grab, restores parent keyboard focus, frees widget PhotoImages, and destroys the dialog."""
+        consent = getattr(self, "_active_consent_dialog", None)
+        if consent is not None:
+            self._active_consent_dialog = None
+            try:
+                consent._on_cancel()
+            except Exception:
+                pass
         try:
             self.top.grab_release()
         except Exception:
@@ -4976,6 +5211,14 @@ class OptionsDialog:
         return True, None
 
     def _on_save(self):
+        consent = getattr(self, "_active_consent_dialog", None)
+        if consent is not None:
+            try:
+                if consent.top.winfo_exists():
+                    consent.top.lift()
+                    return
+            except Exception:
+                self._active_consent_dialog = None
         ok_rules, bad_widget = self._validate_file_types_tab()
         if not ok_rules:
             self.select_tab("file_types", move_focus=False)

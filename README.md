@@ -38,6 +38,12 @@ A fast, open-source parallel download manager for Windows with multi-browser ext
   - Direct HTTP downloads (both multi-connection Range and single-connection streams) apply KB/s changes **live** via a shared token-bucket limiter without pausing.
   - Stream HD (`yt-dlp`) downloads pass `ratelimit` to `yt-dlp`; changes made mid-download take effect when the download is resumed (indicated directly on the **Speed limit** tab).
 
+### Clipboard Monitoring Behavior (`monitor_clipboard`)
+
+- **Opt-In with Consent:** Disabled by default for new installations. Enabling **Monitor clipboard for links** in Settings displays a clear privacy consent prompt explaining that copied text is inspected locally only and is never stored or transmitted; clicking **Cancel** keeps the switch OFF.
+- **CPU-Friendly & Private:** Polls Win32 `GetClipboardSequenceNumber` (~700 ms) while active (including when minimized to tray) and stops completely (`after_cancel`) when OFF. Reads only `CF_UNICODETEXT` bounded to 4,096 characters (ignoring images, files, and oversized pastes) and never logs clipboard text.
+- **Safe Confirmation & UX Guards:** Opens the **New download** confirmation dialog (never auto-starts) only for single-line `http`/`https` URLs matching `file_types` or recognized Stream HD links that are not in `exceptions`. Suppresses self-triggers from in-app *Copy link* actions, deduplicates repeated URLs, queues at most 1 URL while another modal is open, guards `Enter`/`Space` for 500 ms against accidental activation, and skips auto-popups while another application is running in fullscreen.
+
 ### Keyboard Shortcuts
 
 | Shortcut | Action |

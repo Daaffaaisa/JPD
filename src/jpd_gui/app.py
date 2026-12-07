@@ -5875,29 +5875,121 @@ class JPDApp:
         self.root.after_idle(lambda: warm_details_fonts(get_window_dpi(self.root)))
         self._schedule_tick_ui(300)
 
-        # Background clipboard URL watcher (snapshots initial clipboard so pre-existing text never auto-pops)
+        # Background clipboard URL watcher (default OFF; records current Win32 sequence on enable so stale clipboard never pops)
         self._clipboard_after_id: Optional[str] = None
-        self._clipboard_poll_interval_ms: int = 1000
-        self._last_clipboard_text: str = self._read_clipboard_text_safe()
+        self._clipboard_poll_interval_ms: int = 700
+        self._last_clipboard_seq: int = self._get_clipboard_seq_safe()
+        self._last_clipboard_text: str = ""
+        self._last_clipboard_handled_url: str = ""
+        self._pending_clipboard_url: Optional[str] = None
+        self._clipboard_info_dialog: Optional[Any] = None
         if hasattr(self.settings, "get_monitor_clipboard") and self.settings.get_monitor_clipboard():
             self._start_clipboard_monitor()
 
-    def _read_clipboard_text_safe(self) -> str:
+    def _is_tk_clipboard_patched(self) -> bool:
         try:
-            raw = self.root.clipboard_get()
-            return raw.strip() if isinstance(raw, str) else ""
+            return "clipboard_get" in self.root.__dict__
         except Exception:
-            return ""
+            return False
+
+    def _get_clipboard_seq_safe(self) -> int:
+        from jpd_core.clipboard import get_clipboard_sequence_number
+
+        return get_clipboard_sequence_number()
+
+    def _read_clipboard_text_safe(self) -> str:
+        from jpd_core.clipboard import MAX_CLIPBOARD_CHARS, read_clipboard_unicode_text
+
+        if self._is_tk_clipboard_patched():
+            try:
+                raw = self.root.clipboard_get()
+                if not isinstance(raw, str) or len(raw) > MAX_CLIPBOARD_CHARS:
+                    return ""
+                return raw
+            except Exception:
+                return ""
+        raw_w = read_clipboard_unicode_text(max_chars=MAX_CLIPBOARD_CHARS)
+        return raw_w if isinstance(raw_w, str) else ""
+
+    def _is_other_app_fullscreen_safe(self) -> bool:
+        from jpd_core.clipboard import is_other_app_fullscreen
+
+        return is_other_app_fullscreen()
+
+    def _has_open_modal_for_clipboard(self) -> bool:
+        if getattr(self, "_blocking_modal_depth", 0) > 0:
+            return True
+        for attr in ("_options_dialog", "_add_url_dialog", "_clipboard_info_dialog", "_last_download_info_dialog"):
+            dlg = getattr(self, attr, None)
+            if dlg is None:
+                continue
+            top = getattr(dlg, "top", None)
+            if top is None:
+                continue
+            try:
+                if top.winfo_exists():
+                    return True
+            except Exception:
+                pass
+        return False
+
+    def _schedule_drain_pending_clipboard_url(self) -> None:
+        if not getattr(self, "_pending_clipboard_url", None):
+            return
+        if getattr(self, "_shutting_down", False) or getattr(self, "_is_destroyed", False):
+            return
+        try:
+            if self.root.winfo_exists():
+                self.root.after(30, self._drain_pending_clipboard_url)
+        except Exception:
+            pass
+
+    def _drain_pending_clipboard_url(self) -> bool:
+        pending = getattr(self, "_pending_clipboard_url", None)
+        if not pending:
+            return False
+        if getattr(self, "_shutting_down", False) or getattr(self, "_is_destroyed", False):
+            self._pending_clipboard_url = None
+            return False
+        if not self.settings.get_monitor_clipboard():
+            self._pending_clipboard_url = None
+            return False
+        if self._has_open_modal_for_clipboard() or self._is_other_app_fullscreen_safe():
+            return False
+        self._pending_clipboard_url = None
+        from jpd_core.clipboard import extract_clipboard_download_url
+
+        clean_url = extract_clipboard_download_url(
+            pending,
+            file_types=self.settings.get_file_types(),
+            exceptions=self.settings.get_exceptions(),
+        )
+        if not clean_url or clean_url == getattr(self, "_last_clipboard_handled_url", ""):
+            return False
+        self._last_clipboard_handled_url = clean_url
+        self._show_download_info_for_url(
+            clean_url,
+            from_clipboard=True,
+            input_guard_sec=0.50,
+            steal_focus=False,
+        )
+        return True
 
     def _start_clipboard_monitor(self) -> None:
         self._stop_clipboard_monitor()
         if getattr(self, "_shutting_down", False) or getattr(self, "_is_destroyed", False):
             return
-        self._last_clipboard_text = self._read_clipboard_text_safe()
+        # Record current sequence number (and snapshot text if tk fallback is patched) so pre-existing clipboard never triggers
+        self._last_clipboard_seq = self._get_clipboard_seq_safe()
+        if self._is_tk_clipboard_patched():
+            self._last_clipboard_text = self._read_clipboard_text_safe()
+        else:
+            self._last_clipboard_text = ""
+        self._pending_clipboard_url = None
         try:
             if self.root.winfo_exists():
                 self._clipboard_after_id = self.root.after(
-                    max(50, int(getattr(self, "_clipboard_poll_interval_ms", 1000) or 1000)),
+                    max(50, int(getattr(self, "_clipboard_poll_interval_ms", 700) or 700)),
                     self._poll_clipboard_tick,
                 )
         except Exception:
@@ -5911,16 +6003,18 @@ class JPDApp:
             except Exception:
                 pass
             self._clipboard_after_id = None
+        self._pending_clipboard_url = None
 
     def _is_clipboard_url_downloadable(self, url: str) -> bool:
-        if self.settings.is_url_excluded(url):
-            return False
-        if self.settings.matches_file_type(url):
-            return True
-        low = url.lower()
-        return any(
-            marker in low
-            for marker in ("youtube.com/watch", "youtu.be/", "vimeo.com/", "tiktok.com/", ".m3u8")
+        from jpd_core.clipboard import extract_clipboard_download_url
+
+        return (
+            extract_clipboard_download_url(
+                url,
+                file_types=self.settings.get_file_types(),
+                exceptions=self.settings.get_exceptions(),
+            )
+            is not None
         )
 
     def _poll_clipboard_once(self) -> bool:
@@ -5928,28 +6022,57 @@ class JPDApp:
             return False
         if not self.settings.get_monitor_clipboard():
             return False
-        clip = self._read_clipboard_text_safe()
-        if not clip or clip == getattr(self, "_last_clipboard_text", ""):
+
+        from jpd_core.clipboard import extract_clipboard_download_url, is_internal_clipboard_copy
+
+        tk_patched = self._is_tk_clipboard_patched()
+        cur_seq = self._get_clipboard_seq_safe()
+
+        if not tk_patched:
+            if cur_seq == getattr(self, "_last_clipboard_seq", 0):
+                # Clipboard unchanged (~1 us check) -> just drain any queued URL if modal closed
+                return self._drain_pending_clipboard_url()
+            self._last_clipboard_seq = cur_seq
+            raw_clip = self._read_clipboard_text_safe()
+        else:
+            raw_clip = self._read_clipboard_text_safe()
+            if not raw_clip or raw_clip == getattr(self, "_last_clipboard_text", ""):
+                return self._drain_pending_clipboard_url()
+            self._last_clipboard_text = raw_clip
+
+        if not raw_clip:
+            return self._drain_pending_clipboard_url()
+
+        if is_internal_clipboard_copy(raw_clip, seq=cur_seq):
             return False
-        self._last_clipboard_text = clip
-        if any(ch in clip for ch in ("\r", "\n", "\t", " ")):
+
+        clean_url = extract_clipboard_download_url(
+            raw_clip,
+            file_types=self.settings.get_file_types(),
+            exceptions=self.settings.get_exceptions(),
+        )
+        if not clean_url:
+            return self._drain_pending_clipboard_url()
+
+        # Debounce / dedup same URL so repeated copies or closing the dialog never re-triggers
+        if clean_url == getattr(self, "_last_clipboard_handled_url", ""):
             return False
-        try:
-            clean_url = validate_download_url(clip)
-        except InvalidDownloadUrlError:
+
+        if self._has_open_modal_for_clipboard():
+            # Queue at most 1 latest URL; show automatically as soon as the open modal closes
+            self._pending_clipboard_url = clean_url
             return False
-        if not self._is_clipboard_url_downloadable(clean_url):
+
+        if self._is_other_app_fullscreen_safe():
             return False
-        existing_add = getattr(self, "_add_url_dialog", None)
-        if existing_add is not None:
-            try:
-                if existing_add.top.winfo_exists():
-                    return False
-            except Exception:
-                self._add_url_dialog = None
-        if getattr(self, "_blocking_modal_depth", 0) > 0:
-            return False
-        self.open_add_url_dialog(prefill_url=clean_url)
+
+        self._last_clipboard_handled_url = clean_url
+        self._show_download_info_for_url(
+            clean_url,
+            from_clipboard=True,
+            input_guard_sec=0.50,
+            steal_focus=False,
+        )
         return True
 
     def _poll_clipboard_tick(self) -> None:
@@ -5970,7 +6093,7 @@ class JPDApp:
                 and self.settings.get_monitor_clipboard()
             ):
                 self._clipboard_after_id = self.root.after(
-                    max(50, int(getattr(self, "_clipboard_poll_interval_ms", 1000) or 1000)),
+                    max(50, int(getattr(self, "_clipboard_poll_interval_ms", 700) or 700)),
                     self._poll_clipboard_tick,
                 )
         except Exception:
@@ -8331,6 +8454,7 @@ class JPDApp:
                 if event is None or getattr(event, "widget", None) is owner_top:
                     if getattr(self, "_options_dialog", None) is owner_dlg:
                         self._options_dialog = None
+                    self._schedule_drain_pending_clipboard_url()
 
             try:
                 top.bind("<Destroy>", _clear_opt_ref, add="+")
@@ -8454,6 +8578,15 @@ class JPDApp:
                 on_submit=self._show_download_info_for_url,
                 initial_url=str(prefill_url),
             )
+            try:
+                top_add = self._add_url_dialog.top
+                top_add.bind(
+                    "<Destroy>",
+                    lambda e, t=top_add: self._schedule_drain_pending_clipboard_url() if getattr(e, "widget", None) is t else None,
+                    add="+",
+                )
+            except Exception:
+                pass
             return
 
         # Auto-detect clipboard URL when user opens Add URL manually
@@ -8467,6 +8600,15 @@ class JPDApp:
 
         if not clipboard_url:
             self._add_url_dialog = AddUrlDialog(self.root, on_submit=self._show_download_info_for_url)
+            try:
+                top_add = self._add_url_dialog.top
+                top_add.bind(
+                    "<Destroy>",
+                    lambda e, t=top_add: self._schedule_drain_pending_clipboard_url() if getattr(e, "widget", None) is t else None,
+                    add="+",
+                )
+            except Exception:
+                pass
         else:
             self._show_download_info_for_url(clipboard_url)
 
@@ -8929,7 +9071,14 @@ class JPDApp:
                     rs_val = patch["resume_supported"]
                     self._post_to_main(lambda d=pd, v=rs_val: d.set_resume_supported(v))
 
-    def _show_download_info_for_url(self, url: str):
+    def _show_download_info_for_url(
+        self,
+        url: str,
+        *,
+        from_clipboard: bool = False,
+        input_guard_sec: float = 0.0,
+        steal_focus: bool = True,
+    ):
         raw_title = self.engine.get_filename(url)
         category = self._detect_category(url, raw_title)
         title = self._get_clean_title_with_ext(url, raw_title, category)
@@ -8939,6 +9088,7 @@ class JPDApp:
         probe_state: dict[str, Any] = {"meta": None, "task_id": None}
 
         def on_action(action: DialogAction, final_url: str, final_path: str, chosen_parts: int):
+            self._schedule_drain_pending_clipboard_url()
             if action == DialogAction.CANCEL:
                 return
 
@@ -8977,8 +9127,25 @@ class JPDApp:
             security_warning=warn_manual,
             security_severity=tier_manual,
             is_probing=not is_yt,
+            input_guard_sec=input_guard_sec,
+            steal_focus=steal_focus,
         )
         dlg_ref["dlg"] = dlg
+        self._last_download_info_dialog = dlg
+        if from_clipboard:
+            self._clipboard_info_dialog = dlg
+        try:
+            top_info = dlg.top
+            def _on_info_destroy(event=None, owner_top=top_info, owner_dlg=dlg):
+                if event is None or getattr(event, "widget", None) is owner_top:
+                    if getattr(self, "_clipboard_info_dialog", None) is owner_dlg:
+                        self._clipboard_info_dialog = None
+                    if getattr(self, "_last_download_info_dialog", None) is owner_dlg:
+                        self._last_download_info_dialog = None
+                    self._schedule_drain_pending_clipboard_url()
+            top_info.bind("<Destroy>", _on_info_destroy, add="+")
+        except Exception:
+            pass
 
         def probe_worker():
             pinfo: dict[str, Any] = {}
@@ -10866,6 +11033,12 @@ class JPDApp:
                 try:
                     self.root.clipboard_clear()
                     self.root.clipboard_append(task.url)
+                    try:
+                        self.root.update_idletasks()
+                    except Exception:
+                        pass
+                    from jpd_core.clipboard import mark_internal_clipboard_copy
+                    mark_internal_clipboard_copy(task.url)
                 except Exception:
                     pass
 

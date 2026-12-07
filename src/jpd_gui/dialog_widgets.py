@@ -1223,6 +1223,15 @@ class GlassReadonlyField(tk.Canvas):
         try:
             self.clipboard_clear()
             self.clipboard_append(self._full_text)
+            try:
+                self.update_idletasks()
+            except Exception:
+                pass
+            try:
+                from jpd_core.clipboard import mark_internal_clipboard_copy
+                mark_internal_clipboard_copy(self._full_text)
+            except Exception:
+                pass
         except Exception:
             pass
         if self._on_copy_cb:

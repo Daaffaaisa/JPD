@@ -482,11 +482,12 @@ vm.runInContext(bgSrc, ctx);
 
 def test_s4_2_monitor_clipboard_background_watcher_e2e(tk_root, tmp_path, monkeypatch):
     """E2E: monitor_clipboard watches for NEW clipboard URLs, ignores pre-existing startup clipboard,
-    deduplicates, enforces exceptions & file_types, opens AddUrlDialog prefilled (never auto-starts),
+    deduplicates, enforces exceptions & file_types, opens DownloadInfoDialog (never auto-starts),
     and toggles OFF/ON live via OptionsDialog Save."""
     clip_state = {"text": "https://cdn.preexisting.example/already_there.zip"}
 
     monkeypatch.setattr(tk_root, "clipboard_get", lambda: clip_state["text"])
+    monkeypatch.setattr("jpd_core.clipboard.is_other_app_fullscreen", lambda **kw: False)
     settings.set_monitor_clipboard(True)
     settings.set_file_types("ZIP EXE R0*")
     settings.set_exceptions("*.speedtest.net")
@@ -496,36 +497,36 @@ def test_s4_2_monitor_clipboard_background_watcher_e2e(tk_root, tmp_path, monkey
     app._start_clipboard_monitor()
     _pump(tk_root, 0.22)
 
-    # 1. Pre-existing URL in clipboard on startup MUST NEVER auto-pop AddUrlDialog
-    assert getattr(app, "_add_url_dialog", None) is None
+    # 1. Pre-existing URL in clipboard on startup MUST NEVER auto-pop DownloadInfoDialog
+    assert getattr(app, "_clipboard_info_dialog", None) is None
     assert len(app.queue.list_tasks()) == 0
 
     # 2. Copying a URL in `exceptions` -> ignored
     clip_state["text"] = "https://edge.speedtest.net/ignored.zip"
     _pump(tk_root, 0.18)
-    assert getattr(app, "_add_url_dialog", None) is None
+    assert getattr(app, "_clipboard_info_dialog", None) is None
 
     # 3. Copying a URL whose extension is NOT in `file_types` -> ignored
     clip_state["text"] = "https://cdn.example.org/photo.png"
     _pump(tk_root, 0.18)
-    assert getattr(app, "_add_url_dialog", None) is None
+    assert getattr(app, "_clipboard_info_dialog", None) is None
 
-    # 4. Copying a NEW matching URL -> opens AddUrlDialog prefilled, does NOT auto-start download
+    # 4. Copying a NEW matching URL -> opens DownloadInfoDialog (New download), does NOT auto-start download
     clip_state["text"] = "https://cdn.example.org/release_v2.zip"
     opened = _wait_until(
         tk_root,
-        lambda: getattr(app, "_add_url_dialog", None) is not None and app._add_url_dialog.top.winfo_exists(),
+        lambda: getattr(app, "_clipboard_info_dialog", None) is not None and app._clipboard_info_dialog.top.winfo_exists(),
         timeout_s=2.5,
     )
-    assert opened, "Expected monitor_clipboard watcher to open AddUrlDialog for new matching URL"
-    assert app._add_url_dialog.url_var.get() == "https://cdn.example.org/release_v2.zip"
+    assert opened, "Expected monitor_clipboard watcher to open DownloadInfoDialog for new matching URL"
+    assert app._clipboard_info_dialog.url == "https://cdn.example.org/release_v2.zip"
     assert len(app.queue.list_tasks()) == 0, "Clipboard watcher must NEVER start downloads silently"
 
-    # Close AddUrlDialog and verify SAME URL does NOT re-trigger (dedup)
-    app._add_url_dialog.close()
-    app._add_url_dialog = None
+    # Close DownloadInfoDialog and verify SAME URL does NOT re-trigger (dedup)
+    app._clipboard_info_dialog.close()
+    app._clipboard_info_dialog = None
     _pump(tk_root, 0.22)
-    assert getattr(app, "_add_url_dialog", None) is None, "Same clipboard URL must not re-trigger AddUrlDialog"
+    assert getattr(app, "_clipboard_info_dialog", None) is None, "Same clipboard URL must not re-trigger DownloadInfoDialog"
 
     # 5. Disable monitor_clipboard via real OptionsDialog Save -> live stop
     dlg = app.open_options_dialog()
@@ -534,10 +535,11 @@ def test_s4_2_monitor_clipboard_background_watcher_e2e(tk_root, tmp_path, monkey
     dlg._on_save()
     _pump(tk_root, 0.12)
     assert settings.get_monitor_clipboard() is False
+    assert app._clipboard_after_id is None
 
     clip_state["text"] = "https://cdn.example.org/should_not_pop.zip"
     _pump(tk_root, 0.22)
-    assert getattr(app, "_add_url_dialog", None) is None, "Disabled monitor_clipboard must stop watching live"
+    assert getattr(app, "_clipboard_info_dialog", None) is None, "Disabled monitor_clipboard must stop watching live"
 
     # 6. Re-enable monitor_clipboard via OptionsDialog Save -> does NOT pop stale URL, DOES pop next new URL
     dlg2 = app.open_options_dialog()
@@ -547,17 +549,17 @@ def test_s4_2_monitor_clipboard_background_watcher_e2e(tk_root, tmp_path, monkey
     app._clipboard_poll_interval_ms = 60
     app._start_clipboard_monitor()
     _pump(tk_root, 0.18)
-    assert getattr(app, "_add_url_dialog", None) is None
+    assert getattr(app, "_clipboard_info_dialog", None) is None
 
     clip_state["text"] = "https://cdn.example.org/archive.r03"
     opened2 = _wait_until(
         tk_root,
-        lambda: getattr(app, "_add_url_dialog", None) is not None and app._add_url_dialog.top.winfo_exists(),
+        lambda: getattr(app, "_clipboard_info_dialog", None) is not None and app._clipboard_info_dialog.top.winfo_exists(),
         timeout_s=2.5,
     )
     assert opened2, "Re-enabled monitor_clipboard should detect new R0* URL"
-    assert app._add_url_dialog.url_var.get() == "https://cdn.example.org/archive.r03"
-    app._add_url_dialog.close()
+    assert app._clipboard_info_dialog.url == "https://cdn.example.org/archive.r03"
+    app._clipboard_info_dialog.close()
 
 
 def test_s4_3_temp_dir_multipart_single_orphan_and_junction_guard_e2e(tk_root, tmp_path, monkeypatch):
