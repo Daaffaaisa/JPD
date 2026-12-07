@@ -27,6 +27,7 @@ let inFlightTokenPromise = null;
 let inFlightRulesPromise = null;
 let lastRulesFetchedAt = 0;
 let lastRulesOfflineAt = 0;
+let lastRulesSkipReason = "";
 let syncedFileTypePatterns = null;
 let syncedExceptionPatterns = ["*.speedtest.net", "*.fast.com"];
 
@@ -285,7 +286,12 @@ function requestNativeToken(timeoutMs = NATIVE_TOKEN_TIMEOUT_MS) {
     const onReply = (resp, err) => {
       clearTimeout(t);
       if (err) {
-        finish({ token: "", proofKey: "", disabled: false });
+        const errMsg = String((err && err.message) || err || "").toLowerCase();
+        const hostMissing =
+          errMsg.includes("not found") ||
+          errMsg.includes("forbidden") ||
+          errMsg.includes("no such native application");
+        finish({ token: "", proofKey: "", disabled: false, hostMissing });
         return;
       }
       if (resp && resp.code === "browser_disabled") {
@@ -374,7 +380,12 @@ async function fetchAndCacheDesktopRules(opts = {}) {
       return { ok: true, cached: true };
     }
     if (lastRulesOfflineAt > 0 && now - lastRulesOfflineAt < RULES_OFFLINE_BACKOFF_MS) {
-      return { ok: false, offline: true };
+      return {
+        ok: false,
+        offline: true,
+        disabled: lastRulesSkipReason === "disabled",
+        hostMissing: lastRulesSkipReason === "host_missing",
+      };
     }
   }
   if (inFlightRulesPromise) {
@@ -385,15 +396,27 @@ async function fetchAndCacheDesktopRules(opts = {}) {
     if (!cachedIpcToken || !cachedProofKeyHex) {
       // Cold Windows Native Messaging host startup can take 650-1500 ms; always allow full NATIVE_TOKEN_TIMEOUT_MS.
       const tokRes = await requestNativeToken(NATIVE_TOKEN_TIMEOUT_MS);
-      if (tokRes.disabled || !tokRes.token || !tokRes.proofKey) {
+      if (tokRes.disabled) {
         lastRulesOfflineAt = Date.now();
-        return { ok: false, disabled: Boolean(tokRes.disabled) };
+        lastRulesSkipReason = "disabled";
+        return { ok: false, disabled: true };
+      }
+      if (tokRes.hostMissing) {
+        lastRulesOfflineAt = Date.now();
+        lastRulesSkipReason = "host_missing";
+        return { ok: false, hostMissing: true };
+      }
+      if (!tokRes.token || !tokRes.proofKey) {
+        lastRulesOfflineAt = Date.now();
+        lastRulesSkipReason = "";
+        return { ok: false };
       }
     }
     // Always verify server ownership BEFORE sending X-JPD-Token to /api/rules!
     const own = await verifyServerOwnership(cachedProofKeyHex, Math.min(PING_PROOF_TIMEOUT_MS, httpTimeoutMs));
     if (!own.verified) {
       lastRulesOfflineAt = Date.now();
+      lastRulesSkipReason = "";
       return { ok: false, impostor: Boolean(own.impostorDetected) };
     }
 
@@ -426,6 +449,12 @@ async function fetchAndCacheDesktopRules(opts = {}) {
       }
     }
 
+    if (resp && resp.status === 403) {
+      lastRulesOfflineAt = Date.now();
+      lastRulesSkipReason = "disabled";
+      return { ok: false, disabled: true };
+    }
+
     if (resp && resp.ok) {
       try {
         const data = await resp.json();
@@ -433,11 +462,13 @@ async function fetchAndCacheDesktopRules(opts = {}) {
           syncDesktopRules(data.fileTypes, data.exceptions, data.fileTypePatterns, data.exceptionPatterns);
           lastRulesFetchedAt = Date.now();
           lastRulesOfflineAt = 0;
+          lastRulesSkipReason = "";
           return { ok: true, rulesVersion: data.rulesVersion || "" };
         }
       } catch (e) {}
     }
     lastRulesOfflineAt = Date.now();
+    lastRulesSkipReason = "";
     return { ok: false };
   })();
 
@@ -885,13 +916,15 @@ if (_extRaw && _extRaw.downloads && _extRaw.downloads.onDeterminingFilename) {
       }
     };
     fetchAndCacheDesktopRules({ timeoutMs: RULES_FETCH_TIMEOUT_MS })
-      .catch(() => {})
-      .finally(() => {
-        try {
-          handleInterceptedDownloadItem(item);
-        } finally {
-          safeSuggest();
+      .catch(() => ({ ok: false }))
+      .then((rulesRes) => {
+        if (rulesRes && (rulesRes.disabled || rulesRes.hostMissing)) {
+          return;
         }
+        handleInterceptedDownloadItem(item);
+      })
+      .finally(() => {
+        safeSuggest();
       });
     return true;
   });
@@ -908,8 +941,11 @@ if (_extRaw && _extRaw.downloads && _extRaw.downloads.onDeterminingFilename) {
     const downloadUrl = (item && (item.finalUrl || item.url)) || "";
     if (shouldSkipDownloadUrl(downloadUrl)) return;
     fetchAndCacheDesktopRules({ timeoutMs: RULES_FETCH_TIMEOUT_MS })
-      .catch(() => {})
-      .finally(() => {
+      .catch(() => ({ ok: false }))
+      .then((rulesRes) => {
+        if (rulesRes && (rulesRes.disabled || rulesRes.hostMissing)) {
+          return;
+        }
         handleInterceptedDownloadItem(item);
       });
   });

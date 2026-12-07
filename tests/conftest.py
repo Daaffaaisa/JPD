@@ -173,11 +173,14 @@ def isolate_test_settings(monkeypatch, tmp_path):
     pre_existing: set[int] = {id(w) for w in list(_LIVE_TK_WINDOWS)}
 
     from jpd_gui.theme import AmbientMeshEngine, drain_deferred_tk_gc
+    from jpd_core.browser_registry import delete_hkcu_tree
 
     monkeypatch.setenv("JPD_IPC_PORT", str(_alloc_free_loopback_port()))
     test_appdata = tmp_path / "_isolated_localappdata"
     test_appdata.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("LOCALAPPDATA", str(test_appdata))
+    test_reg_root = rf"Software\JustPressDownloadTestIsolated\run_{os.getpid()}_{id(tmp_path)}"
+    monkeypatch.setenv("JPD_REGISTRY_TEST_ROOT", test_reg_root)
 
     test_cfg_path = str(tmp_path / "test_settings.json")
     monkeypatch.setattr(settings, "config_path", test_cfg_path)
@@ -216,6 +219,10 @@ def isolate_test_settings(monkeypatch, tmp_path):
     try:
         yield
     finally:
+        try:
+            delete_hkcu_tree(test_reg_root)
+        except Exception:
+            pass
         _cleanup_orphan_tk_toplevels(pre_existing)
         try:
             AmbientMeshEngine.get_shared().stop_animation()

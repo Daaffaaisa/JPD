@@ -3980,6 +3980,193 @@ class ClipboardConsentDialog:
         self._finish(False)
 
 
+class BrowserConflictConfirmDialog:
+    """Explicit confirmation modal before taking over a conflicting HKCU Native Messaging key."""
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        conflicts: dict[str, dict[str, Any]],
+        on_result: Optional[Callable[[bool], None]] = None,
+    ):
+        self.parent = parent
+        self.conflicts = dict(conflicts or {})
+        self.on_result = on_result
+        self.accepted: bool = False
+        self._closed: bool = False
+
+        self.top = tk.Toplevel(self.parent)
+        self.top.withdraw()
+        self._pal = modal_surface_palette()
+        bg = self._pal["modal"]
+        footer_bg = self._pal["footer"]
+        card_bg = self._pal["card"]
+        self._scale = get_dpi_scale(self.top)
+        s = self._scale
+
+        self.top.configure(bg=bg)
+        self.top.title(tr("opt_breg_confirm_title"))
+        self.top.resizable(False, False)
+        apply_window_icon(self.top)
+        apply_dark_titlebar(self.top, caption_color=bg, border_color=bg, text_color=THEME["text_primary"])
+        try:
+            self.top.transient(self.parent)
+            self.top.grab_set()
+        except Exception:
+            pass
+        self.top.protocol("WM_DELETE_WINDOW", self._on_cancel)
+
+        pad_x = scale_px(22, scale=s)
+        win_w = scale_px(500, scale=s)
+
+        footer_wrap = tk.Frame(self.top, bg=footer_bg)
+        footer_wrap.pack(side=tk.BOTTOM, fill=tk.X)
+        tk.Frame(footer_wrap, bg=self._pal["divider"], height=1).pack(fill=tk.X)
+        f_inner = tk.Frame(footer_wrap, bg=footer_bg)
+        f_inner.pack(fill=tk.X, padx=pad_x, pady=scale_px(14, scale=s))
+
+        self.btn_confirm = RoundedButton(
+            f_inner,
+            text=tr("opt_breg_use_this_app"),
+            command=self._on_confirm,
+            kind="primary",
+            height=scale_px(36, scale=s),
+            radius=scale_px(12, scale=s),
+            padx=scale_px(18, scale=s),
+            specular=False,
+            font=dialog_font(13, weight="bold", scale=s),
+        )
+        self.btn_confirm.pack(side=tk.RIGHT)
+
+        self.btn_cancel = RoundedButton(
+            f_inner,
+            text=tr("opt_breg_confirm_cancel"),
+            command=self._on_cancel,
+            kind="ghost",
+            height=scale_px(36, scale=s),
+            radius=scale_px(12, scale=s),
+            padx=scale_px(16, scale=s),
+            specular=False,
+            hover_rgba=(255, 255, 255, 16),
+            fg_color=THEME["text_secondary"],
+            font=dialog_font(13, scale=s),
+        )
+        self.btn_cancel.pack(side=tk.RIGHT, padx=(0, scale_px(10, scale=s)))
+
+        body = tk.Frame(self.top, bg=bg)
+        body.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=pad_x, pady=scale_px(18, scale=s))
+
+        self.lbl_title = tk.Label(
+            body,
+            text=tr("opt_breg_confirm_title"),
+            bg=bg,
+            fg=THEME["text_primary"],
+            font=dialog_font(15, weight="bold", scale=s),
+            anchor=tk.W,
+            justify=tk.LEFT,
+            wraplength=win_w - pad_x * 2,
+        )
+        self.lbl_title.pack(fill=tk.X, pady=(0, scale_px(8, scale=s)))
+
+        self.lbl_body = tk.Label(
+            body,
+            text=tr("opt_breg_confirm_body"),
+            bg=bg,
+            fg=THEME["text_secondary"],
+            font=dialog_font(12, scale=s),
+            anchor=tk.W,
+            justify=tk.LEFT,
+            wraplength=win_w - pad_x * 2,
+        )
+        self.lbl_body.pack(fill=tk.X, pady=(0, scale_px(10, scale=s)))
+
+        lines: list[str] = []
+        for rel_key, info in self.conflicts.items():
+            cur_val = str((info or {}).get("current_value") or "(empty)")
+            lines.append(f"HKCU\\{rel_key}\n  -> {cur_val}")
+        details_txt = "\n\n".join(lines) if lines else ""
+        if details_txt:
+            box = GlassCardBox(body, padx=10, pady=8, radius=10, parent_bg=bg, min_height=42)
+            box.pack(fill=tk.X)
+            self.lbl_details = tk.Label(
+                box.body,
+                text=details_txt,
+                bg=card_bg,
+                fg="#fbbf24",
+                font=dialog_font(10, mono=True, scale=s),
+                anchor=tk.W,
+                justify=tk.LEFT,
+                wraplength=win_w - pad_x * 2 - scale_px(28, scale=s),
+            )
+            self.lbl_details.pack(fill=tk.X)
+
+        self.top.update_idletasks()
+        max_w, max_h = max_client_size_for_work_area(self.parent, margin_x=12, margin_y=12)
+        eff_w = min(win_w, max_w)
+        req_h = self.top.winfo_reqheight() + scale_px(10, scale=s)
+        eff_h = min(max(scale_px(210, scale=s), req_h), max_h)
+        center_modal_on_parent(self.top, self.parent, eff_w, eff_h)
+
+        # Safe default: Enter cancels unless user explicitly focused "Use this app"
+        bind_modal_keyboard_focus_navigation(
+            self.top,
+            on_default_enter=self._on_cancel,
+            on_escape=self._on_cancel,
+            explicit_enter_widgets=(self.btn_cancel, self.btn_confirm),
+        )
+        try:
+            self.top.deiconify()
+            self.top.lift()
+            self.top.focus_force()
+            set_programmatic_focus(self.top, self.btn_cancel)
+        except Exception:
+            pass
+
+    def _finish(self, accepted: bool):
+        if self._closed:
+            return
+        self._closed = True
+        self.accepted = bool(accepted)
+        try:
+            self.top.grab_release()
+        except Exception:
+            pass
+        try:
+            release_widget_tree_photos(self.top)
+        except Exception:
+            pass
+        try:
+            if self.top.winfo_exists():
+                self.top.destroy()
+        except Exception:
+            pass
+        try:
+            if self.parent is not None and self.parent.winfo_exists():
+                try:
+                    self.parent.grab_set()
+                except Exception:
+                    pass
+                self.parent.lift()
+                self.parent.focus_set()
+        except Exception:
+            pass
+        try:
+            from jpd_gui.theme import drain_deferred_tk_gc
+            drain_deferred_tk_gc()
+        except Exception:
+            pass
+        cb = self.on_result
+        self.on_result = None
+        if cb:
+            cb(self.accepted)
+
+    def _on_confirm(self):
+        self._finish(True)
+
+    def _on_cancel(self):
+        self._finish(False)
+
+
 class OptionsDialog:
     """Redesigned Liquid Glass Options / Settings dialog (General, File types, Save to, Connection)."""
 
@@ -4015,6 +4202,12 @@ class OptionsDialog:
         self._browse_btns: list[RoundedButton] = []
         self._syncing_cat_path = False
         self._active_consent_dialog: Optional[ClipboardConsentDialog] = None
+        self._active_conflict_dialog: Optional[BrowserConflictConfirmDialog] = None
+        self._browser_chips: dict[str, GlassBrowserChip] = {}
+        self._browser_chip_tips: dict[str, Tooltip] = {}
+        self._browser_vars: dict[str, tk.BooleanVar] = {}
+        self._browser_reg_statuses: dict[str, Any] = {}
+        self.last_registry_sync_result: Optional[Any] = None
         self._build_ui()
 
     @classmethod
@@ -4215,8 +4408,8 @@ class OptionsDialog:
         self.top.resizable(False, False)
 
         dlg_w = scale_px(720, scale=s)
-        tab_body_h = scale_px(420, scale=s)
-        dlg_h = scale_px(573, scale=s)
+        tab_body_h = scale_px(476, scale=s)
+        dlg_h = scale_px(629, scale=s)
         max_w, max_h = max_client_size_for_work_area(self.parent or self.top, margin_x=12, margin_y=12)
         eff_w = min(dlg_w, max_w)
         eff_h = min(dlg_h, max_h)
@@ -4382,6 +4575,8 @@ class OptionsDialog:
             pass
 
         explicit_widgets: list[Any] = [self.btn_cancel, self.exts_entry]
+        if getattr(self, "btn_use_this_app", None) is not None:
+            explicit_widgets.append(self.btn_use_this_app)
         explicit_widgets.extend(self._browse_btns)
         explicit_widgets.extend(self._select_boxes)
         bind_modal_keyboard_focus_navigation(
@@ -4450,7 +4645,7 @@ class OptionsDialog:
         # --- Right Top: LANGUAGE ---
         self._make_section_header(col_r, "opt_sec_language", bg=bg, scale=s)
         card_lang = GlassCardBox(col_r, padx=2, pady=4, radius=14, parent_bg=bg, fixed_height=42)
-        card_lang.pack(fill=tk.X, pady=(0, scale_px(16, scale=s)))
+        card_lang.pack(fill=tk.X, pady=(0, scale_px(12, scale=s)))
 
         lang_row = tk.Frame(card_lang.body, bg=card_bg, height=scale_px(32, scale=s))
         lang_row.pack(fill=tk.X)
@@ -4485,7 +4680,7 @@ class OptionsDialog:
         # --- Right Middle: APPEARANCE ---
         self._make_section_header(col_r, "opt_sec_appearance", bg=bg, scale=s)
         card_app = GlassCardBox(col_r, padx=2, pady=4, radius=14, parent_bg=bg, min_height=70)
-        card_app.pack(fill=tk.X, pady=(0, scale_px(16, scale=s)))
+        card_app.pack(fill=tk.X, pady=(0, scale_px(12, scale=s)))
 
         self.cb_reduced_motion_var = tk.BooleanVar(value=self.sm.get_reduced_motion())
         self.cb_opaque_mode_var = tk.BooleanVar(value=self.sm.get_opaque_mode())
@@ -4515,23 +4710,32 @@ class OptionsDialog:
         chips_grid.columnconfigure(1, weight=1, uniform="bchip")
 
         chip_gap_half = scale_px(4, scale=s)
-        chip_row_gap = scale_px(6, scale=s)
+        chip_row_gap = scale_px(5, scale=s)
+        self._browser_vars = {
+            "chrome": self.cb_chrome_var,
+            "edge": self.cb_edge_var,
+            "firefox": self.cb_firefox_var,
+            "opera": self.cb_opera_var,
+            "brave": self.cb_brave_var,
+            "other_chromium": self.cb_other_chromium_var,
+        }
         browser_items = [
-            ("Google Chrome", self.cb_chrome_var, None),
-            ("Microsoft Edge", self.cb_edge_var, None),
-            ("Mozilla Firefox", self.cb_firefox_var, None),
-            ("Opera Browser", self.cb_opera_var, None),
-            ("Brave", self.cb_brave_var, None),
-            (tr("opt_chip_other_chromium"), self.cb_other_chromium_var, tr("opt_tip_other_chromium")),
+            ("chrome", "Google Chrome", self.cb_chrome_var, None),
+            ("edge", "Microsoft Edge", self.cb_edge_var, None),
+            ("firefox", "Mozilla Firefox", self.cb_firefox_var, None),
+            ("opera", "Opera Browser", self.cb_opera_var, None),
+            ("brave", "Brave", self.cb_brave_var, None),
+            ("other_chromium", tr("opt_chip_other_chromium"), self.cb_other_chromium_var, tr("opt_tip_other_chromium")),
         ]
-        for idx, (bname, bvar, btip) in enumerate(browser_items):
+        self._browser_base_tips: dict[str, str] = {}
+        for idx, (bkey, bname, bvar, btip) in enumerate(browser_items):
             r_idx, c_idx = idx // 2, idx % 2
             chip = GlassBrowserChip(
                 chips_grid,
                 text=bname,
                 variable=bvar,
                 parent_bg=card_bg,
-                height_px=32,
+                height_px=38,
                 radius=10,
                 dimmed=False,
             )
@@ -4542,10 +4746,44 @@ class OptionsDialog:
                 padx=(0, chip_gap_half) if c_idx == 0 else (chip_gap_half, 0),
                 pady=(0, chip_row_gap) if r_idx < 2 else (0, 0),
             )
-            if btip:
-                Tooltip(chip, btip)
+            self._browser_chips[bkey] = chip
+            self._browser_base_tips[bkey] = btip or ""
+            self._browser_chip_tips[bkey] = Tooltip(chip, btip or bname)
 
-        self._add_card_divider(card_browser.body, divider)
+        # Compact conflict resolution bar (shown ONLY when an HKCU host key points to another app)
+        self._breg_conflict_bar = tk.Frame(card_browser.body, bg=card_bg)
+        self._breg_conflict_lbl = tk.Label(
+            self._breg_conflict_bar,
+            text=tr("opt_breg_conflict_banner"),
+            bg=card_bg,
+            fg="#fbbf24",
+            font=dialog_font(11, scale=s),
+            anchor=tk.W,
+            justify=tk.LEFT,
+            wraplength=scale_px(178, scale=s),
+        )
+        self._breg_conflict_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self.btn_use_this_app = RoundedButton(
+            self._breg_conflict_bar,
+            text=tr("opt_breg_use_this_app"),
+            command=self._on_resolve_browser_conflicts,
+            kind="ghost",
+            height=scale_px(26, scale=s),
+            radius=scale_px(8, scale=s),
+            padx=scale_px(10, scale=s),
+            specular=False,
+            hover_rgba=(245, 158, 11, 36),
+            fg_color="#fbbf24",
+            border_rgba=(245, 158, 11, 140),
+            font=dialog_font(11, weight="bold", scale=s),
+        )
+        self.btn_use_this_app.pack(side=tk.RIGHT, padx=(scale_px(6, scale=s), 0))
+        self._breg_conflict_bar_visible = False
+
+        self._card_browser_divider = tk.Frame(card_browser.body, bg=divider, height=1)
+        self._card_browser_divider.pack(fill=tk.X, padx=scale_px(10, scale=s))
+
+        self._refresh_browser_reg_statuses(bi)
         init_clip = (
             self.sm.get_monitor_clipboard()
             if hasattr(self.sm, "get_monitor_clipboard")
@@ -4563,6 +4801,107 @@ class OptionsDialog:
             command=self._on_clipboard_switch_toggle,
         )
         self.sw_clipboard = getattr(clip_row, "_switch", None)
+
+    def _current_browser_integration_dict(self) -> dict[str, bool]:
+        return {k: bool(v.get()) for k, v in self._browser_vars.items()}
+
+    def _refresh_browser_reg_statuses(self, bi: Optional[dict[str, bool]] = None):
+        from jpd_core.browser_registry import inspect_browser_registrations
+
+        bi_map = dict(bi) if bi is not None else self._current_browser_integration_dict()
+        try:
+            statuses = inspect_browser_registrations(bi_map)
+        except Exception:
+            statuses = {}
+        self._browser_reg_statuses = statuses
+
+        has_conflict = False
+        for bkey, chip in self._browser_chips.items():
+            st = statuses.get(bkey)
+            if st is None:
+                continue
+            if st.status == "registered":
+                st_label = tr("opt_breg_registered")
+                tip_txt = tr("opt_breg_tip_registered").format(key=st.registry_key, path=st.current_value or st.expected_manifest)
+            elif st.status == "conflict":
+                has_conflict = True
+                st_label = tr("opt_breg_conflict")
+                tip_txt = tr("opt_breg_tip_conflict").format(key=st.registry_key, path=st.current_value or "")
+            else:
+                st_label = tr("opt_breg_not_registered")
+                if st.shared_key and not st.enabled and st.current_value:
+                    tip_txt = tr("opt_breg_tip_shared_off").format(key=st.registry_key)
+                else:
+                    tip_txt = tr("opt_breg_tip_not_registered").format(key=st.registry_key)
+            base_tip = self._browser_base_tips.get(bkey) or ""
+            full_tip = f"{base_tip}\n{tip_txt}" if base_tip else tip_txt
+            chip.set_status(st.status, st_label)
+            tip_obj = self._browser_chip_tips.get(bkey)
+            if tip_obj is not None:
+                tip_obj.text = full_tip
+
+        s = self._scale
+        if has_conflict and not self._breg_conflict_bar_visible:
+            self._breg_conflict_bar.pack(
+                before=self._card_browser_divider,
+                fill=tk.X,
+                padx=scale_px(10, scale=s),
+                pady=(0, scale_px(6, scale=s)),
+            )
+            self._breg_conflict_bar_visible = True
+            try:
+                self._body_scroller._sync_scroll_state()
+            except Exception:
+                pass
+        elif not has_conflict and self._breg_conflict_bar_visible:
+            self._breg_conflict_bar.pack_forget()
+            self._breg_conflict_bar_visible = False
+            try:
+                self._body_scroller._sync_scroll_state()
+            except Exception:
+                pass
+
+    def _on_resolve_browser_conflicts(self):
+        from jpd_core.browser_registry import get_conflicting_keys, sync_browser_registrations
+
+        existing = getattr(self, "_active_conflict_dialog", None)
+        if existing is not None:
+            try:
+                if existing.top.winfo_exists():
+                    existing.top.lift()
+                    return
+            except Exception:
+                pass
+        bi_now = self._current_browser_integration_dict()
+        conflicts = get_conflicting_keys(bi_now)
+        if not conflicts:
+            self._refresh_browser_reg_statuses(bi_now)
+            return
+
+        def _on_confirmed(accepted: bool):
+            self._active_conflict_dialog = None
+            if not accepted:
+                return
+            # Register all currently conflicting keys to THIS app (with .reg backup first).
+            # Ensure at least the browsers owning the conflicting keys are registered.
+            bi_takeover = dict(self._current_browser_integration_dict())
+            for info in conflicts.values():
+                owners = list((info or {}).get("browsers") or [])
+                if owners and not any(bi_takeover.get(b, False) for b in owners):
+                    bi_takeover[owners[0]] = True
+                    if owners[0] in self._browser_vars:
+                        self._browser_vars[owners[0]].set(True)
+            self.last_registry_sync_result = sync_browser_registrations(
+                bi_takeover,
+                overwrite_conflicts={"*"},
+            )
+            self._refresh_browser_reg_statuses(bi_takeover)
+
+        self._active_conflict_dialog = BrowserConflictConfirmDialog(
+            self.top,
+            conflicts=conflicts,
+            on_result=_on_confirmed,
+        )
 
     def _on_clipboard_switch_toggle(self):
         if not self.cb_clipboard_var.get():
@@ -5124,6 +5463,13 @@ class OptionsDialog:
                 consent._on_cancel()
             except Exception:
                 pass
+        conflict_dlg = getattr(self, "_active_conflict_dialog", None)
+        if conflict_dlg is not None:
+            self._active_conflict_dialog = None
+            try:
+                conflict_dlg._on_cancel()
+            except Exception:
+                pass
         try:
             self.top.grab_release()
         except Exception:
@@ -5296,6 +5642,14 @@ class OptionsDialog:
                     return
             except Exception:
                 self._active_consent_dialog = None
+        conflict_dlg = getattr(self, "_active_conflict_dialog", None)
+        if conflict_dlg is not None:
+            try:
+                if conflict_dlg.top.winfo_exists():
+                    conflict_dlg.top.lift()
+                    return
+            except Exception:
+                self._active_conflict_dialog = None
         ok_rules, bad_widget = self._validate_file_types_tab()
         if not ok_rules:
             self.select_tab("file_types", move_focus=False)
@@ -5392,6 +5746,12 @@ class OptionsDialog:
                 raw_td = self.temp_var.get().strip()
                 self.sm.data["temp_dir"] = os.path.abspath(raw_td) if raw_td else ""
                 self.sm._save()
+                try:
+                    from jpd_core.browser_registry import sync_browser_registrations
+
+                    self.last_registry_sync_result = sync_browser_registrations(bi_out)
+                except Exception:
+                    pass
             except Exception:
                 pass
 

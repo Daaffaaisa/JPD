@@ -3944,6 +3944,8 @@ class GlassBrowserChip(tk.Canvas):
         radius: int = 10,
         dimmed: bool = False,
         font: Optional[Any] = None,
+        status_kind: str = "",
+        status_text: str = "",
     ):
         self._pal = modal_surface_palette()
         self._parent_bg = parent_bg or self._pal["card"]
@@ -3951,10 +3953,13 @@ class GlassBrowserChip(tk.Canvas):
         self._var = variable
         self._command = command
         self._dimmed = bool(dimmed)
+        self._status_kind = str(status_kind or "")
+        self._status_text = str(status_text or "")
         self._scale = get_dpi_scale(parent)
         self._chip_h = scale_px(height_px, scale=self._scale)
         self._radius = scale_px(radius, scale=self._scale)
         self._font = font or dialog_font(12, scale=self._scale)
+        self._status_font = dialog_font(9, scale=self._scale)
         self._focused = False
         self._hovered = False
         self._photo: Optional[Any] = None
@@ -4042,6 +4047,14 @@ class GlassBrowserChip(tk.Canvas):
             self._dimmed = bool(dimmed)
             self._redraw()
 
+    def set_status(self, status_kind: str, status_text: str):
+        nk = str(status_kind or "")
+        nt = str(status_text or "")
+        if self._status_kind != nk or self._status_text != nt:
+            self._status_kind = nk
+            self._status_text = nt
+            self._redraw()
+
     def _redraw(self):
         self.delete("all")
         w = max(scale_px(100, scale=self._scale), self.winfo_width() or scale_px(140, scale=self._scale))
@@ -4049,11 +4062,19 @@ class GlassBrowserChip(tk.Canvas):
         s = self._scale
         checked = bool(self._var.get())
         show_ring = self._focused and is_keyboard_focus_visible(self)
+        has_status = bool(self._status_text)
 
         fill_alpha = 14 if self._hovered else 7
         chip_fill = composite_rgba_hex((255, 255, 255, fill_alpha), self._parent_bg)
-        chip_border = THEME["accent_primary"] if show_ring else composite_rgba_hex((255, 255, 255, 22), self._parent_bg)
-        border_w = scale_px(2, scale=s) if show_ring else 1
+        if show_ring:
+            chip_border = THEME["accent_primary"]
+            border_w = scale_px(2, scale=s)
+        elif self._status_kind == "conflict":
+            chip_border = composite_rgba_hex((245, 158, 11, 145), self._parent_bg)
+            border_w = 1
+        else:
+            chip_border = composite_rgba_hex((255, 255, 255, 22), self._parent_bg)
+            border_w = 1
 
         try:
             from PIL import Image, ImageDraw, ImageTk
@@ -4095,6 +4116,18 @@ class GlassBrowserChip(tk.Canvas):
                 box_outline = "#505660" if self._dimmed else "#5b6474"
                 d.rounded_rectangle([bx0, by0, bx1, by1], radius=box_r, fill=chip_fill, outline=box_outline, width=max(ss, int(round(1.2 * ss))))
 
+            if has_status:
+                dot_col = (
+                    "#34d399"
+                    if self._status_kind == "registered"
+                    else ("#f59e0b" if self._status_kind == "conflict" else "#64748b")
+                )
+                dot_d = scale_px(5, scale=s) * ss
+                dx0 = scale_px(10 + 15 + 8, scale=s) * ss
+                dy_center = int(round(ch * 0.72))
+                dy0 = dy_center - dot_d // 2
+                d.ellipse([dx0, dy0, dx0 + dot_d, dy0 + dot_d], fill=dot_col)
+
             out = im.resize((w, h), Image.Resampling.LANCZOS)
             photo = ImageTk.PhotoImage(out, master=self)
             self._photo = photo
@@ -4104,7 +4137,17 @@ class GlassBrowserChip(tk.Canvas):
 
         txt_col = THEME["text_muted"] if self._dimmed else THEME["text_primary"]
         tx = scale_px(10 + 15 + 8, scale=s)
-        self.create_text(tx, h // 2, text=self._text, fill=txt_col, font=self._font, anchor=tk.W)
+        if has_status:
+            self.create_text(tx, int(round(h * 0.33)), text=self._text, fill=txt_col, font=self._font, anchor=tk.W)
+            st_col = (
+                "#5eead4"
+                if self._status_kind == "registered"
+                else ("#fbbf24" if self._status_kind == "conflict" else THEME["text_muted"])
+            )
+            st_x = tx + scale_px(9, scale=s)
+            self.create_text(st_x, int(round(h * 0.72)), text=self._status_text, fill=st_col, font=self._status_font, anchor=tk.W)
+        else:
+            self.create_text(tx, h // 2, text=self._text, fill=txt_col, font=self._font, anchor=tk.W)
 
 
 class GlassTextAreaBox(tk.Frame):

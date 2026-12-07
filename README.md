@@ -44,6 +44,21 @@ A fast, open-source parallel download manager for Windows with multi-browser ext
 - **CPU-Friendly & Private:** Polls Win32 `GetClipboardSequenceNumber` (~700 ms) while active (including when minimized to tray) and stops completely (`after_cancel`) when OFF. Reads only `CF_UNICODETEXT` bounded to 4,096 characters (ignoring images, files, and oversized pastes) and never logs clipboard text.
 - **Safe Confirmation & UX Guards:** Opens the **New download** confirmation dialog (never auto-starts) only for single-line `http`/`https` URLs matching `file_types` or recognized Stream HD links that are not in `exceptions`. Suppresses self-triggers from in-app *Copy link* actions, deduplicates repeated URLs, queues at most 1 URL while another modal is open, guards `Enter`/`Space` for 500 ms against accidental activation, and skips auto-popups while another application is running in fullscreen.
 
+### Browser Integration & HKCU Registry Behavior (`browser_integration`)
+
+- **Per-Browser HKCU Registration (No Admin Required):** Saving **Settings -> General -> Browser and clipboard** synchronizes `HKCU\...\NativeMessagingHosts\com.justpressdownload.host` idempotently using a single canonical manifest path per installation:
+  - **Checked:** Registers the browser's HKCU Native Messaging key to this installation's canonical manifest (`manifests/com.justpressdownload.host.json` for Chromium browsers; `manifests/com.justpressdownload.host.moz.json` for Firefox).
+  - **Unchecked:** Removes the HKCU key **only** if it points to this installation's canonical manifest — never deleting or modifying keys owned by another installation or project.
+  - **Automatic `.reg` Backup & Conflict Protection:** Before modifying or removing any existing HKCU key, a `.reg` backup is exported to `%LOCALAPPDATA%\JustPressDownload\registry_backups\`. If a key points to another path, Settings displays a **Conflict** indicator per affected browser chip and leaves the foreign key untouched until you click **Use this app** and confirm.
+- **Shared-Key Architecture on Windows:**
+  - `Software\Google\Chrome\NativeMessagingHosts\com.justpressdownload.host` is shared by **Google Chrome, Brave, Opera, Vivaldi, Arc, and Chromium for Testing** (`chrome`, `brave`, `opera`, `other_chromium`). The key stays registered while at least one of those switches is enabled and is removed only when all four are disabled; per-browser switches are enforced at runtime by `JustPressDownloadHost.exe` and the local IPC server.
+  - `Software\Chromium\NativeMessagingHosts\com.justpressdownload.host` is additionally managed for **Other Chromium** (`other_chromium`).
+  - `Software\Microsoft\Edge\NativeMessagingHosts\com.justpressdownload.host` is dedicated to **Microsoft Edge** (`edge`). Because Edge falls back to `Chromium` and then `Google\Chrome` when its own key is absent, disabling Edge in Settings both removes Edge's dedicated key and blocks Edge at runtime in the host & IPC server.
+  - `Software\Mozilla\NativeMessagingHosts\com.justpressdownload.host` is dedicated to **Mozilla Firefox** (`firefox`).
+- **Verification Matrix on Windows:**
+  - **Verified live (real browser + extension + Native Messaging host):** Chromium for Testing (`Google\Chrome` key), Microsoft Edge (`Microsoft\Edge` key & `Google\Chrome` fallback), Brave (`Google\Chrome` key; legacy `BraveSoftware\Brave-Browser` confirmed unused), and Opera (`Google\Chrome` key).
+  - **Unverified live (*tidak terverifikasi*):** Branded consumer Google Chrome (blocks `--load-extension` in automated test runs; shares `Google\Chrome` key with Chromium for Testing) and release Mozilla Firefox (requires signed add-ons & final Firefox AMO ID is deferred; HKCU `Mozilla` key + `.moz.json` registration verified at registry level).
+
 ### Keyboard Shortcuts
 
 | Shortcut | Action |
