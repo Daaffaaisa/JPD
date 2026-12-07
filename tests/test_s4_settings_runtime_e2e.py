@@ -765,7 +765,19 @@ def test_s4_4_connection_type_retry_preset_e2e(tk_root, tmp_path):
 
 
 def test_s4_5_options_dialog_removes_not_active_badges(tk_root):
-    """E2E UI: all 5 S4 Settings controls are now active — zero 'Belum aktif' / 'Not active' badges remain."""
+    """E2E UI + i18n: all S4 Settings controls are active — zero 'Belum aktif' / 'Not active yet'
+    badges or dead i18n/helper symbols remain anywhere in OptionsDialog or i18n."""
+    from jpd_gui.i18n import STRINGS
+
+    for lang_key, table in STRINGS.items():
+        assert "opt_badge_not_active" not in table, f"Dead key opt_badge_not_active still in i18n[{lang_key}]"
+        for k, v in table.items():
+            if isinstance(v, str):
+                assert v.strip().lower() not in ("not active yet", "belum aktif"), (
+                    f"Stale inactive label found in i18n[{lang_key}][{k}]={v!r}"
+                )
+    assert not hasattr(OptionsDialog, "_make_not_active_badge"), "Dead helper _make_not_active_badge must be removed"
+
     app = JPDApp(tk_root)
     dlg = app.open_options_dialog()
     _pump(tk_root, 0.15)

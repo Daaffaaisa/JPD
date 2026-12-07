@@ -13,30 +13,30 @@ Daftar fitur/kontrol UI yang teridentifikasi selama audit Tahap F-1 dan sengaja 
   - Memerlukan mekanisme pemutusan koneksi aman lintas adapter Windows tanpa merusak adaptor lokal.
 - **Shut down computer (`cb_shutdown_var`)** — Status: **Belum diimplementasikan (disembunyikan di F-1c)**
   - Syarat wajib saat diimplementasikan nanti: harus menampilkan dialog hitung mundur (*countdown*) yang dapat dibatalkan pengguna sebelum eksekusi shutdown OS.
-- **Auto-close progress (`cb_auto_close_var` & `settings.autoclose_progress`)** — Status: **Akan dihubungkan di Tahap F-1c**
-  - Saat ini `_on_download_complete` menutup dialog progres tanpa memeriksa preferensi `cb_auto_close_var` / `autoclose_progress`.
+- **Auto-close progress (`cb_auto_close_var` & `settings.autoclose_progress`)** — Status: **Selesai & Teruji E2E (c3)**
+  - Terhubung penuh dengan default global di Settings, override per dialog pada tab *When done*, dan sinkronisasi live hanya untuk dialog yang belum disentuh manual (didokumentasikan di `README.md`).
 
 ## 3. Dialog `Settings` (`OptionsDialog` — S2/S3/S4)
-Seluruh kontrol utama di `OptionsDialog` (Tab *General*, *File Types*, *Save To*, dan *Connection*) kini telah **terhubung ke runtime dan teruji E2E** (tidak ada lagi lencana *"Belum aktif"* di dialog Pengaturan):
-- **Tab General — Integrasi Browser (`chrome`, `edge`, `firefox`, `opera`, `brave`, `other_chromium` → `settings.data["browser_integration"]`)**: **Tersimpan di `Settings` dan ditegakkan di Native Messaging Host + Server IPC (S3c Butir 2)**.
-- **Tab General — Pantau Clipboard (`cb_clipboard_var` → `settings.data["monitor_clipboard"]`)**: **Terhubung & Teruji E2E (S4)** — watcher latar belakang di thread utama mengabaikan isi clipboard awal saat startup, mendeteksi URL baru yang cocok `file_types` & tidak masuk `exceptions`, membuka `AddUrlDialog` tanpa memulai unduhan diam-diam, deduplikasi, dan aktif/nonaktif langsung saat Save.
-- **Tab File Types — Ekstensi Berkas Otomatis (`exts_entry` → `settings.data["file_types"]`)**: **Terhubung & Teruji E2E (S4)** — pencocokan wildcard `fnmatch` (termasuk `R0*`/`R1*` & ekstensi kustom) ditegakkan di `SettingsManager`, `LocalDownloadServer` (`auto_intercept`), disinkronkan melalui `host_app.py` (`get_token`) ke `extension/background.js`, serta dibaca oleh pemantau clipboard.
-- **Tab File Types — Pengecualian Situs (`exceptions_entry` → `settings.data["exceptions"]`)**: **Terhubung & Teruji E2E (S4)** — penyaringan domain/URL wildcard `fnmatch` (termasuk `*.domain` untuk apex & subdomain, memeriksa URL maupun Referer) memblokir intersepsi otomatis dan pemantau clipboard; aksi manual pengguna tetap membuka dialog konfirmasi (`auto_start=False`).
-- **Tab Save To — Direktori Sementara (`temp_entry` → `settings.data["temp_dir"]`)**: **Terhubung & Teruji E2E (S4)** — menempatkan direktori `.jpd_<task_id>` di dalam `temp_dir` (dengan validasi anti-symlink/junction `verify_directory_not_reparse`, pemeriksaan ruang disk dua volume, fallback pemindahan atomik lintas-drive `EXDEV`/`WinError 17`, dan pembersihan direktori orphan saat startup).
-- **Tab Connection — Tipe / Kecepatan Sambungan (`connection_type`: `high`/`medium`/`low`)**: **Terhubung & Teruji E2E (S4)** — preset timeout/retry/backoff diterapkan ke `DownloadEngine` maupun Stream HD `yt-dlp` dan diverifikasi E2E terhadap server HTTP lokal yang gagal 4× berturut-turut.
+Seluruh kontrol di `OptionsDialog` (Tab *General*, *File Types*, *Save To*, dan *Connection*) telah **terhubung penuh ke runtime dan teruji E2E**; seluruh label *"Not active yet"* / *"Belum aktif"* beserta helper `_make_not_active_badge` & kunci `opt_badge_not_active` telah dihapus tuntas dari UI dan i18n:
+- **Tab General — Integrasi Browser (`chrome`, `edge`, `firefox`, `opera`, `brave`, `other_chromium` → `settings.data["browser_integration"]`)**: **Terhubung & Teruji E2E (S3c + S4 Butir 5)** — selain penegakan sakelar di Native Messaging Host & Server IPC (S3c), Save kini menyinkronkan pendaftaran HKCU `NativeMessagingHosts\com.justpressdownload.host` secara idempoten (`src/jpd_core/browser_registry.py`) dengan cadangan `.reg`, perlindungan kunci milik proyek lain, status ringkas per chip (*Registered / Not registered / Conflict*), dan dialog konfirmasi *"Use this app"*. Terverifikasi langsung pada Edge, Chromium for Testing, Brave, dan Opera; Chrome konsumen & runtime ekstensi Firefox berstatus *tidak terverifikasi*.
+- **Tab General — Pantau Clipboard (`cb_clipboard_var` → `settings.data["monitor_clipboard"]`)**: **Terhubung & Teruji E2E (S4 Butir 2)** — bawaan MATI untuk pengguna baru, dialog persetujuan privasi EN/ID saat dinyalakan, pemantau hemat CPU via Win32 `GetClipboardSequenceNumber` (~700 ms, `CF_UNICODETEXT` ≤ 4096 karakter, nol logging, aktif di tray, `after_cancel` saat dimatikan), mengenali `file_types` & URL Stream HD offline (tanpa jaringan) serta mengecualikan `exceptions`, membuka `DownloadInfoDialog` tanpa auto-start, anti self-trigger (`mark_internal_clipboard_copy`), dedup, antrean maks 1 saat modal terbuka, pelindung `Enter`/`Space` 500 ms, dan melewati popup saat aplikasi lain layar penuh.
+- **Tab File Types — Ekstensi Berkas Otomatis (`exts_entry` → `settings.data["file_types"]`)**: **Terhubung & Teruji E2E (S4 Butir 1)** — matcher satu sumber di `src/jpd_core/rules.py` (spasi/baris baru, tidak peka huruf besar-kecil, `fnmatch` `R0*`), validasi inline di Settings (menahan Save & loncat ke tab *File types*), sinkron live ke ekstensi via `GET /api/rules` ber-token dengan cache & cadangan offline, terverifikasi pada Node VM dan Chromium nyata.
+- **Tab File Types — Pengecualian Situs (`exceptions_entry` → `settings.data["exceptions"]`)**: **Terhubung & Teruji E2E (S4 Butir 1)** — pencocokan hostname saja (mengabaikan skema, userinfo, port, path, query), subdomain bertingkat, normalisasi IDN punycode, validasi inline menolak URL penuh/path/`*` telanjang; ditegakkan di server, ekstensi, clipboard, dan protokol (`auto_start=False`).
+- **Tab Save To — Direktori Sementara (`temp_entry` → `settings.data["temp_dir"]`)**: **Terhubung & Teruji E2E (S4 Butir 3)** — menyimpan `.jpd_<task_id>` di `<temp_dir>` (bila kosong jatuh ke folder output), validasi inline di Settings & pra-unduhan, resume tetap menemukan bagian lama meski `temp_dir` diubah di tengah unduhan (`task.parts_dir`), cek ruang disk tujuan & verifikasi ukuran akhir sebelum menghapus bagian, penggabungan lintas-drive (`EXDEV`) & path panjang (`\\?\`), pembersihan batal/hapus/orphan startup aman, dan penolakan symlink/junction.
+- **Tab Connection — Tipe / Kecepatan Sambungan (`connection_type`: `high`/`medium`/`low`)**: **Terhubung & Teruji E2E (S4 Butir 4)** — preset satu sumber (`high` 8/15 dtk · 3 · 0,3; `medium` 10/30 dtk · 5 · 0,75; `low` 15/60 dtk · 8 · 1,5; nilai rusak jatuh ke `high`) ditegakkan di `probe_info`, unduhan baru (multi-bagian, satu koneksi, & Stream HD `yt-dlp`), dan resume tanpa mengubah `max_connections`; teruji dengan server lokal lambat/hang/flaky.
 
-### Daftar Ringkas Kontrol `OptionsDialog` yang **Terhubung & Teruji E2E (S2b / S3 / S4)**
+### Daftar Ringkas Kontrol `OptionsDialog` yang **Terhubung & Teruji E2E (S2b / S3 / c3 / S4)**
 - `language` (`id` / `en`, diterapkan penuh ke jendela utama & seluruh dialog saat *Save*)
-- `autorun_startup` (Windows Registry `HKCU\...\Run`)
+- `autorun_startup` (Windows Registry `HKCU\...\Run`, default MATI)
 - `close_to_tray` & `start_minimized`
 - `play_sound_on_complete` & `confirm_on_delete`
-- `reduced_motion` & `opaque_mode`
-- `browser_integration` & `monitor_clipboard`
-- `file_types` & `exceptions`
-- `category_paths` (7 kategori kanonik + migrasi kunci ganda) & `temp_dir`
-- `connection_type` (`high`/`medium`/`low`), `max_connections` (dinormalisasi ke `8`/`16`/`24`/`32`), & `max_simultaneous_downloads` (*Max simultaneous downloads* / *Maks. unduhan bersamaan* di tab *Connection*, pilihan `1–5` bawaan `3`, diterapkan langsung ke Penjadwal Slot Pusat)
+- `autoclose_progress` (default global + override per dialog + sinkronisasi live)
 - `show_complete_dialog` (termasuk *"Don't show this again"*)
-- `autoclose_progress` *(tersimpan di settings; koneksi ke penutupan otomatis dialog progres ditunda ke (c3) dengan kontrak `xfail(strict=True)`)*
+- `reduced_motion` & `opaque_mode`
+- `browser_integration` (penegakan host/server + pendaftaran HKCU per browser + status/konflik) & `monitor_clipboard` (default MATI + dialog persetujuan)
+- `file_types` & `exceptions` (matcher bersama + validasi inline + sinkron `/api/rules`)
+- `category_paths` (7 kategori kanonik + migrasi kunci ganda) & `temp_dir` (validasi inline + path panjang + lintas drive)
+- `connection_type` (`high`/`medium`/`low`), `max_connections` (`8`/`16`/`24`/`32`), & `max_simultaneous_downloads` (*Max simultaneous downloads* / *Maks. unduhan bersamaan* di tab *Connection*, pilihan `1–5` bawaan `3`, diterapkan langsung ke Penjadwal Slot Pusat)
 
 ## 4. Navigasi Jendela Utama & Keamanan IPC (Kelompok 3–5 & S3c)
 - **Menu bar tersembunyi: pertimbangkan tombol menu terlihat** — Status: **Evaluasi UX lanjutan**

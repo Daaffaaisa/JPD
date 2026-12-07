@@ -4260,27 +4260,12 @@ class OptionsDialog:
             pass
         return False, port
 
-    def _make_not_active_badge(self, parent: tk.Widget, parent_bg: str, scale: float) -> GlassPillBadge:
-        return GlassPillBadge(
-            parent,
-            text=tr("opt_badge_not_active"),
-            fill_hex=parent_bg,
-            border_hex="#363c46",
-            fg_hex=THEME["text_muted"],
-            parent_bg=parent_bg,
-            height_px=20,
-            font=dialog_font(10, scale=scale),
-            padx_px=9,
-            min_w_px=64,
-        )
-
     def _make_section_header(
         self,
         parent: tk.Widget,
         title_key: str,
         bg: str,
         scale: float,
-        not_active: bool = False,
         tooltip_text: str = "",
     ) -> tk.Frame:
         hdr = tk.Frame(parent, bg=bg)
@@ -4298,14 +4283,9 @@ class OptionsDialog:
         lbl.pack(side=tk.LEFT, anchor=tk.W)
         if tooltip_text:
             hdr._section_tip = Tooltip(lbl, tooltip_text)  # type: ignore[attr-defined]
-        badge = None
-        if not_active:
-            badge = self._make_not_active_badge(hdr, parent_bg=bg, scale=scale)
-            badge.pack(side=tk.LEFT, padx=(scale_px(8, scale=scale), 0))
         min_h = max(
-            scale_px(20 if not_active else 19, scale=scale),
+            scale_px(19, scale=scale),
             lbl.winfo_reqheight(),
-            badge.winfo_reqheight() if badge is not None else 0,
         )
         hdr.configure(height=min_h)
         hdr.pack(fill=tk.X, pady=(0, scale_px(7, scale=scale)))
@@ -4320,7 +4300,6 @@ class OptionsDialog:
         card_bg: str,
         scale: float,
         hint_text: str = "",
-        not_active: bool = False,
         dimmed: bool = False,
         wrap_px: int = 0,
         row_height_px: Optional[int] = None,
@@ -4374,10 +4353,6 @@ class OptionsDialog:
         sw = GlassSwitch(inner, variable=variable, command=command, parent_bg=card_bg, dimmed=dimmed)
         sw.pack(side=tk.RIGHT, padx=(scale_px(6, scale=scale), 0), anchor=tk.CENTER)
         row._switch = sw  # type: ignore[attr-defined]
-
-        if not_active:
-            badge = self._make_not_active_badge(inner, parent_bg=card_bg, scale=scale)
-            badge.pack(side=tk.RIGHT, padx=(scale_px(6, scale=scale), scale_px(2, scale=scale)), anchor=tk.CENTER)
 
         return row
 
