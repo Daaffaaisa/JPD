@@ -42,6 +42,7 @@ from jpd_gui.theme import (
     get_dpi_scale,
     is_opaque_mode,
     is_reduced_motion,
+    mark_focus_visible,
     render_check_badge_pil,
     scale_px,
     setup_global_ttk_theme,
@@ -1520,17 +1521,13 @@ class AddUrlDialog:
             self.top,
             on_default_enter=self._on_ok,
             on_escape=self._on_cancel,
-            explicit_enter_widgets=(self.btn_cancel,),
+            explicit_enter_widgets=(self.btn_cancel, self.btn_ok),
         )
 
         try:
             self.top.deiconify()
             self.top.update_idletasks()
             self._url_box._redraw()
-            self._path_box._redraw()
-            self._filename_field._redraw()
-            self._security_banner._redraw()
-            self.cb_remember._fit_suffix()
             self.top.lift()
             self.top.attributes("-topmost", True)
             if self._timers:
@@ -1538,10 +1535,7 @@ class AddUrlDialog:
             self.top.focus_force()
         except Exception:
             pass
-        try:
-            self.url_entry.focus_set()
-        except Exception:
-            pass
+        set_programmatic_focus(self.top, self.url_entry)
 
     def _release_topmost(self):
         try:
@@ -2010,6 +2004,10 @@ class DownloadProgressDialog:
         self.lbl_tab2.pack(side=tk.LEFT, padx=(0, scale_px(4, scale=s)))
         self.lbl_tab3 = GlassSegmentedTabButton(tab_bar, tr("prog_pill_tab_options"), lambda: self._switch_tab(3), active=False, parent_bg=bg, font=self._tab_font)
         self.lbl_tab3.pack(side=tk.LEFT)
+        self._tab_buttons = {1: self.lbl_tab1, 2: self.lbl_tab2, 3: self.lbl_tab3}
+        for _tnum, _tbtn in self._tab_buttons.items():
+            _tbtn.bind("<Left>", lambda _e, n=_tnum: self._step_tab(n, -1), add="+")
+            _tbtn.bind("<Right>", lambda _e, n=_tnum: self._step_tab(n, 1), add="+")
 
         # 5. Tab Stack Container (Tab 1 Status, Tab 2 Speed limit, Tab 3 When done)
         self.tab_container = tk.Frame(self._body_wrap, bg=bg, bd=0, highlightthickness=0)
@@ -2142,16 +2140,12 @@ class DownloadProgressDialog:
         self.tab2_frame = tk.Frame(self.tab_container, bg=bg, bd=0, highlightthickness=0)
         t2_card = GlassCardBox(self.tab2_frame, padx=16, pady=14, radius=12, parent_bg=bg)
         t2_card.pack(fill=tk.X, pady=(0, scale_px(12, scale=s)))
-        self.chk_speed_limit = tk.Checkbutton(
+        self.chk_speed_limit = GlassCheckBox(
             t2_card.body,
             text=tr("prog_limiter_enable"),
             variable=self.speed_limit_enabled_var,
             command=self._apply_speed_limit,
-            bg=cbg,
-            fg=fg,
-            selectcolor=self._pal["input"],
-            activebackground=cbg,
-            activeforeground=fg,
+            parent_bg=cbg,
             font=self._btn_font,
         )
         self.chk_speed_limit.pack(anchor=tk.W, pady=(0, scale_px(10, scale=s)))
@@ -2159,21 +2153,20 @@ class DownloadProgressDialog:
         rate_box.pack(fill=tk.X, pady=(0, scale_px(8, scale=s)))
         self.lbl_speed_limit_max = tk.Label(rate_box, text=tr("prog_limiter_max"), bg=cbg, fg=fg_sec, font=self._row_font)
         self.lbl_speed_limit_max.pack(side=tk.LEFT, padx=(0, 8))
-        self.entry_speed_limit = tk.Entry(
+        self._speed_limit_box = GlassInputBox(
             rate_box,
             textvariable=self.speed_limit_val_var,
-            bg=self._pal["input"],
-            fg=fg,
-            insertbackground=fg,
-            relief=tk.SOLID,
-            bd=1,
-            width=10,
+            width=108,
+            height=32,
+            radius=8,
             font=self._btn_font,
+            parent_bg=cbg,
         )
-        self.entry_speed_limit.pack(side=tk.LEFT, padx=(0, 6))
-        self.entry_speed_limit.bind("<KeyRelease>", lambda _e: self._apply_speed_limit(commit=False))
-        self.entry_speed_limit.bind("<FocusOut>", lambda _e: self._apply_speed_limit(commit=True))
-        self.entry_speed_limit.bind("<Return>", lambda _e: self._apply_speed_limit(commit=True))
+        self._speed_limit_box.pack(side=tk.LEFT, padx=(0, 6))
+        self.entry_speed_limit = self._speed_limit_box.entry
+        self.entry_speed_limit.bind("<KeyRelease>", lambda _e: self._apply_speed_limit(commit=False), add="+")
+        self.entry_speed_limit.bind("<FocusOut>", lambda _e: self._apply_speed_limit(commit=True), add="+")
+        self.entry_speed_limit.bind("<Return>", lambda _e: self._apply_speed_limit(commit=True), add="+")
         self.lbl_speed_limit_unit = tk.Label(rate_box, text=tr("prog_unit_kbs"), bg=cbg, fg=fg, font=self._row_font)
         self.lbl_speed_limit_unit.pack(side=tk.LEFT)
         presets_row = tk.Frame(t2_card.body, bg=cbg)
@@ -2206,16 +2199,12 @@ class DownloadProgressDialog:
         t3_card.pack(fill=tk.X)
         self.lbl_auto_actions = tk.Label(t3_card.body, text=tr("prog_auto_actions"), bg=cbg, fg=fg, font=self._btn_font)
         self.lbl_auto_actions.pack(anchor=tk.W, pady=(0, scale_px(8, scale=s)))
-        self.chk_auto_close = tk.Checkbutton(
+        self.chk_auto_close = GlassCheckBox(
             t3_card.body,
             text=tr("prog_auto_close"),
             variable=self.cb_auto_close_var,
             command=self._on_autoclose_toggle,
-            bg=cbg,
-            fg=fg,
-            selectcolor=self._pal["input"],
-            activebackground=cbg,
-            activeforeground=fg,
+            parent_bg=cbg,
             font=self._row_font,
         )
         self.chk_auto_close.pack(anchor=tk.W, pady=3)
@@ -2473,6 +2462,25 @@ class DownloadProgressDialog:
             self._body_scroller._sync_scroll_state()
         if self.show_details and self._canvas_dirty:
             self._flush_deferred_canvas()
+
+    def _step_tab(self, cur_num: int, delta: int):
+        order = (1, 2, 3)
+        if cur_num not in order:
+            return "break"
+        try:
+            mark_focus_visible(self.top, True)
+        except Exception:
+            pass
+        nxt = order[(order.index(cur_num) + delta) % len(order)]
+        self._switch_tab(nxt)
+        tbtn = getattr(self, "_tab_buttons", {}).get(nxt)
+        if tbtn is not None:
+            try:
+                tbtn.focus_set()
+                mark_focus_visible(self.top, True, refresh_widget=tbtn)
+            except Exception:
+                pass
+        return "break"
 
     def _switch_tab(self, tab_num: int):
         # Preserve exact window dimensions across tab switches (zero vertical jump)
@@ -3886,6 +3894,8 @@ class ClipboardConsentDialog:
             font=dialog_font(13, scale=s),
         )
         self.btn_cancel.pack(side=tk.RIGHT, padx=(0, scale_px(10, scale=s)))
+        # Keep Tab order left-to-right (Cancel -> Enable) matching visual order
+        tk.Misc.lift(self.btn_enable, self.btn_cancel)
 
         body = tk.Frame(self.top, bg=bg)
         body.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=pad_x, pady=scale_px(20, scale=s))
@@ -4052,6 +4062,8 @@ class BrowserConflictConfirmDialog:
             font=dialog_font(13, scale=s),
         )
         self.btn_cancel.pack(side=tk.RIGHT, padx=(0, scale_px(10, scale=s)))
+        # Keep Tab order left-to-right (Cancel -> Use this app) matching visual order
+        tk.Misc.lift(self.btn_confirm, self.btn_cancel)
 
         body = tk.Frame(self.top, bg=bg)
         body.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=pad_x, pady=scale_px(18, scale=s))
@@ -4549,7 +4561,16 @@ class OptionsDialog:
         except Exception:
             pass
 
-        explicit_widgets: list[Any] = [self.btn_cancel, self.exts_entry]
+        # Keep logical top-to-bottom and left-to-right Tab order:
+        # tabs -> active tab controls -> footer (Cancel -> Save)
+        try:
+            tk.Misc.lift(self.footer)
+            tk.Misc.lift(self.btn_save, self.btn_cancel)
+        except Exception:
+            pass
+
+        explicit_widgets: list[Any] = [self.btn_cancel, self.btn_save, self.exts_entry]
+        explicit_widgets.extend(self._tab_buttons.values())
         if getattr(self, "btn_use_this_app", None) is not None:
             explicit_widgets.append(self.btn_use_this_app)
         explicit_widgets.extend(self._browse_btns)

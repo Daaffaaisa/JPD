@@ -666,6 +666,7 @@ def paint_details_surface(
     overlay_mode: bool = False,
     copied_active: bool = False,
     hover_btn: Optional[str] = None,
+    focus_btn: Optional[str] = None,
     tags: str = "det_fg",
 ) -> dict[str, tuple[int, int, int, int]]:
     """Single-source pure Canvas painter for Details Panel & Window Resize Overlay."""
@@ -714,6 +715,7 @@ def paint_details_surface(
         bool(overlay_mode),
         bool(copied_active),
         hover_btn,
+        focus_btn,
     )
     if state.get("prev_visible") and state.get("static_sig") == static_sig:
         dx = ox - state["prev_ox"]
@@ -1080,6 +1082,19 @@ def paint_details_surface(
     state["prev_btn_y"] = btn_y
     state["rel_bounds_top"] = rel_bounds_top
     state["rel_bounds_bot"] = rel_bounds_bot
+    canvas.delete("det_focus_ring")
+    if focus_btn and focus_btn in bounds:
+        fx1, fy1, fx2, fy2 = bounds[focus_btn]
+        fr = 6 if focus_btn == "close" else RADIUS_BTN
+        pts = round_rectangle_points(fx1 - 2, fy1 - 2, fx2 + 2, fy2 + 2, fr + 1)
+        canvas.create_polygon(
+            *pts,
+            smooth=True,
+            fill="",
+            outline=THEME["focus_ring"],
+            width=2,
+            tags=(tags, "det_focus_ring"),
+        )
     return bounds
 
 
@@ -1323,7 +1338,7 @@ class LiquidGlassDetailsPanel(tk.Canvas):
         r: int = RADIUS_PANEL,
     ):
         bg_col = parent.cget("bg") if hasattr(parent, "cget") else THEME["bg_dark"]
-        super().__init__(parent, bg=bg_col, highlightthickness=0, bd=0, width=DETAILS_PANEL_WIDTH)
+        super().__init__(parent, bg=bg_col, highlightthickness=0, bd=0, width=DETAILS_PANEL_WIDTH, takefocus=False)
         self.r = r
         self._render_bg_fn = render_bg_fn
         self._on_primary = on_primary_action
@@ -1339,6 +1354,8 @@ class LiquidGlassDetailsPanel(tk.Canvas):
         self._bg_alpha_key: Optional[float] = None
         self._hover_btn: Optional[str] = None
         self._pressed_btn: Optional[str] = None
+        self._focused: bool = False
+        self._focused_btn: Optional[str] = None
         self._button_bounds: dict[str, tuple[int, int, int, int]] = {}
 
         # Animation state
@@ -1364,7 +1381,20 @@ class LiquidGlassDetailsPanel(tk.Canvas):
         self.bind("<Leave>", self._on_leave, add="+")
         self.bind("<ButtonPress-1>", self._on_press, add="+")
         self.bind("<ButtonRelease-1>", self._on_release, add="+")
+        self.bind("<FocusIn>", self._on_focus_in, add="+")
+        self.bind("<FocusOut>", self._on_focus_out, add="+")
+        self.bind("<Tab>", lambda _e: self._on_key_tab(1), add="+")
+        self.bind("<Shift-Tab>", lambda _e: self._on_key_tab(-1), add="+")
+        self.bind("<ISO_Left_Tab>", lambda _e: self._on_key_tab(-1), add="+")
+        self.bind("<Left>", lambda _e: self._on_key_arrow(-1), add="+")
+        self.bind("<Right>", lambda _e: self._on_key_arrow(1), add="+")
+        self.bind("<Up>", lambda _e: self._on_key_arrow(-1), add="+")
+        self.bind("<Down>", lambda _e: self._on_key_arrow(1), add="+")
+        self.bind("<space>", self._on_key_activate, add="+")
+        self.bind("<Return>", self._on_key_activate, add="+")
+        self.bind("<Escape>", self._on_key_escape, add="+")
         self.bind("<Destroy>", self._on_destroy_cleanup, add="+")
+        self._focus_refresh = self._redraw_fg
 
     def cancel_timers(self):
         for attr in ("_copied_after_id", "_slide_after_id", "_xfade_after_id", "_redraw_after_id"):
@@ -1447,7 +1477,94 @@ class LiquidGlassDetailsPanel(tk.Canvas):
             self.configure(cursor="")
             self._redraw_fg()
 
+    def _ordered_focusable_buttons(self) -> list[str]:
+        order = ("close", "progress", "primary", "secondary", "copy")
+        return [b for b in order if b in self._button_bounds]
+
+    def _sync_takefocus(self):
+        can_focus = self._snap.get("mode", "hidden") != "hidden" and self.cur_width > 20 and self.panel_alpha > 0.05
+        try:
+            cur_tf = bool(int(str(self.cget("takefocus") or "0")))
+        except Exception:
+            cur_tf = bool(self.cget("takefocus"))
+        if cur_tf != can_focus:
+            try:
+                self.configure(takefocus=can_focus)
+            except Exception:
+                pass
+
+    def _on_focus_in(self, _event=None):
+        self._focused = True
+        btns = self._ordered_focusable_buttons()
+        if btns and self._focused_btn not in btns:
+            self._focused_btn = btns[0]
+        elif not btns:
+            self._focused_btn = None
+        self._redraw_fg()
+
+    def _on_focus_out(self, _event=None):
+        self._focused = False
+        self._redraw_fg()
+
+    def _on_key_tab(self, delta: int):
+        btns = self._ordered_focusable_buttons()
+        if not btns:
+            return None
+        try:
+            from jpd_gui.theme import mark_focus_visible
+
+            mark_focus_visible(self.winfo_toplevel(), True)
+        except Exception:
+            pass
+        if self._focused_btn not in btns:
+            self._focused_btn = btns[0] if delta > 0 else btns[-1]
+            self._redraw_fg()
+            return "break"
+        idx = btns.index(self._focused_btn)
+        nxt = idx + delta
+        if 0 <= nxt < len(btns):
+            self._focused_btn = btns[nxt]
+            self._redraw_fg()
+            return "break"
+        # Past first/last button: let Tab / Shift-Tab leave panel cleanly (no focus trap)
+        self._focused_btn = None
+        return None
+
+    def _on_key_arrow(self, delta: int):
+        btns = self._ordered_focusable_buttons()
+        if not btns:
+            return "break"
+        try:
+            from jpd_gui.theme import mark_focus_visible
+
+            mark_focus_visible(self.winfo_toplevel(), True)
+        except Exception:
+            pass
+        if self._focused_btn not in btns:
+            self._focused_btn = btns[0]
+        else:
+            self._focused_btn = btns[(btns.index(self._focused_btn) + delta) % len(btns)]
+        self._redraw_fg()
+        return "break"
+
+    def _on_key_activate(self, _event=None):
+        btns = self._ordered_focusable_buttons()
+        target = self._focused_btn if self._focused_btn in btns else (btns[0] if btns else None)
+        if target:
+            self._dispatch_button(target)
+        return "break"
+
+    def _on_key_escape(self, _event=None):
+        self._on_close()
+        return "break"
+
     def _on_press(self, event):
+        try:
+            from jpd_gui.theme import mark_focus_visible
+
+            mark_focus_visible(self.winfo_toplevel(), False)
+        except Exception:
+            pass
         hit = self._hit_button(event.x, event.y)
         self._pressed_btn = hit
 
@@ -1506,6 +1623,7 @@ class LiquidGlassDetailsPanel(tk.Canvas):
     def update_live(self, snap: dict[str, Any]):
         """Updates Details contents in-place with zero item destruction or flicker."""
         self._snap = snap
+        self._sync_takefocus()
         self._redraw_fg()
 
     def set_visual_state(
@@ -1523,6 +1641,7 @@ class LiquidGlassDetailsPanel(tk.Canvas):
         self.panel_alpha = max(0.0, min(1.0, float(panel_alpha)))
         self.content_alpha = max(0.0, min(1.0, float(content_alpha)))
         self.overlay_mode = overlay_mode
+        self._sync_takefocus()
         if redraw_bg:
             self._redraw_bg(force=False)
         self._redraw_fg()
@@ -1642,6 +1761,10 @@ class LiquidGlassDetailsPanel(tk.Canvas):
         if w < 12 or h < 12:
             return
         dpi = get_window_dpi(self)
+        from jpd_gui.theme import is_keyboard_focus_visible
+
+        show_focus = self._focused and is_keyboard_focus_visible(self)
+        focus_btn = self._focused_btn if show_focus else None
         self._button_bounds = paint_details_surface(
             self,
             self._paint_state,
@@ -1655,8 +1778,12 @@ class LiquidGlassDetailsPanel(tk.Canvas):
             overlay_mode=self.overlay_mode,
             copied_active=self.copied_feedback_active,
             hover_btn=self._hover_btn,
+            focus_btn=focus_btn,
             tags="det_fg",
         )
+        if self._focused_btn not in self._button_bounds:
+            btns = self._ordered_focusable_buttons()
+            self._focused_btn = btns[0] if (self._focused and btns) else None
         self.tag_raise("det_fg")
 
     def refresh_surfaces(self, force: bool = False):

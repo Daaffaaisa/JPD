@@ -128,6 +128,7 @@ class GlassTableView(tk.Frame):
         self._hover_id: Optional[str] = None
         self._hover_tip_key: Optional[str] = None
         self._hover_retry_id: Optional[str] = None
+        self._viewport_focused: bool = False
 
         # Scrolling & shimmer state
         self._scroll_offset_y: int = 0
@@ -239,6 +240,9 @@ class GlassTableView(tk.Frame):
         self.viewport.bind("<Button-5>", lambda e: self._scroll_by_units(3), add="+")
 
         # Keyboard navigation
+        self.viewport.bind("<FocusIn>", self._on_viewport_focus_in, add="+")
+        self.viewport.bind("<FocusOut>", self._on_viewport_focus_out, add="+")
+        self.viewport._focus_refresh = self._draw_focus_ring  # type: ignore[attr-defined]
         self.viewport.bind("<Up>", self._on_key_up, add="+")
         self.viewport.bind("<Down>", self._on_key_down, add="+")
         self.viewport.bind("<Home>", self._on_key_home, add="+")
@@ -449,7 +453,50 @@ class GlassTableView(tk.Frame):
         bx1, by1, bx2, by2 = b
         return (bx1 <= x <= bx2) and (by1 <= y <= by2)
 
+    def _on_viewport_focus_in(self, _event=None):
+        self._viewport_focused = True
+        self._draw_focus_ring()
+
+    def _on_viewport_focus_out(self, _event=None):
+        self._viewport_focused = False
+        self._draw_focus_ring()
+
+    def _draw_focus_ring(self):
+        try:
+            self.viewport.delete("focus_ring")
+            if not self._viewport_focused:
+                return
+            from jpd_gui.theme import is_keyboard_focus_visible
+
+            if not is_keyboard_focus_visible(self.viewport):
+                return
+            vw = self.viewport.winfo_width()
+            vh = self.viewport.winfo_height()
+            if vw < 16 or vh < 16:
+                return
+            draw_round_rectangle(
+                self.viewport,
+                2,
+                2,
+                vw - 3,
+                vh - 3,
+                r=RADIUS_ROW,
+                fill="",
+                outline=THEME["focus_ring"],
+                width=2,
+                tags="focus_ring",
+            )
+            self.viewport.tag_raise("focus_ring")
+        except Exception:
+            pass
+
     def _on_click(self, event):
+        try:
+            from jpd_gui.theme import mark_focus_visible
+
+            mark_focus_visible(self.viewport.winfo_toplevel(), False)
+        except Exception:
+            pass
         self.viewport.focus_set()
         if not self._items:
             if self._empty_btn_bounds:
@@ -485,6 +532,12 @@ class GlassTableView(tk.Frame):
         self._trigger_custom_binding("<<TreeviewSelect>>", event)
 
     def _on_ctrl_click(self, event):
+        try:
+            from jpd_gui.theme import mark_focus_visible
+
+            mark_focus_visible(self.viewport.winfo_toplevel(), False)
+        except Exception:
+            pass
         self.viewport.focus_set()
         row_id = self._get_row_at_y(event.y)
         if row_id:
@@ -497,6 +550,12 @@ class GlassTableView(tk.Frame):
         self._trigger_custom_binding("<<TreeviewSelect>>", event)
 
     def _on_shift_click(self, event):
+        try:
+            from jpd_gui.theme import mark_focus_visible
+
+            mark_focus_visible(self.viewport.winfo_toplevel(), False)
+        except Exception:
+            pass
         self.viewport.focus_set()
         row_id = self._get_row_at_y(event.y)
         if row_id and self._anchor_id and self._anchor_id in self._items:
@@ -522,6 +581,12 @@ class GlassTableView(tk.Frame):
             self._trigger_custom_binding("<Double-1>", event)
 
     def _on_right_click(self, event):
+        try:
+            from jpd_gui.theme import mark_focus_visible
+
+            mark_focus_visible(self.viewport.winfo_toplevel(), False)
+        except Exception:
+            pass
         self.viewport.focus_set()
         row_id = self._get_row_at_y(event.y)
         if row_id and row_id not in self._selected_ids:
@@ -608,10 +673,18 @@ class GlassTableView(tk.Frame):
         return "break"
 
     def _on_key_return(self, event):
+        if not self._items:
+            if self.on_add_url_click:
+                self.on_add_url_click()
+            return "break"
         self._trigger_custom_binding("<Double-1>", event)
         return "break"
 
     def _on_key_space(self, event):
+        if not self._items:
+            if self.on_add_url_click:
+                self.on_add_url_click()
+            return "break"
         self._trigger_custom_binding("<space>", event)
         return "break"
 
@@ -1119,6 +1192,7 @@ class GlassTableView(tk.Frame):
                 self.viewport.itemconfigure(self._scroll_fade_id, state="hidden")
             self.viewport.delete("empty_state")
             self._render_empty_state(vw, vh)
+            self._draw_focus_ring()
             return
 
         if self._empty_btn_bounds is not None or self.viewport.find_withtag("empty_state"):
@@ -1175,6 +1249,7 @@ class GlassTableView(tk.Frame):
 
         if self._bg_mesh_id is not None:
             self.viewport.tag_lower("bg_mesh")
+        self._draw_focus_ring()
 
     def _ensure_viewport_glass_photo(self, vw: int, vh: int):
         """Renders a coordinate-aligned Liquid Glass mesh backdrop behind table rows."""

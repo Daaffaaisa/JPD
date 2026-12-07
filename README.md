@@ -61,14 +61,32 @@ A fast, open-source parallel download manager for Windows with multi-browser ext
 
 ### Keyboard Shortcuts
 
+**Main Window**
+
 | Shortcut | Action |
 | --- | --- |
 | `Ctrl+N` | Open **Add URL** dialog |
-| `Ctrl+,` | Open **Settings** |
-| `Space` | Start / Pause / Resume / Retry selected download(s) |
-| `Enter` / Double-click | Open completed file, start queued, resume paused/failed, or toggle Details while downloading |
+| `Ctrl+,` | Open **Settings** dialog |
+| `Tab` / `Shift+Tab` | Move keyboard focus across sidebar, search box, toolbar, download list, and Details panel (with cyan keyboard-only focus ring) |
+| `Up` / `Down` / `Home` / `End` | Navigate download rows (or step between sidebar items / Details buttons when focused there) |
+| `Space` | Activate focused button/sidebar item, or Start / Pause / Resume / Retry selected download(s) |
+| `Enter` / Double-click | Open completed file, start queued, resume paused/failed, toggle Details while downloading, or activate focused button |
 | `Delete` | Remove selected download(s) |
-| `Ctrl+A` / `Esc` | Select all rows / clear selection & close Details panel |
+| `Ctrl+A` | Select all rows in the download list |
+| `Esc` | Clear search box (when focused with text), close Details panel, or clear selection |
+| `Alt+F4` | Close window / exit |
+
+**Dialogs (New Download, Add URL, Settings, Progress, Complete, Confirmations)**
+
+| Shortcut | Action |
+| --- | --- |
+| `Tab` / `Shift+Tab` | Move focus logically across controls and footer buttons (no focus traps in multiline fields) |
+| `Left` / `Right` | Switch segmented tabs in **Settings** (`General` / `File types` / `Save to` / `Connection`) and **Progress** (`Status` / `Speed limit` / `When done`), or adjust segmented selectors (`8–32`, `1–5`) |
+| `Space` | Toggle switches, browser chips, and checkboxes; open dropdowns; activate focused buttons |
+| `Up` / `Down` | Navigate options inside open dropdown menus |
+| `F2` | Start inline filename rename in **New download** dialog (when filename is focused) |
+| `Enter` | Commit inline edit, choose highlighted dropdown option, activate focused button, or run the dialog's primary action |
+| `Esc` | Close open dropdown first (without closing the dialog), cancel inline filename edit, or cancel/close the dialog |
 
 ---
 

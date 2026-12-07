@@ -978,9 +978,17 @@ class GlassInputBox(tk.Canvas):
         self.tooltip_obj: Optional[Tooltip] = Tooltip(self.entry, tooltip) if tooltip else None
 
         self.bind("<Configure>", lambda e: self._redraw(), add="+")
-        self.bind("<Button-1>", lambda e: self.entry.focus_set(), add="+")
+        self.bind("<Button-1>", self._on_box_click, add="+")
         self.entry.bind("<FocusIn>", lambda e: self._set_focus(True), add="+")
         self.entry.bind("<FocusOut>", lambda e: self._set_focus(False), add="+")
+        self.entry._focus_refresh = self._redraw  # type: ignore[attr-defined]
+
+    def _on_box_click(self, _e=None):
+        try:
+            mark_focus_visible(self.winfo_toplevel(), False)
+        except Exception:
+            pass
+        self.entry.focus_set()
 
     def _set_focus(self, val: bool):
         self._focused = bool(val)
@@ -1007,10 +1015,14 @@ class GlassInputBox(tk.Canvas):
             border_col = THEME["danger"]
             bw = 2
             ring = None
-        elif self._focused:
+        elif self._focused and is_keyboard_focus_visible(self.entry):
             border_col = THEME["focus_ring"]
             bw = 2
             ring = THEME["focus_ring_outer"]
+        elif self._focused:
+            border_col = THEME["accent_glow"]
+            bw = 1
+            ring = None
         else:
             border_col = self._border_hex
             bw = 1
@@ -1597,9 +1609,11 @@ class InlineFilenameField(tk.Canvas):
 
         self.name_entry.bind("<Tab>", self._on_name_tab, add="+")
         self.name_entry.bind("<Shift-Tab>", self._on_name_shift_tab, add="+")
+        self.name_entry.bind("<ISO_Left_Tab>", self._on_name_shift_tab, add="+")
         if self.ext_entry is not None:
             self.ext_entry.bind("<Tab>", self._on_ext_tab, add="+")
             self.ext_entry.bind("<Shift-Tab>", self._on_ext_shift_tab, add="+")
+            self.ext_entry.bind("<ISO_Left_Tab>", self._on_ext_shift_tab, add="+")
 
         self.name_var.trace_add("write", lambda *_: self._on_text_mutated())
         self.ext_var.trace_add("write", lambda *_: self._on_text_mutated())
@@ -2164,6 +2178,10 @@ class GlassSelectBox(tk.Canvas):
                 pass
 
     def _on_key_activate(self, _event=None):
+        try:
+            mark_focus_visible(self.winfo_toplevel(), True)
+        except Exception:
+            pass
         self.focus_set()
         if self._popup is not None and 0 <= self._popup_hover_idx < len(self.values):
             self._choose_value(self.values[self._popup_hover_idx])
@@ -2181,6 +2199,10 @@ class GlassSelectBox(tk.Canvas):
     def _on_arrow(self, delta: int):
         if not self.values:
             return "break"
+        try:
+            mark_focus_visible(self.winfo_toplevel(), True)
+        except Exception:
+            pass
         if self._popup is None:
             self._open_popup()
             cur_idx = self._popup_hover_idx if self._popup_hover_idx >= 0 else 0
@@ -2213,6 +2235,10 @@ class GlassSelectBox(tk.Canvas):
                 self.on_select()
 
     def _toggle_popup(self):
+        try:
+            mark_focus_visible(self.winfo_toplevel(), False)
+        except Exception:
+            pass
         self.focus_set()
         if self._popup is not None:
             self.close_popup()
@@ -2423,6 +2449,7 @@ class GlassCheckBox(tk.Frame):
             takefocus=True,
         )
         self._box._redraw = self._draw_box
+        self._box._focus_refresh = self._draw_box  # type: ignore[attr-defined]
         self._box.pack(side=tk.LEFT, anchor=tk.CENTER)
 
         try:
@@ -2491,12 +2518,21 @@ class GlassCheckBox(tk.Frame):
                 mark_focus_visible(self._box.winfo_toplevel(), False)
             except Exception:
                 pass
+        else:
+            try:
+                mark_focus_visible(self._box.winfo_toplevel(), True)
+            except Exception:
+                pass
         self.var.set(not bool(self.var.get()))
         self._box.focus_set()
         self._draw_box()
         if self._command:
             self._command()
         return "break"
+
+    def invoke(self):
+        """Compatibility helper mirroring tk.Checkbutton.invoke()."""
+        return self.toggle(from_pointer=False)
 
     def set_wraplength(self, wraplength: int):
         try:
@@ -3096,12 +3132,28 @@ class GlassSegmentedTabButton(tk.Canvas):
         super().__init__(parent, width=80, height=self._h, bg=self._parent_bg, highlightthickness=0, bd=0, cursor="hand2", takefocus=True)
         self.bind("<Enter>", lambda _e: self._set_hover(True), add="+")
         self.bind("<Leave>", lambda _e: self._set_hover(False), add="+")
-        self.bind("<ButtonRelease-1>", lambda _e: self._activate(), add="+")
+        self.bind("<ButtonRelease-1>", self._on_pointer_activate, add="+")
         self.bind("<FocusIn>", lambda _e: self._set_focus(True), add="+")
         self.bind("<FocusOut>", lambda _e: self._set_focus(False), add="+")
-        self.bind("<Return>", lambda _e: self._activate(), add="+")
-        self.bind("<space>", lambda _e: self._activate(), add="+")
+        self.bind("<Return>", self._on_key_activate, add="+")
+        self.bind("<space>", self._on_key_activate, add="+")
         self._redraw()
+
+    def _on_pointer_activate(self, _event=None):
+        try:
+            mark_focus_visible(self.winfo_toplevel(), False)
+        except Exception:
+            pass
+        self._activate()
+        return "break"
+
+    def _on_key_activate(self, _event=None):
+        try:
+            mark_focus_visible(self.winfo_toplevel(), True)
+        except Exception:
+            pass
+        self._activate()
+        return "break"
 
     def _set_hover(self, val: bool):
         if self._hovered != val:
@@ -4220,6 +4272,8 @@ class GlassTextAreaBox(tk.Frame):
         self.text.bind("<MouseWheel>", self._on_mousewheel, add="+")
         self.text.bind("<Tab>", self._on_tab_next, add="+")
         self.text.bind("<Shift-Tab>", self._on_tab_prev, add="+")
+        self.text.bind("<ISO_Left_Tab>", self._on_tab_prev, add="+")
+        self.text._focus_refresh = self._redraw_bg  # type: ignore[attr-defined]
 
     def _on_tab_next(self, _event=None):
         try:
@@ -4391,6 +4445,8 @@ class GlassPathField(tk.Canvas):
         self.entry.bind("<Return>", self._end_edit, add="+")
         self.entry.bind("<Tab>", self._on_entry_tab_next, add="+")
         self.entry.bind("<Shift-Tab>", self._on_entry_tab_prev, add="+")
+        self.entry.bind("<ISO_Left_Tab>", self._on_entry_tab_prev, add="+")
+        self.entry._focus_refresh = self._redraw  # type: ignore[attr-defined]
         self.bind("<Destroy>", self._on_destroy, add="+")
         self._redraw()
 

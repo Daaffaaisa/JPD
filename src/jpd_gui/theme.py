@@ -949,7 +949,10 @@ def mark_focus_visible(top: Any, visible: bool, refresh_widget: Any = None):
         setattr(top, "_focus_visible_keyboard", bool(visible))
         w = refresh_widget if refresh_widget is not None else top.focus_get()
         if w is not None and w.winfo_exists():
-            if hasattr(w, "_on_focus"):
+            ref_cb = getattr(w, "_focus_refresh", None)
+            if callable(ref_cb):
+                ref_cb()
+            elif hasattr(w, "_on_focus"):
                 w._on_focus(True)
             elif hasattr(w, "_draw_box"):
                 w._draw_box()
@@ -1557,6 +1560,7 @@ class RoundedButton(tk.Canvas):
         )
 
         self.is_focused = False
+        self._explicit_takefocus = True
         self._draw(self.bg_normal)
 
         self.bind("<Enter>", self._on_enter, add="+")
@@ -1783,6 +1787,10 @@ class RoundedButton(tk.Canvas):
             self._animate_hover(False)
 
     def _on_press(self, e):
+        try:
+            mark_focus_visible(self.winfo_toplevel(), False)
+        except Exception:
+            pass
         if self.state != "disabled":
             self._draw(self.bg_active, is_pressed=True, glow_alpha=1.0)
 
@@ -1796,10 +1804,10 @@ class RoundedButton(tk.Canvas):
         if self.state != "disabled":
             guard = getattr(self, "_keyboard_guard", None)
             if guard is not None and guard():
-                return
+                return "break"
             if is_reduced_motion() or os.environ.get("PYTEST_CURRENT_TEST"):
                 self._on_release(None)
-                return
+                return "break"
             self._draw(self.bg_active, is_pressed=True, glow_alpha=1.0)
             # Simulate release after short delay
             prev = getattr(self, "_space_anim_id", None)
@@ -1818,6 +1826,8 @@ class RoundedButton(tk.Canvas):
                     pass
 
             self._space_anim_id = self.after(100, _finish_space)
+            return "break"
+        return "break"
 
     def _on_destroy_cleanup(self, event=None):
         if event is not None and getattr(event, "widget", None) is not self:
@@ -1838,6 +1848,8 @@ class RoundedButton(tk.Canvas):
 
     def config(self, **kwargs):
         redraw_needed = False
+        if "takefocus" in kwargs:
+            self._explicit_takefocus = bool(kwargs["takefocus"])
         if "state" in kwargs:
             new_state = kwargs.pop("state")
             if new_state != self.state:
@@ -1850,7 +1862,8 @@ class RoundedButton(tk.Canvas):
                             pass
                         self._anim_id = None
                     self._glow_alpha = 0.0
-                super().config(cursor="hand2" if self.state != "disabled" else "arrow")
+                eff_tf = False if self.state == "disabled" else bool(getattr(self, "_explicit_takefocus", True))
+                super().config(cursor="hand2" if self.state != "disabled" else "arrow", takefocus=eff_tf)
                 redraw_needed = True
 
         padx_changed = False
@@ -2255,6 +2268,7 @@ class GlassSearchEntry(tk.Canvas):
         **kwargs,
     ):
         bg = kwargs.pop("bg", THEME["surface"])
+        kwargs.setdefault("takefocus", False)
         super().__init__(parent, width=width, height=height, bg=bg, highlightthickness=0, **kwargs)
         self.entry_width = width
         self.entry_height = height
@@ -2303,11 +2317,29 @@ class GlassSearchEntry(tk.Canvas):
         self.btn_clear.bind("<Button-1>", lambda e: self.clear(), add="+")
         self.entry.bind("<FocusIn>", self._on_focus_in, add="+")
         self.entry.bind("<FocusOut>", self._on_focus_out, add="+")
+        self.entry.bind("<Escape>", self._on_entry_escape, add="+")
+        self.entry.bind("<ButtonPress-1>", self._on_pointer_click, add="+")
+        self.bind("<ButtonPress-1>", self._on_pointer_click, add="+")
+        self.entry._focus_refresh = self._draw_bg  # type: ignore[attr-defined]
         self.entry_var.trace_add("write", self._on_text_change)
+
+    def _on_pointer_click(self, _e=None):
+        try:
+            mark_focus_visible(self.winfo_toplevel(), False, refresh_widget=self.entry)
+        except Exception:
+            pass
+
+    def _on_entry_escape(self, _e=None):
+        if self.get().strip():
+            self.clear()
+            return "break"
+        return None
 
     def _draw_bg(self):
         self.delete("glass_bg")
-        border_col = THEME["focus_ring"] if self.is_focused else THEME["glass_border"]
+        show_ring = self.is_focused and is_keyboard_focus_visible(self.entry)
+        border_col = THEME["focus_ring"] if show_ring else (THEME["accent_glow"] if self.is_focused else THEME["glass_border"])
+        border_w = 2 if show_ring else 1
         draw_liquid_glass_panel(
             self,
             1,
@@ -2317,9 +2349,10 @@ class GlassSearchEntry(tk.Canvas):
             r=getattr(self, "radius", RADIUS_MD),
             fill=THEME["input_bg"],
             border=border_col,
-            rim_highlight=THEME["border_light"] if not self.is_focused else THEME["focus_ring"],
+            rim_highlight=THEME["border_light"] if not show_ring else THEME["focus_ring"],
             refraction="",
             shadow=False,
+            width=border_w,
             tags="glass_bg",
         )
         self.tag_lower("glass_bg")

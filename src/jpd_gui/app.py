@@ -82,6 +82,8 @@ from jpd_gui.theme import (
     interpolate_color,
     is_reduced_motion,
     is_opaque_mode,
+    is_keyboard_focus_visible,
+    mark_focus_visible,
     AmbientMeshEngine,
     GlassSearchEntry,
     GlassThinScrollbar,
@@ -881,9 +883,19 @@ class GlassButtonCanvas(tk.Canvas):
         border_normal: str = THEME["border"],
         border_hover: str = THEME["accent_glow"],
         icon: Optional[str] = None,
+        takefocus: bool = True,
     ):
         bg_col = parent.cget("bg") if hasattr(parent, "cget") else THEME["tree_bg"]
-        super().__init__(parent, width=width, height=height, bg=bg_col, highlightthickness=0, bd=0, cursor="hand2")
+        super().__init__(
+            parent,
+            width=width,
+            height=height,
+            bg=bg_col,
+            highlightthickness=0,
+            bd=0,
+            cursor="hand2",
+            takefocus=takefocus,
+        )
         self._text = text
         self.command = command
         self.radius = radius
@@ -901,6 +913,7 @@ class GlassButtonCanvas(tk.Canvas):
         self._btn_cache_key: Optional[tuple[Any, ...]] = None
         self._hovered = False
         self._pressed = False
+        self._focused = False
         self._fade_alpha: Optional[float] = None
         self.tooltip_obj: Optional[Tooltip] = Tooltip(self, tooltip) if tooltip else None
 
@@ -909,6 +922,10 @@ class GlassButtonCanvas(tk.Canvas):
         self.bind("<Leave>", self._on_leave, add="+")
         self.bind("<ButtonPress-1>", self._on_press, add="+")
         self.bind("<ButtonRelease-1>", self._on_release, add="+")
+        self.bind("<FocusIn>", lambda _e: self._on_focus(True), add="+")
+        self.bind("<FocusOut>", lambda _e: self._on_focus(False), add="+")
+        self.bind("<space>", self._on_key_activate, add="+")
+        self.bind("<Return>", self._on_key_activate, add="+")
         self._redraw()
 
     def set_fade(self, alpha: Optional[float], redraw: bool = True):
@@ -926,20 +943,21 @@ class GlassButtonCanvas(tk.Canvas):
             return
         resizing = _is_window_resizing(self)
         opaque = is_opaque_mode()
+        show_focus = self._focused and is_keyboard_focus_visible(self)
         if resizing:
-            bkey = (w, h, self._hovered, self._pressed, self._fade_alpha, self._text, self.icon, opaque, "resizing")
+            bkey = (w, h, self._hovered, self._pressed, show_focus, self._fade_alpha, self._text, self.icon, opaque, "resizing")
             prev = self._btn_cache_key
             if (
                 not force
                 and prev is not None
-                and prev[:8] == bkey[:8]
+                and prev[:9] == bkey[:9]
                 and self.find_withtag("btn_fg")
                 and self.find_withtag("bg_mesh")
             ):
                 return
         else:
             rx, ry, _, _ = get_widget_root_coords(self)
-            bkey = (w, h, self._hovered, self._pressed, self._fade_alpha, self._text, self.icon, opaque, (rx // 16) * 16, (ry // 16) * 16)
+            bkey = (w, h, self._hovered, self._pressed, show_focus, self._fade_alpha, self._text, self.icon, opaque, (rx // 16) * 16, (ry // 16) * 16)
             if not force and bkey == self._btn_cache_key and self.find_withtag("btn_fg") and self.find_withtag("bg_mesh"):
                 return
         self._btn_cache_key = bkey
@@ -951,7 +969,8 @@ class GlassButtonCanvas(tk.Canvas):
             return
 
         fill = self.fill_hover if (self._hovered or self._pressed) else self.fill_normal
-        border = self.border_hover if (self._hovered or self._pressed) else self.border_normal
+        border = THEME["focus_ring"] if show_focus else (self.border_hover if (self._hovered or self._pressed) else self.border_normal)
+        border_w = 2 if show_focus else 1
         glint_col = THEME["border_light"] if not self._hovered else "#8be0fa"
         text_col = THEME["text_primary"]
         if a is not None:
@@ -962,7 +981,7 @@ class GlassButtonCanvas(tk.Canvas):
             text_col = interpolate_color(base, text_col, a)
 
         r = min(self.radius, (w - 2) // 2, (h - 2) // 2)
-        draw_round_rectangle(self, 1, 1, w - 1, h - 1, r=r, fill=fill, outline=border, width=1, tags="btn_fg")
+        draw_round_rectangle(self, 1, 1, w - 1, h - 1, r=r, fill=fill, outline=border, width=border_w, tags="btn_fg")
         # Subtle top specular glint
         if w > 2 * r + 4 and (a is None or a > 0.15):
             self.create_line(r + 2, 2, w - r - 2, 2, fill=glint_col, width=1, tags="btn_fg")
@@ -1008,7 +1027,24 @@ class GlassButtonCanvas(tk.Canvas):
         self._pressed = False
         self._redraw()
 
+    def _on_focus(self, focused: bool):
+        self._focused = bool(focused)
+        self._redraw()
+
+    def _on_key_activate(self, _e=None):
+        try:
+            mark_focus_visible(self.winfo_toplevel(), True)
+        except Exception:
+            pass
+        if self.command:
+            self.command()
+        return "break"
+
     def _on_press(self, _e=None):
+        try:
+            mark_focus_visible(self.winfo_toplevel(), False)
+        except Exception:
+            pass
         self._pressed = True
         self._redraw()
 
@@ -2426,7 +2462,7 @@ class SidebarNavItem(tk.Canvas):
         on_click: Optional[Any] = None,
         on_double_click: Optional[Any] = None,
     ):
-        super().__init__(parent, bg=THEME["tree_bg"], highlightthickness=0, bd=0, cursor="hand2", height=32)
+        super().__init__(parent, bg=THEME["tree_bg"], highlightthickness=0, bd=0, cursor="hand2", height=32, takefocus=True)
         self.key = key
         self.icon_glyph = icon.replace("\ufe0f", "")
         self.raw_text = text
@@ -2435,6 +2471,7 @@ class SidebarNavItem(tk.Canvas):
         self.is_active = False
         self.is_compact = False
         self.is_hovered = False
+        self.is_focused = False
         self.count = 0
         self._fade_alpha: Optional[float] = None
         self._fade_fg_override: Optional[str] = None
@@ -2447,10 +2484,16 @@ class SidebarNavItem(tk.Canvas):
         self.lbl_badge = _SidebarBadgeAdapter(self)
 
         self.bind("<Configure>", lambda e: self._redraw(), add="+")
-        self.bind("<Button-1>", lambda e: self._handle_click(), add="+")
+        self.bind("<Button-1>", self._on_pointer_click, add="+")
         self.bind("<Double-Button-1>", lambda e: self._handle_double_click(), add="+")
         self.bind("<Enter>", lambda e: self._on_enter(), add="+")
         self.bind("<Leave>", lambda e: self._on_leave(), add="+")
+        self.bind("<FocusIn>", lambda _e: self._on_focus(True), add="+")
+        self.bind("<FocusOut>", lambda _e: self._on_focus(False), add="+")
+        self.bind("<space>", self._on_key_activate, add="+")
+        self.bind("<Return>", self._on_key_activate, add="+")
+        self.bind("<Up>", lambda _e: self._step_sibling(-1), add="+")
+        self.bind("<Down>", lambda _e: self._step_sibling(1), add="+")
 
     def set_row_height(self, height: int):
         try:
@@ -2485,8 +2528,9 @@ class SidebarNavItem(tk.Canvas):
         else:
             rx, ry, _, _ = get_widget_root_coords(self)
             coord_bucket = ((rx // 16) * 16, (ry // 16) * 16)
+        show_focus = self.is_focused and is_keyboard_focus_visible(self)
         nav_state = (
-            w, h, compact_layout, self.is_active, self.is_hovered, self.count,
+            w, h, compact_layout, self.is_active, self.is_hovered, show_focus, self.count,
             a, self.raw_text, self._fade_fg_override, self._fade_badge_fg_override,
             is_opaque_mode(), coord_bucket,
         )
@@ -2509,12 +2553,18 @@ class SidebarNavItem(tk.Canvas):
             px1, py1, px2, py2 = 4, 2, w - 4, h - 2
         if self.is_active and (a is None or a > 0.03):
             pill_fill = interpolate_color(fade_base, THEME["nav_active_fill"], a) if a is not None else THEME["nav_active_fill"]
-            pill_outline = interpolate_color(fade_base, THEME["nav_active_border"], a) if a is not None else THEME["nav_active_border"]
-            draw_round_rectangle(self, px1, py1, px2, py2, r=RADIUS_BTN, fill=pill_fill, outline=pill_outline, width=1, tags="nav_fg")
+            pill_outline = THEME["focus_ring"] if show_focus else (
+                interpolate_color(fade_base, THEME["nav_active_border"], a) if a is not None else THEME["nav_active_border"]
+            )
+            draw_round_rectangle(self, px1, py1, px2, py2, r=RADIUS_BTN, fill=pill_fill, outline=pill_outline, width=2 if show_focus else 1, tags="nav_fg")
         elif self.is_hovered and (a is None or a > 0.05):
             hov_fill = interpolate_color(fade_base, "#171e2b", a) if a is not None else "#171e2b"
-            hov_outline = interpolate_color(fade_base, THEME["border"], a) if a is not None else THEME["border"]
-            draw_round_rectangle(self, px1, py1, px2, py2, r=RADIUS_BTN, fill=hov_fill, outline=hov_outline, width=1, tags="nav_fg")
+            hov_outline = THEME["focus_ring"] if show_focus else (
+                interpolate_color(fade_base, THEME["border"], a) if a is not None else THEME["border"]
+            )
+            draw_round_rectangle(self, px1, py1, px2, py2, r=RADIUS_BTN, fill=hov_fill, outline=hov_outline, width=2 if show_focus else 1, tags="nav_fg")
+        elif show_focus and (a is None or a > 0.05):
+            draw_round_rectangle(self, px1, py1, px2, py2, r=RADIUS_BTN, fill="", outline=THEME["focus_ring"], width=2, tags="nav_fg")
 
         # 2. Compact icon-only mode (for collapsed 56px sidebar rail)
         if compact_layout:
@@ -2615,6 +2665,37 @@ class SidebarNavItem(tk.Canvas):
             self._fade_badge_bg_override = interpolate_color(bg_col, THEME["input_bg"], a)
         if redraw:
             self._redraw()
+
+    def _on_focus(self, focused: bool):
+        self.is_focused = bool(focused)
+        self._redraw()
+
+    def _on_pointer_click(self, _e=None):
+        try:
+            mark_focus_visible(self.winfo_toplevel(), False)
+        except Exception:
+            pass
+        self._handle_click()
+
+    def _on_key_activate(self, _e=None):
+        try:
+            mark_focus_visible(self.winfo_toplevel(), True)
+        except Exception:
+            pass
+        self._handle_click()
+        return "break"
+
+    def _step_sibling(self, delta: int):
+        try:
+            siblings = [w for w in self.master.winfo_children() if isinstance(w, SidebarNavItem)]
+            if self in siblings and len(siblings) > 1:
+                mark_focus_visible(self.winfo_toplevel(), True)
+                nxt = siblings[(siblings.index(self) + delta) % len(siblings)]
+                nxt.focus_set()
+                mark_focus_visible(self.winfo_toplevel(), True, refresh_widget=nxt)
+        except Exception:
+            pass
+        return "break"
 
     def _handle_click(self):
         if self.on_click:
@@ -5832,6 +5913,12 @@ class JPDApp:
             self.root.after(300, self._trim_memory_if_idle)
         else:
             self.root.deiconify()
+            try:
+                from jpd_gui.dialog_widgets import set_programmatic_focus
+
+                set_programmatic_focus(self.root, self.tree.viewport)
+            except Exception:
+                pass
 
         # If launched with a download URL (from browser auto-launch or CLI)
         if is_incoming and not os.environ.get("PYTEST_CURRENT_TEST"):
@@ -6704,6 +6791,16 @@ class JPDApp:
                     return None
         except Exception:
             pass
+        try:
+            focus_w = self.root.focus_get()
+            if focus_w is self.search_entry:
+                if self.search_entry_capsule.get().strip():
+                    self.search_entry_capsule.clear()
+                    return "break"
+                self.tree.viewport.focus_set()
+                return "break"
+        except Exception:
+            pass
         if self.tree.selection():
             self.tree.selection_clear()
             self._sync_contextual_toolbar()
@@ -6724,6 +6821,7 @@ class JPDApp:
                 "RoundedButton",
                 "GlassButtonCanvas",
                 "SidebarNavItem",
+                "LiquidGlassDetailsPanel",
                 "ModernSwitch",
                 "SegmentedControl",
             ):
@@ -6740,7 +6838,12 @@ class JPDApp:
             return None
         try:
             focus_w = self.root.focus_get()
-            if focus_w is not None and type(focus_w).__name__ in ("RoundedButton", "GlassButtonCanvas", "SidebarNavItem"):
+            if focus_w is not None and type(focus_w).__name__ in (
+                "RoundedButton",
+                "GlassButtonCanvas",
+                "SidebarNavItem",
+                "LiquidGlassDetailsPanel",
+            ):
                 return None
         except Exception:
             pass
@@ -6750,6 +6853,39 @@ class JPDApp:
         return None
 
     def _bind_keyboard_shortcuts(self):
+        try:
+            setattr(self.root, "_focus_visible_keyboard", False)
+        except Exception:
+            pass
+
+        def _on_root_key_nav(ev=None):
+            try:
+                if ev is not None and getattr(ev, "widget", None) is not None:
+                    if ev.widget.winfo_toplevel() is not self.root:
+                        return
+            except Exception:
+                pass
+            mark_focus_visible(self.root, True)
+            try:
+                self.root.after_idle(lambda: mark_focus_visible(self.root, True))
+            except Exception:
+                pass
+
+        def _on_root_pointer_nav(ev=None):
+            try:
+                if ev is not None and getattr(ev, "widget", None) is not None:
+                    if ev.widget.winfo_toplevel() is not self.root:
+                        return
+            except Exception:
+                pass
+            mark_focus_visible(self.root, False)
+
+        for seq in ("<KeyPress-Tab>", "<Shift-Tab>", "<ISO_Left_Tab>"):
+            try:
+                self.root.bind(seq, _on_root_key_nav, add="+")
+            except Exception:
+                pass
+        self.root.bind("<ButtonPress>", _on_root_pointer_nav, add="+")
         self.root.bind("<Control-n>", lambda _e: self.open_add_url_dialog())
         self.root.bind("<Control-N>", lambda _e: self.open_add_url_dialog())
         self.root.bind("<Control-comma>", lambda _e: (self.open_options_dialog(), "break")[1])
@@ -6845,7 +6981,7 @@ class JPDApp:
             add="+",
         )
 
-        # Compact Folder Button (for compact 56px mode)
+        # Compact Folder Button (for compact 56px mode; unmapped while expanded -> takefocus=False)
         self.btn_compact_folder = GlassButtonCanvas(
             self.sidebar_bottom,
             text="",
@@ -6856,6 +6992,7 @@ class JPDApp:
             font=(FONT_DISPLAY, 11),
             tooltip=tr("tip_folder"),
             icon="folder",
+            takefocus=False,
         )
 
         # Storage footer block (for expanded 232px mode)
@@ -6952,7 +7089,13 @@ class JPDApp:
         self.sidebar_items["all"].set_active(True)
 
         # Dummy hidden category_tree for backward compatibility
-        self.category_tree = ttk.Treeview(sidebar_inner)
+        self.category_tree = ttk.Treeview(sidebar_inner, takefocus=False)
+        # Keep sidebar Tab order top-to-bottom: header (hamburger) -> nav items -> storage card
+        try:
+            tk.Misc.lift(self.nav_scroller, self.sidebar_header)
+            tk.Misc.lift(self.sidebar_bottom, self.nav_scroller)
+        except Exception:
+            pass
         self.paned.add(self.sidebar_frame, minsize=56)
 
         # Right Container: Top Header -> Transfer Strip -> Contextual Toolbar -> Table
@@ -7019,6 +7162,12 @@ class JPDApp:
         self.search_canvas = self.search_entry_capsule
         self.search_entry = self.search_entry_capsule.entry
         self.search_var = self.search_entry_capsule.entry_var
+        # Keep header Tab order left-to-right: Search -> Settings -> Add URL
+        try:
+            tk.Misc.lift(self.btn_opts, self.search_entry_capsule)
+            tk.Misc.lift(self.btn_add, self.btn_opts)
+        except Exception:
+            pass
 
         # 2. Transfer Strip (Single 92px translucent glass panel with sparkline + metrics)
         self.stat_bar = TransferStripPanel(right_container, r=RADIUS_PANEL, height=92)
@@ -7196,6 +7345,7 @@ class JPDApp:
             radius=9,
             tooltip=tr("tip_add"),
         )
+        self.btn_empty_add.configure(takefocus=False)
 
         self.paned.add(right_container, minsize=400)
 
@@ -11203,6 +11353,8 @@ class JPDApp:
                 self.lbl_sec_pustaka.place_forget()
                 self.lbl_sec_kategori.place_forget()
                 self.storage_card.place_forget()
+                self.storage_card.btn_open.configure(takefocus=False)
+                self.btn_compact_folder.configure(takefocus=True)
                 self.btn_compact_folder.place(x=6, y=20, width=34, height=34)
                 self.btn_hamburger.place(x=8, y=2, width=30, height=22)
             except Exception:
@@ -11212,6 +11364,8 @@ class JPDApp:
         else:
             try:
                 self.btn_compact_folder.place_forget()
+                self.btn_compact_folder.configure(takefocus=False)
+                self.storage_card.btn_open.configure(takefocus=True)
                 inner_w = max(140, target_w - 16)
                 self.btn_hamburger.place(x=max(4, inner_w - 28), y=2, width=24, height=22)
                 self.lbl_sec_pustaka.place(x=12, y=13)
