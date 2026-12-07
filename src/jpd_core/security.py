@@ -621,11 +621,22 @@ def sanitize_client_filename(
     return clean
 
 
+def _win_fs_path(path: str) -> str:
+    """Adds Windows extended-length prefix (\\\\?\\) when a path approaches MAX_PATH."""
+    abs_p = os.path.abspath(_strip_extended_win_prefix(path))
+    if os.name == "nt" and len(abs_p) >= 240 and not abs_p.startswith("\\\\?\\"):
+        if abs_p.startswith("\\\\"):
+            return "\\\\?\\UNC\\" + abs_p[2:]
+        return "\\\\?\\" + abs_p
+    return abs_p
+
+
 def _is_reparse_or_symlink(path: str) -> bool:
     try:
-        if os.path.islink(path):
+        fs_p = _win_fs_path(path)
+        if os.path.islink(fs_p):
             return True
-        st = os.lstat(path)
+        st = os.lstat(fs_p)
         if getattr(st, "st_reparse_tag", 0) != 0:
             return True
     except OSError:
@@ -680,9 +691,10 @@ def verify_directory_not_reparse(dir_path: str) -> str:
     if not isinstance(dir_path, str) or not dir_path.strip():
         raise UnsafePathError("Missing destination directory")
     abs_dir = os.path.abspath(_strip_extended_win_prefix(dir_path))
-    if os.path.lexists(abs_dir) and _is_reparse_or_symlink(abs_dir):
+    fs_dir = _win_fs_path(abs_dir)
+    if os.path.lexists(fs_dir) and _is_reparse_or_symlink(fs_dir):
         raise UnsafePathError(f"Destination directory is a symlink or NTFS junction: {abs_dir}")
-    return _strip_extended_win_prefix(os.path.realpath(abs_dir))
+    return _strip_extended_win_prefix(os.path.realpath(fs_dir))
 
 
 def verify_open_file_handle(
@@ -693,8 +705,10 @@ def verify_open_file_handle(
     allow_subdir: bool = False,
 ) -> str:
     """Verifies AFTER opening/creating `fh` that its kernel handle resolves strictly inside `trusted_dir_real`."""
-    if expected_dir_path and os.path.lexists(expected_dir_path) and _is_reparse_or_symlink(expected_dir_path):
-        raise UnsafePathError(f"Directory swapped to symlink or NTFS junction: {expected_dir_path}")
+    if expected_dir_path:
+        fs_exp = _win_fs_path(expected_dir_path)
+        if os.path.lexists(fs_exp) and _is_reparse_or_symlink(fs_exp):
+            raise UnsafePathError(f"Directory swapped to symlink or NTFS junction: {expected_dir_path}")
 
     final_path = _strip_extended_win_prefix(get_final_path_by_handle(fh))
     trusted_norm = _strip_extended_win_prefix(os.path.abspath(trusted_dir_real))
@@ -723,15 +737,115 @@ def verify_existing_file_in_dir(
 ) -> str:
     """Verifies an existing finalized file on disk is neither a reparse point nor outside `trusted_dir_real`."""
     clean_p = _strip_extended_win_prefix(os.path.abspath(file_path))
-    if _is_reparse_or_symlink(clean_p):
+    fs_p = _win_fs_path(clean_p)
+    if _is_reparse_or_symlink(fs_p):
         raise UnsafePathError(f"Final file is a symlink or NTFS reparse point: {clean_p}")
-    with open(clean_p, "rb") as fh:
+    with open(fs_p, "rb") as fh:
         return verify_open_file_handle(
             fh,
             trusted_dir_real,
             expected_dir_path=expected_dir_path,
             allow_subdir=False,
         )
+
+
+def validate_temp_dir(
+    raw_path: str,
+    *,
+    required_bytes: int = 0,
+    min_free_bytes: int = 1024 * 1024,
+    create_if_missing: bool = False,
+) -> tuple[bool, str, str]:
+    """Validates a configured temporary directory (exists/creatable, not reparse, writable, sufficient space).
+
+    Empty string is valid and signifies storing `.jpd_<task_id>` inside each download's output folder.
+    Returns `(ok, error_code, detail)` where `error_code` is one of:
+    `""`, `"invalid_path"`, `"not_a_directory"`, `"reparse_point"`, `"not_creatable"`,
+    `"not_writable"`, `"insufficient_space"`.
+    """
+    import shutil
+    import threading
+
+    cleaned = str(raw_path or "").strip()
+    if not cleaned:
+        return True, "", ""
+
+    if _CONTROL_CHARS_RE.search(cleaned):
+        return False, "invalid_path", "Path contains control characters"
+
+    # Reject forbidden Windows path characters outside drive prefix (e.g. C:\...)
+    tail = cleaned[2:] if (os.name == "nt" and len(cleaned) >= 2 and cleaned[1] == ":" and cleaned[0].isalpha()) else cleaned
+    if any(ch in tail for ch in ('<', '>', '"', '|', '?', '*', ':')):
+        return False, "invalid_path", "Path contains invalid characters"
+
+    try:
+        abs_p = os.path.abspath(_strip_extended_win_prefix(cleaned))
+    except Exception as exc:
+        return False, "invalid_path", str(exc)
+
+    fs_p = _win_fs_path(abs_p)
+
+    # Check existing path vs nearest existing ancestor
+    if os.path.lexists(fs_p):
+        if _is_reparse_or_symlink(fs_p):
+            return False, "reparse_point", f"Temporary folder cannot be a symlink or NTFS junction: {abs_p}"
+        if not os.path.isdir(fs_p):
+            return False, "not_a_directory", f"Path is a file, not a folder: {abs_p}"
+        probe_dir = abs_p
+    else:
+        # Walk up to nearest existing ancestor to check creatability & writability without leaving stray empty dirs
+        anc = os.path.dirname(abs_p)
+        while anc and not os.path.lexists(_win_fs_path(anc)):
+            parent = os.path.dirname(anc)
+            if parent == anc:
+                break
+            anc = parent
+        fs_anc = _win_fs_path(anc) if anc else ""
+        if not anc or not os.path.lexists(fs_anc):
+            return False, "not_creatable", f"Drive or parent folder does not exist: {abs_p}"
+        if _is_reparse_or_symlink(fs_anc):
+            return False, "reparse_point", f"Parent folder is a symlink or NTFS junction: {anc}"
+        if not os.path.isdir(fs_anc):
+            return False, "not_creatable", f"Parent path is not a folder: {anc}"
+
+        if create_if_missing:
+            try:
+                os.makedirs(fs_p, exist_ok=True)
+                verify_directory_not_reparse(abs_p)
+                probe_dir = abs_p
+            except UnsafePathError as exc:
+                return False, "reparse_point", str(exc)
+            except OSError as exc:
+                return False, "not_creatable", str(exc)
+        else:
+            probe_dir = anc
+
+    # Write-permission probe (atomic create + immediate delete)
+    probe_name = f".jpd_write_probe_{os.getpid()}_{threading.get_ident()}"
+    probe_file = _win_fs_path(os.path.join(probe_dir, probe_name))
+    try:
+        with open(probe_file, "wb") as fh:
+            fh.write(b"ok")
+    except OSError as exc:
+        return False, "not_writable", str(exc)
+    finally:
+        try:
+            if os.path.exists(probe_file):
+                os.remove(probe_file)
+        except OSError:
+            pass
+
+    # Disk space check
+    needed = max(int(required_bytes or 0), int(min_free_bytes or 0))
+    if needed > 0:
+        try:
+            free_b = int(shutil.disk_usage(_win_fs_path(probe_dir)).free)
+            if free_b < needed:
+                return False, "insufficient_space", f"Need {needed} bytes, available {free_b} bytes"
+        except OSError as exc:
+            return False, "not_creatable", str(exc)
+
+    return True, "", ""
 
 
 def resolve_safe_output_path(
@@ -955,7 +1069,7 @@ def apply_mark_of_the_web(
     if not isinstance(file_path, str) or not file_path.strip():
         return False
     abs_file = _strip_extended_win_prefix(os.path.abspath(file_path))
-    if not os.path.isfile(abs_file):
+    if not os.path.isfile(_win_fs_path(abs_file)):
         return False
 
     clean_host = strip_url_for_motw(host_url)

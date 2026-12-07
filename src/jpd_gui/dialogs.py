@@ -4770,8 +4770,8 @@ class OptionsDialog:
         card_temp = GlassCardBox(tab, padx=2, pady=4, radius=14, parent_bg=bg, fixed_height=42)
         card_temp.pack(fill=tk.X)
 
-        default_temp = os.path.join(os.path.expanduser("~"), "AppData", "Local", "Temp")
-        self.temp_var = tk.StringVar(value=str(self.sm.data.get("temp_dir", default_temp) or default_temp))
+        raw_temp_val = self.sm.data.get("temp_dir", "")
+        self.temp_var = tk.StringVar(value=str(raw_temp_val or "").strip())
 
         trow = tk.Frame(card_temp.body, bg=card_bg, height=scale_px(32, scale=s))
         trow.pack(fill=tk.X)
@@ -4808,6 +4808,30 @@ class OptionsDialog:
         )
         self.btn_temp_browse.pack(side=tk.RIGHT)
         self._browse_btns.append(self.btn_temp_browse)
+
+        self.lbl_temp_hint = tk.Label(
+            tab,
+            text=tr("opt_temp_dir_hint"),
+            bg=bg,
+            fg=THEME["text_muted"],
+            font=dialog_font(12, scale=s),
+            anchor=tk.W,
+            justify=tk.LEFT,
+            wraplength=scale_px(640, scale=s),
+        )
+        self.lbl_temp_hint.pack(anchor=tk.W, pady=(scale_px(6, scale=s), 0))
+
+        self.lbl_temp_error = tk.Label(
+            tab,
+            text="",
+            bg=bg,
+            fg=THEME["danger"],
+            font=dialog_font(11, weight="bold", scale=s),
+            anchor=tk.W,
+            justify=tk.LEFT,
+            wraplength=scale_px(640, scale=s),
+        )
+        self.temp_entry.bind("<KeyRelease>", lambda _e: self._clear_temp_dir_error_if_valid(), add="+")
 
     def _build_tab_connection(self, bg: str, s: float):
         tab = tk.Frame(self.tab_content, bg=bg)
@@ -5026,6 +5050,7 @@ class OptionsDialog:
             pass
         if chosen:
             self.temp_var.set(os.path.abspath(chosen))
+            self._clear_temp_dir_error_if_valid()
 
     def _focus_first_widget(self):
         active_btn = self._tab_buttons.get(self._active_tab)
@@ -5210,6 +5235,58 @@ class OptionsDialog:
             return False, self.exceptions_entry
         return True, None
 
+    def _format_temp_dir_error(self, code: str) -> str:
+        mapping = {
+            "invalid_path": "opt_err_temp_invalid",
+            "not_a_directory": "opt_err_temp_not_dir",
+            "reparse_point": "opt_err_temp_reparse",
+            "not_creatable": "opt_err_temp_not_creatable",
+            "not_writable": "opt_err_temp_not_writable",
+            "insufficient_space": "opt_err_temp_no_space",
+        }
+        return tr(mapping.get(code, "opt_err_temp_invalid"))
+
+    def _set_inline_temp_error(self, message: str) -> None:
+        s = getattr(self, "_scale", 1.0)
+        lbl = getattr(self, "lbl_temp_error", None)
+        hint = getattr(self, "lbl_temp_hint", None)
+        if lbl is None:
+            return
+        lbl.config(text=message)
+        if message:
+            if hint is not None and hint.winfo_manager():
+                hint.pack_forget()
+            if not lbl.winfo_manager():
+                lbl.pack(anchor=tk.W, pady=(scale_px(6, scale=s), 0))
+        else:
+            if lbl.winfo_manager():
+                lbl.pack_forget()
+            if hint is not None and not hint.winfo_manager():
+                hint.pack(anchor=tk.W, pady=(scale_px(6, scale=s), 0))
+        try:
+            if hasattr(self, "_body_scroller") and self._body_scroller:
+                self._body_scroller._sync_scroll_state()
+        except Exception:
+            pass
+
+    def _clear_temp_dir_error_if_valid(self) -> None:
+        lbl = getattr(self, "lbl_temp_error", None)
+        if lbl is None or not lbl.cget("text"):
+            return
+        from jpd_core.security import validate_temp_dir
+
+        ok, code, _detail = validate_temp_dir(self.temp_var.get().strip())
+        self._set_inline_temp_error("" if ok else self._format_temp_dir_error(code))
+
+    def _validate_save_to_tab(self) -> tuple[bool, Any]:
+        from jpd_core.security import validate_temp_dir
+
+        ok, code, _detail = validate_temp_dir(self.temp_var.get().strip())
+        self._set_inline_temp_error("" if ok else self._format_temp_dir_error(code))
+        if not ok:
+            return False, self.temp_entry
+        return True, None
+
     def _on_save(self):
         consent = getattr(self, "_active_consent_dialog", None)
         if consent is not None:
@@ -5228,6 +5305,19 @@ class OptionsDialog:
                     self._body_scroller._sync_scroll_state()
                 if bad_widget is not None:
                     bad_widget.focus_set()
+            except Exception:
+                pass
+            return
+
+        ok_temp, bad_temp_w = self._validate_save_to_tab()
+        if not ok_temp:
+            self.select_tab("save_to", move_focus=False)
+            try:
+                self.top.update_idletasks()
+                if hasattr(self, "_body_scroller") and self._body_scroller:
+                    self._body_scroller._sync_scroll_state()
+                if bad_temp_w is not None:
+                    bad_temp_w.focus_set()
             except Exception:
                 pass
             return
@@ -5299,7 +5389,8 @@ class OptionsDialog:
                 self.sm.data["opaque_mode"] = bool(self.cb_opaque_mode_var.get())
                 self.sm.data["file_types"] = self.exts_box.get_text()
                 self.sm.data["exceptions"] = self.exceptions_var.get().strip()
-                self.sm.data["temp_dir"] = self.temp_var.get().strip()
+                raw_td = self.temp_var.get().strip()
+                self.sm.data["temp_dir"] = os.path.abspath(raw_td) if raw_td else ""
                 self.sm._save()
             except Exception:
                 pass

@@ -1535,8 +1535,18 @@ class DownloadEngine:
             trusted_dest_real = verify_directory_not_reparse(dest_dir)
             resolve_safe_output_path(dest_dir, os.path.basename(abs_out))
             if os.path.normcase(parts_parent) != os.path.normcase(dest_dir):
-                if not os.path.lexists(_fs_path(parts_parent)):
-                    os.makedirs(_fs_path(parts_parent), exist_ok=True)
+                from jpd_core.security import validate_temp_dir
+
+                ok_td, code_td, detail_td = validate_temp_dir(
+                    parts_parent,
+                    required_bytes=0,
+                    min_free_bytes=0,
+                    create_if_missing=True,
+                )
+                if not ok_td:
+                    if code_td == "reparse_point":
+                        raise UnsafePathError(detail_td)
+                    raise OSError(f"Invalid temporary directory ({code_td}): {detail_td}")
                 trusted_parts_root_real = verify_directory_not_reparse(parts_parent)
             else:
                 trusted_parts_root_real = trusted_dest_real
@@ -1556,9 +1566,9 @@ class DownloadEngine:
                 disk_prior = 0
                 if os.path.isdir(_fs_path(parts_dir)):
                     for _fn in os.listdir(_fs_path(parts_dir)):
-                        _fp = os.path.join(_fs_path(parts_dir), _fn)
-                        if os.path.isfile(_fp):
-                            disk_prior += os.path.getsize(_fp)
+                        _fp = os.path.join(parts_dir, _fn)
+                        if os.path.isfile(_fs_path(_fp)):
+                            disk_prior += os.path.getsize(_fs_path(_fp))
                 had_prior_parts = bool(expected_prior_bytes > 0 or saved_resume.get("parts_dir") or disk_prior > 0)
                 _safe_remove_dir(parts_dir)
                 saved_ranges = None
@@ -1936,6 +1946,8 @@ class DownloadEngine:
                         else 0
                     )
                     resuming_stream = existing_stream_bytes > 0
+                    if total_size > 0:
+                        _check_disk_space(parts_parent, max(0, total_size - existing_stream_bytes))
 
                     def _open_stream_resp(target_url: str, offset: int) -> Any:
                         sh = {"Accept-Encoding": "identity"}
@@ -2230,17 +2242,25 @@ class DownloadEngine:
                                         os.fsync(dst_f.fileno())
                                     except Exception:
                                         pass
+                                if os.path.getsize(fs_move) != downloaded:
+                                    raise OSError(
+                                        f"Moved output size mismatch ({os.path.getsize(fs_move)} != {downloaded})"
+                                    )
                                 verify_directory_not_reparse(dest_dir)
                                 os.replace(fs_move, _fs_path(abs_out))
                             except Exception:
                                 _safe_remove_file(move_tmp)
                                 raise
                         verify_existing_file_in_dir(abs_out, trusted_dest_real, expected_dir_path=dest_dir)
+                        final_sz = os.path.getsize(_fs_path(abs_out))
+                        if final_sz != downloaded:
+                            raise OSError(f"Final output size verification failed ({final_sz} != {downloaded})")
                         apply_mark_of_the_web(
                             abs_out,
                             host_url=active_url or url,
                             referrer_url=str((headers or {}).get("Referer") or ""),
                         )
+                        # Cleanup parts ONLY AFTER final output size verified
                         _safe_remove_dir(parts_dir)
                         emit_phase("completed")
                         if part_progress_callback:
@@ -2406,6 +2426,13 @@ class DownloadEngine:
             ) -> tuple[bool, Optional[str], str, int, list[dict]]:
                 nonlocal active_url, etag_val, lm_val
                 os.makedirs(_fs_path(parts_dir), exist_ok=True)
+                try:
+                    existing_on_disk = sum(
+                        int(pr.get("downloaded", 0) or 0) for pr in (existing_ranges or [])
+                    )
+                    _check_disk_space(parts_parent, max(0, total_size - existing_on_disk))
+                except InsufficientDiskSpaceError as sp_exc:
+                    return False, str(sp_exc), "disk_full", 0, list(existing_ranges or [])
 
                 part_progress_data: list[dict] = []
                 if existing_ranges and len(existing_ranges) == parts_count:
@@ -3018,6 +3045,15 @@ class DownloadEngine:
                 output_path=abs_out,
                 error=str(ex),
                 resume_supported=False,
+            )
+        except (InsufficientDiskSpaceError, OSError) as ex:
+            return DownloadResult(
+                success=False,
+                bytes_downloaded=int((resume_state or {}).get("bytes_downloaded", 0) or 0),
+                num_parts=num_parts,
+                output_path=abs_out,
+                error=str(ex),
+                parts_dir=parts_dir,
             )
         finally:
             with _ACTIVE_TARGET_WRITERS_LOCK:

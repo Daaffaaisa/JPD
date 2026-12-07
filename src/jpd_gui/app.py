@@ -5657,10 +5657,15 @@ class JPDApp:
                 for t in self.queue.list_tasks()
                 if getattr(t, "output_path", None)
             ]
+            for t in self.queue.list_tasks():
+                if getattr(t, "parts_dir", None):
+                    search_dirs.append(os.path.dirname(os.path.abspath(t.parts_dir)))
             for cname in ("Umum", "Video", "Musik", "Gambar", "Program", "Dokumen", "Berkas Terkompresi"):
                 search_dirs.append(self.settings.get_category_path(cname))
             if hasattr(self.settings, "get_temp_dir"):
-                search_dirs.append(self.settings.get_temp_dir())
+                cur_td = self.settings.get_temp_dir()
+                if cur_td:
+                    search_dirs.append(cur_td)
             self.queue.cleanup_orphan_part_dirs(search_dirs)
         except Exception:
             pass
@@ -8982,25 +8987,30 @@ class JPDApp:
             out_dir = os.path.dirname(abs_out)
             target_base = os.path.splitext(os.path.basename(abs_out))[0]
             try:
-                # Remove task-specific part directory (.jpd_<task_id>) and merge temp files
+                from jpd_core.engine import _fs_path as _eng_fs_path
+
+                # Remove task-specific part directory (.jpd_<task_id>) and merge/move temp files (long-path safe)
                 candidate_dirs = set()
                 if getattr(task, "parts_dir", None):
                     candidate_dirs.add(task.parts_dir)
                 candidate_dirs.add(self.engine.part_dir_for_task(abs_out, task_id))
                 if hasattr(self.settings, "get_temp_dir"):
-                    candidate_dirs.add(
-                        self.engine.part_dir_for_task(abs_out, task_id, temp_dir=self.settings.get_temp_dir())
-                    )
+                    cur_td = self.settings.get_temp_dir()
+                    if cur_td:
+                        candidate_dirs.add(
+                            self.engine.part_dir_for_task(abs_out, task_id, temp_dir=cur_td)
+                        )
                 for pdir in candidate_dirs:
-                    if pdir and os.path.exists(pdir):
-                        shutil.rmtree(pdir, ignore_errors=True)
+                    if pdir and os.path.exists(_eng_fs_path(pdir)):
+                        shutil.rmtree(_eng_fs_path(pdir), ignore_errors=True)
 
-                merge_tmp = os.path.join(out_dir, f".{os.path.basename(abs_out)}.{task_id}.merging.tmp")
-                if os.path.isfile(merge_tmp):
-                    os.remove(merge_tmp)
+                for tmp_suffix in (".merging.tmp", ".moving.tmp"):
+                    tmp_f = os.path.join(out_dir, f".{os.path.basename(abs_out)}.{task_id}{tmp_suffix}")
+                    if os.path.isfile(_eng_fs_path(tmp_f)):
+                        os.remove(_eng_fs_path(tmp_f))
 
                 # Clean partial output file on Cancel/Remove if task had not completed (never clobber another completed task's output)
-                if was_incomplete and os.path.isfile(abs_out):
+                if was_incomplete and os.path.isfile(_eng_fs_path(abs_out)):
                     abs_norm = os.path.normcase(abs_out)
                     shared_completed = any(
                         other.status == TaskStatus.COMPLETED
@@ -9009,7 +9019,7 @@ class JPDApp:
                         for other in self.queue.list_tasks()
                     )
                     if not shared_completed:
-                        os.remove(abs_out)
+                        os.remove(_eng_fs_path(abs_out))
 
                 if os.path.isdir(out_dir):
                     for f in os.listdir(out_dir):
@@ -9910,7 +9920,7 @@ class JPDApp:
                     "probed_at": getattr(task, "probed_at", None),
                 }
                 req_timeout, req_retries, req_backoff = _connection_preset_params()
-                active_temp_dir = self.settings.get_temp_dir() if hasattr(self.settings, "get_temp_dir") else None
+                active_temp_dir = (self.settings.get_temp_dir() or None) if hasattr(self.settings, "get_temp_dir") else None
                 try:
                     res: DownloadResult = self.engine.download(
                         task.url,

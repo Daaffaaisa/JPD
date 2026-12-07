@@ -360,7 +360,8 @@ class SettingsManager:
 
     @classmethod
     def default_temp_dir(cls) -> str:
-        return os.path.join(os.path.expanduser("~"), "AppData", "Local", "Temp")
+        # Empty string means store temporary `.jpd_<task_id>` folders inside each download's output folder
+        return ""
 
     @classmethod
     def _default_data(cls) -> dict:
@@ -951,12 +952,12 @@ class SettingsManager:
             raw = self.data.get("temp_dir")
             if isinstance(raw, str) and raw.strip():
                 return os.path.abspath(raw.strip())
-            return os.path.abspath(self.default_temp_dir())
+            return ""
 
     def set_temp_dir(self, folder: str) -> None:
         with self._lock:
             cleaned = str(folder or "").strip()
-            self.data["temp_dir"] = os.path.abspath(cleaned) if cleaned else os.path.abspath(self.default_temp_dir())
+            self.data["temp_dir"] = os.path.abspath(cleaned) if cleaned else ""
             self._save()
 
     def get_language(self) -> str:
