@@ -4391,7 +4391,24 @@ class OptionsDialog:
             fg=THEME["text_muted"],
             font=dialog_font(12, scale=s),
             anchor=tk.W,
-        ).pack(anchor=tk.W, pady=(scale_px(6, scale=s), scale_px(12, scale=s)))
+            justify=tk.LEFT,
+            wraplength=scale_px(640, scale=s),
+        ).pack(anchor=tk.W, pady=(scale_px(6, scale=s), scale_px(4, scale=s)))
+
+        self.lbl_exts_error = tk.Label(
+            tab,
+            text="",
+            bg=bg,
+            fg=THEME["danger"],
+            font=dialog_font(11, weight="bold", scale=s),
+            anchor=tk.W,
+            justify=tk.LEFT,
+            wraplength=scale_px(640, scale=s),
+        )
+        # Packed dynamically only when validation fails so valid layout height stays unchanged
+
+        self._sec_exceptions_spacer = tk.Frame(tab, bg=bg, height=scale_px(8, scale=s))
+        self._sec_exceptions_spacer.pack(fill=tk.X)
 
         self._make_section_header(tab, "opt_sec_site_exceptions", bg=bg, scale=s)
 
@@ -4421,7 +4438,23 @@ class OptionsDialog:
             fg=THEME["text_muted"],
             font=dialog_font(12, scale=s),
             anchor=tk.W,
+            justify=tk.LEFT,
+            wraplength=scale_px(640, scale=s),
         ).pack(anchor=tk.W, pady=(scale_px(6, scale=s), 0))
+
+        self.lbl_exceptions_error = tk.Label(
+            tab,
+            text="",
+            bg=bg,
+            fg=THEME["danger"],
+            font=dialog_font(11, weight="bold", scale=s),
+            anchor=tk.W,
+            justify=tk.LEFT,
+            wraplength=scale_px(640, scale=s),
+        )
+
+        self.exts_entry.bind("<KeyRelease>", lambda _e: self._clear_inline_rule_error_if_valid("file_types"), add="+")
+        self.exceptions_entry.bind("<KeyRelease>", lambda _e: self._clear_inline_rule_error_if_valid("exceptions"), add="+")
 
     def _build_tab_save_to(self, bg: str, card_bg: str, divider: str, s: float):
         tab = tk.Frame(self.tab_content, bg=bg)
@@ -4870,7 +4903,92 @@ class OptionsDialog:
     def _on_cancel(self):
         self._close_modal()
 
+    def _format_rule_validation_error(self, kind: str, errors: list[tuple[str, str]]) -> str:
+        if not errors:
+            return ""
+        shown_tokens = ", ".join(tok for tok, _code in errors[:3])
+        if len(errors) > 3:
+            shown_tokens += ", ..."
+        first_code = errors[0][1]
+        if kind == "file_types":
+            if first_code == "bare_wildcard":
+                return tr("opt_err_file_types_bare", tokens=shown_tokens)
+            if first_code in ("path_not_allowed", "full_url_not_allowed"):
+                return tr("opt_err_file_types_path", tokens=shown_tokens)
+            return tr("opt_err_file_types_invalid", tokens=shown_tokens)
+        if first_code == "bare_wildcard":
+            return tr("opt_err_exceptions_bare", tokens=shown_tokens)
+        if first_code in ("full_url_not_allowed", "path_not_allowed"):
+            return tr("opt_err_exceptions_url", tokens=shown_tokens)
+        return tr("opt_err_exceptions_invalid", tokens=shown_tokens)
+
+    def _set_inline_rule_error(self, kind: str, message: str) -> None:
+        s = getattr(self, "_scale", 1.0)
+        if kind == "file_types":
+            lbl = getattr(self, "lbl_exts_error", None)
+            anchor_before = getattr(self, "_sec_exceptions_spacer", None)
+        else:
+            lbl = getattr(self, "lbl_exceptions_error", None)
+            anchor_before = None
+        if lbl is None:
+            return
+        lbl.config(text=message)
+        if message:
+            if not lbl.winfo_manager():
+                pack_kw: dict[str, Any] = {"anchor": tk.W, "pady": (scale_px(4, scale=s), 0)}
+                if anchor_before is not None:
+                    pack_kw["before"] = anchor_before
+                lbl.pack(**pack_kw)
+        else:
+            if lbl.winfo_manager():
+                lbl.pack_forget()
+        try:
+            if hasattr(self, "_body_scroller") and self._body_scroller:
+                self._body_scroller._sync_scroll_state()
+        except Exception:
+            pass
+
+    def _clear_inline_rule_error_if_valid(self, kind: str) -> None:
+        from jpd_core.rules import validate_exceptions_input, validate_file_types_input
+
+        if kind == "file_types":
+            if not getattr(self, "lbl_exts_error", None) or not self.lbl_exts_error.cget("text"):
+                return
+            ok, errs = validate_file_types_input(self.exts_box.get_text())
+            self._set_inline_rule_error("file_types", "" if ok else self._format_rule_validation_error("file_types", errs))
+        else:
+            if not getattr(self, "lbl_exceptions_error", None) or not self.lbl_exceptions_error.cget("text"):
+                return
+            ok, errs = validate_exceptions_input(self.exceptions_var.get())
+            self._set_inline_rule_error("exceptions", "" if ok else self._format_rule_validation_error("exceptions", errs))
+
+    def _validate_file_types_tab(self) -> tuple[bool, Any]:
+        from jpd_core.rules import validate_exceptions_input, validate_file_types_input
+
+        ok_ft, errs_ft = validate_file_types_input(self.exts_box.get_text())
+        ok_ex, errs_ex = validate_exceptions_input(self.exceptions_var.get())
+        self._set_inline_rule_error("file_types", "" if ok_ft else self._format_rule_validation_error("file_types", errs_ft))
+        self._set_inline_rule_error("exceptions", "" if ok_ex else self._format_rule_validation_error("exceptions", errs_ex))
+        if not ok_ft:
+            return False, self.exts_entry
+        if not ok_ex:
+            return False, self.exceptions_entry
+        return True, None
+
     def _on_save(self):
+        ok_rules, bad_widget = self._validate_file_types_tab()
+        if not ok_rules:
+            self.select_tab("file_types", move_focus=False)
+            try:
+                self.top.update_idletasks()
+                if hasattr(self, "_body_scroller") and self._body_scroller:
+                    self._body_scroller._sync_scroll_state()
+                if bad_widget is not None:
+                    bad_widget.focus_set()
+            except Exception:
+                pass
+            return
+
         from contextlib import nullcontext
         lock_ctx = self.sm.locked() if hasattr(self.sm, "locked") else nullcontext()
         chosen_l = self.lang_var.get().strip().lower()

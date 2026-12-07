@@ -1,6 +1,6 @@
 # Just Press Download — Arsitektur Keamanan & Panduan Muat Ulang Ekstensi (`docs/SECURITY.md`)
 
-Dokumen ini menjelaskan model ancaman, batas kepercayaan, kontrak keamanan antarmuka lokal (IPC loopback, Native Messaging Host, dan protokol `justpressdownload://`), perlindungan penulisan berkas, serta langkah pemutakhiran ekstensi browser (`v1.3.0`).
+Dokumen ini menjelaskan model ancaman, batas kepercayaan, kontrak keamanan antarmuka lokal (IPC loopback, Native Messaging Host, dan protokol `justpressdownload://`), perlindungan penulisan berkas, serta langkah pemutakhiran ekstensi browser (`v1.4.0`).
 
 ---
 
@@ -43,6 +43,7 @@ Untuk mencegah server palsu di `19900` mencuri `Cookie` maupun `X-JPD-Token`:
 |---|---|---|---|
 | `/api/ping` | `GET` | `Host: 127.0.0.1:<port>`; parameter query opsional hanya `nonce` alfanumerik (`8..128` karakter). | Tanpa rahasia; mengembalikan `{"status": "ok"}` (ditambah `nonce` & `proof` HMAC bila `nonce` dikirim). |
 | `/api/download` | `POST` | `Host` loopback tepat, `Origin` di daftar izin ekstensi (`chrome-extension://kajaphghkilckiohejdgmogjkhamomnb` atau `moz-extension://<uuid>`), `Content-Type: application/json`, `X-JPD-Token` valid (`hmac.compare_digest`), chip browser aktif di *Settings*. | Ukuran body maksimal **`65536` byte (64 KB)**; timeout soket `10 dtk`; max koneksi konkuren `32`; token-bucket `20 req/dtk` (*burst* `30`, selebihnya `429`); field `folder` dari klien diabaikan. |
+| `/api/rules` | `GET` | Sama dengan `/api/download` (`Host`, `Origin` terdaftar, `X-JPD-Token` valid, chip browser aktif; klien memverifikasi bukti `/api/ping?nonce=...` terlebih dahulu). | Hanya mengembalikan aturan `fileTypes`, `exceptions`, pola ter-normalisasi (`fileTypePatterns`, `exceptionPatterns`), dan `rulesVersion` — tanpa daftar tugas, path lokal, maupun setelan lain. |
 | `/api/status` | `GET` | Sama dengan `/api/download` (`Host`, `Origin` terdaftar, `X-JPD-Token` valid, chip browser aktif). | Hanya mengembalikan `id`, `filename`, `status`, `progress`, `speed`, `error` tersanitasi, dan `url` yang sudah dibersihkan dari query/fragment/userinfo (tanpa path berkas lokal). |
 | `*` (Preflight) | `OPTIONS` | Ditolak keras (`403 cors_forbidden`) untuk seluruh pemanggil. | **Tidak pernah** mengirim `Access-Control-Allow-Origin` maupun `Access-Control-Allow-Private-Network: true`; ekstensi sah mengakses loopback langsung lewat `host_permissions`. |
 
@@ -77,9 +78,9 @@ Untuk mencegah server palsu di `19900` mencuri `Cookie` maupun `X-JPD-Token`:
 
 ---
 
-## 5. Panduan Muat Ulang Ekstensi (`v1.3.0`) Satu per Satu di Chrome, Edge, dan Brave
+## 5. Panduan Muat Ulang Ekstensi (`v1.4.0`) Satu per Satu di Chrome, Edge, dan Brave
 
-- **Versi Ekstensi Saat Ini:** **`1.3.0`** (`extension/manifest.json`)
+- **Versi Ekstensi Saat Ini:** **`1.4.0`** (`extension/manifest.json`; kompatibel mundur dengan `minExtensionVersion: 1.3.0`)
 - **ID Ekstensi Tetap (Wajib Cocok):** **`kajaphghkilckiohejdgmogjkhamomnb`**
 - **Folder Sumber Unpacked (Full Edition dengan Tombol Video Mengambang YouTube):**
   `<repo>\dist\extension-chromium`
@@ -92,21 +93,21 @@ Untuk mencegah server palsu di `19900` mencuri `Cookie` maupun `X-JPD-Token`:
 2. Pastikan sakelar **Developer mode** (*Mode pengembang*) di pojok kanan atas dalam keadaan **Aktif (ON)**.
 3. Bila kartu **Just Press Download** versi lama sudah ada dan ID-nya **bukan** `kajaphghkilckiohejdgmogjkhamomnb`, klik **Remove** (*Hapus*) dan konfirmasi. *(Bila ID-nya sudah `kajaphghkilckiohejdgmogjkhamomnb`, cukup klik ikon **Reload `⟳`** pada kartu tersebut dan lompat ke langkah 5).*
 4. Klik tombol **Load unpacked** (*Muat yang belum dikemas*) di kiri atas, lalu pilih folder `<repo>\dist\extension-chromium`.
-5. Pastikan kartu menampilkan **Just Press Download `1.3.0`** dengan `ID: kajaphghkilckiohejdgmogjkhamomnb`, lalu klik ikon popup ekstensi di toolbar dan pastikan berstatus hijau **Connected to Desktop App**.
+5. Pastikan kartu menampilkan **Just Press Download `1.4.0`** dengan `ID: kajaphghkilckiohejdgmogjkhamomnb`, lalu klik ikon popup ekstensi di toolbar dan pastikan berstatus hijau **Connected to Desktop App**.
 
 ### B. Microsoft Edge
 1. Buka tab baru dan ketik `edge://extensions` lalu tekan **Enter**.
 2. Aktifkan sakelar **Developer mode** (*Mode pengembang*) pada panel kiri (atau kanan atas).
 3. Bila **Just Press Download** versi lama sudah terpasang dengan ID selain `kajaphghkilckiohejdgmogjkhamomnb`, klik **Remove** (*Hapus*) dan konfirmasi. *(Bila ID-nya sudah `kajaphghkilckiohejdgmogjkhamomnb`, cukup klik **Reload**).*
 4. Klik tombol **Load unpacked** (*Muat yang tidak dikemas*), lalu pilih folder `<repo>\dist\extension-chromium`.
-5. Pastikan kartu menampilkan versi **`1.3.0`** dan `ID: kajaphghkilckiohejdgmogjkhamomnb`, lalu buka popup ekstensi untuk memastikan status **Connected to Desktop App**.
+5. Pastikan kartu menampilkan versi **`1.4.0`** dan `ID: kajaphghkilckiohejdgmogjkhamomnb`, lalu buka popup ekstensi untuk memastikan status **Connected to Desktop App**.
 
 ### C. Brave Browser
 1. Buka tab baru dan ketik `brave://extensions` lalu tekan **Enter**.
 2. Aktifkan sakelar **Developer mode** di pojok kanan atas.
 3. Bila kartu **Just Press Download** lama memiliki ID selain `kajaphghkilckiohejdgmogjkhamomnb`, klik **Remove** lalu konfirmasi. *(Bila ID-nya sudah `kajaphghkilckiohejdgmogjkhamomnb`, cukup klik ikon **Reload `⟳`**).*
 4. Klik **Load unpacked** di kiri atas dan pilih folder `<repo>\dist\extension-chromium`.
-5. Pastikan kartu menampilkan versi **`1.3.0`** dan `ID: kajaphghkilckiohejdgmogjkhamomnb`, lalu buka popup ekstensi untuk memastikan status **Connected to Desktop App** dan tombol unduh video mengambang tampil saat membuka halaman tonton YouTube.
+5. Pastikan kartu menampilkan versi **`1.4.0`** dan `ID: kajaphghkilckiohejdgmogjkhamomnb`, lalu buka popup ekstensi untuk memastikan status **Connected to Desktop App** dan tombol unduh video mengambang tampil saat membuka halaman tonton YouTube.
 
 ---
 

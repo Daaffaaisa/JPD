@@ -13,6 +13,16 @@ import time
 import urllib.parse
 from typing import Any, Optional
 
+from jpd_core.rules import (
+    DEFAULT_EXCEPTIONS as _CORE_DEFAULT_EXCEPTIONS,
+    DEFAULT_FILE_TYPES as _CORE_DEFAULT_FILE_TYPES,
+    is_url_excluded as _core_is_url_excluded,
+    matches_file_type as _core_matches_file_type,
+    parse_exception_patterns as _core_parse_exception_patterns,
+    parse_file_type_patterns as _core_parse_file_type_patterns,
+    should_auto_intercept as _core_should_auto_intercept,
+)
+
 logger = logging.getLogger(__name__)
 
 _CONFIG_LOCKS_GUARD = threading.Lock()
@@ -217,14 +227,8 @@ class SettingsManager:
         "Umum": "General",
     }
 
-    DEFAULT_FILE_TYPES = (
-        "3GP 7Z AAC ACE AIF APK ARJ ASF AVI BIN BMP BZ2 CSV DEB DMG DOC DOCX "
-        "EPUB EXE FLAC FLV GIF GZ GZIP ICO IMG ISO JPEG JPG LZH M4A M4V MKV "
-        "MOV MP3 MP4 MPA MPE MPEG MPG MSI MSU OGG OGV PDF PKG PLJ PNG PPS PPT "
-        "PPTX PSD QT R0* R1* RA RAR RPM SEA SIT SITX SVG TAR TIF TIFF TXT WAV "
-        "WEBM WEBP WMA WMV XLS XLSX XZ Z ZIP"
-    )
-    DEFAULT_EXCEPTIONS = "*.speedtest.net *.fast.com"
+    DEFAULT_FILE_TYPES = _CORE_DEFAULT_FILE_TYPES
+    DEFAULT_EXCEPTIONS = _CORE_DEFAULT_EXCEPTIONS
 
     DEFAULT_BOOLS = {
         "autorun_startup": False,
@@ -909,52 +913,11 @@ class SettingsManager:
             self._save()
 
     def get_file_types_patterns(self) -> list[str]:
-        raw = self.get_file_types()
-        patterns: list[str] = []
-        for tok in re.split(r"[\s,;]+", raw):
-            t = tok.strip().lower()
-            if not t:
-                continue
-            if t.startswith("*."):
-                t = t[2:]
-            elif t.startswith("."):
-                t = t[1:]
-            if t:
-                patterns.append(t)
-        return patterns
+        return _core_parse_file_type_patterns(self.get_file_types())
 
     def matches_file_type(self, url_or_filename: str, filename: str = "") -> bool:
         """Returns True if `filename` or the URL path's extension matches any `file_types` fnmatch pattern."""
-        patterns = self.get_file_types_patterns()
-        if not patterns:
-            return False
-
-        candidates: list[str] = []
-        if filename and str(filename).strip():
-            candidates.append(os.path.basename(str(filename).strip()))
-        raw_url = str(url_or_filename or "").strip()
-        if raw_url:
-            try:
-                parsed = urllib.parse.urlparse(raw_url)
-                if parsed.scheme in ("http", "https", "ftp"):
-                    seg = urllib.parse.unquote(parsed.path or "").rstrip("/").split("/")[-1]
-                    if seg:
-                        candidates.append(seg)
-                else:
-                    candidates.append(os.path.basename(raw_url))
-            except Exception:
-                candidates.append(os.path.basename(raw_url))
-
-        for name in candidates:
-            if "." not in name:
-                continue
-            ext = name.rsplit(".", 1)[-1].strip().lower()
-            if not ext:
-                continue
-            for pat in patterns:
-                if fnmatch.fnmatchcase(ext, pat):
-                    return True
-        return False
+        return _core_matches_file_type(url_or_filename, self.get_file_types(), filename=filename)
 
     def get_exceptions(self) -> str:
         with self._lock:
@@ -967,51 +930,21 @@ class SettingsManager:
             self._save()
 
     def get_exceptions_patterns(self) -> list[str]:
-        raw = self.get_exceptions()
-        return [tok.strip().lower() for tok in re.split(r"[\s,;]+", raw) if tok.strip()]
+        return _core_parse_exception_patterns(self.get_exceptions())
 
     def is_url_excluded(self, url: str, referer: str = "") -> bool:
-        """Returns True if `url` or `referer` matches any `exceptions` wildcard pattern."""
-        patterns = self.get_exceptions_patterns()
-        if not patterns:
-            return False
+        """Returns True if the hostname of `url` or `referer` matches any `exceptions` pattern."""
+        return _core_is_url_excluded(url, self.get_exceptions(), referer=referer)
 
-        for raw in (url, referer):
-            cand = str(raw or "").strip()
-            if not cand:
-                continue
-            try:
-                parsed = urllib.parse.urlparse(cand)
-            except Exception:
-                continue
-            host = (parsed.hostname or "").strip().lower()
-            if not host:
-                continue
-            path = (parsed.path or "").lower()
-            host_path = f"{host}{path}"
-            full_raw = cand.lower()
-            full_no_query = f"{(parsed.scheme or 'http').lower()}://{host_path}"
-
-            for pat in patterns:
-                if "://" in pat:
-                    if fnmatch.fnmatchcase(full_raw, pat) or fnmatch.fnmatchcase(full_no_query, pat):
-                        return True
-                elif "/" in pat:
-                    if fnmatch.fnmatchcase(host_path, pat):
-                        return True
-                    if pat.startswith("*.") and fnmatch.fnmatchcase(host_path, pat[2:]):
-                        return True
-                else:
-                    if fnmatch.fnmatchcase(host, pat):
-                        return True
-                    if pat.startswith("*."):
-                        apex = pat[2:]
-                        if apex and fnmatch.fnmatchcase(host, apex):
-                            return True
-                    elif not any(ch in pat for ch in ("*", "?", "[")):
-                        if host == pat or host.endswith("." + pat):
-                            return True
-        return False
+    def should_auto_intercept(self, url: str, *, filename: str = "", referer: str = "") -> tuple[bool, str]:
+        """Single-source auto-interception decision delegating to `jpd_core.rules`."""
+        return _core_should_auto_intercept(
+            url,
+            filename=filename,
+            referer=referer,
+            file_types=self.get_file_types(),
+            exceptions=self.get_exceptions(),
+        )
 
     def get_temp_dir(self) -> str:
         with self._lock:

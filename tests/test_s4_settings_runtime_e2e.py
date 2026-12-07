@@ -260,20 +260,21 @@ def test_s4_1_file_types_and_exceptions_server_host_and_extension_e2e(tmp_path, 
     assert hasattr(sm, "is_url_excluded"), "SettingsManager must expose is_url_excluded()"
 
     sm.set_file_types("R0* MYBIN EXE")
-    sm.set_exceptions("*.speedtest.net fast.com *.blocked.example/private/*")
+    sm.set_exceptions("*.speedtest.net fast.com *.münchen.de")
 
     assert sm.matches_file_type("https://cdn.example.org/archive.r01") is True
     assert sm.matches_file_type("https://cdn.example.org/custom.mybin") is True
     assert sm.matches_file_type("https://cdn.example.org/removed.zip") is False
     assert sm.matches_file_type("https://cdn.example.org/download?id=9", filename="installer.exe") is True
 
-    # Exceptions: *.speedtest.net matches BOTH apex speedtest.net and subdomain a.b.speedtest.net
+    # Exceptions: hostname-only, multi-level subdomains, ignores port/path/userinfo, IDN punycode normalized
     assert sm.is_url_excluded("https://speedtest.net/test.bin") is True
-    assert sm.is_url_excluded("https://a.b.speedtest.net/test.bin") is True
+    assert sm.is_url_excluded("https://a.b.speedtest.net:8443/test.bin?x=1") is True
     assert sm.is_url_excluded("https://cdn.other.org/file.exe", referer="https://sub.speedtest.net/run") is True
     assert sm.is_url_excluded("https://www.fast.com/chunk.bin") is True
-    assert sm.is_url_excluded("https://dl.blocked.example/private/secret.exe") is True
-    assert sm.is_url_excluded("https://dl.blocked.example/public/ok.exe") is False
+    assert sm.is_url_excluded("https://dl.xn--mnchen-3ya.de/pkg.exe") is True
+    assert sm.is_url_excluded("https://cdn.ok.example/https://speedtest.net/file.exe") is False
+    assert sm.is_url_excluded("https://speedtest.net.evil.example/file.exe") is False
     assert sm.is_url_excluded("https://cdn.ok.example/file.exe") is False
 
     # 2. LocalDownloadServer enforces file_types & exceptions on `auto_intercept=True`,
@@ -371,7 +372,7 @@ def test_s4_1_file_types_and_exceptions_server_host_and_extension_e2e(tmp_path, 
     )
     assert host_reply.get("status") == "ok"
     assert host_reply.get("fileTypes") == "R0* MYBIN EXE"
-    assert host_reply.get("exceptions") == "*.speedtest.net fast.com *.blocked.example/private/*"
+    assert host_reply.get("exceptions") == "*.speedtest.net fast.com *.münchen.de"
 
     # 4. extension/background.js honors synced fileTypes (fnmatch wildcards) & exceptions in Node VM
     node_bin = shutil.which("node")

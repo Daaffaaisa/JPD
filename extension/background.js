@@ -14,29 +14,83 @@ const LOCAL_SERVER_URL = "http://127.0.0.1:19900";
 const NATIVE_HOST = "com.justpressdownload.host";
 const NATIVE_TOKEN_TIMEOUT_MS = 3500;
 const PING_PROOF_TIMEOUT_MS = 1500;
+const RULES_FETCH_TIMEOUT_MS = 450;
+const RULES_FRESH_TTL_MS = 250;
+const RULES_OFFLINE_BACKOFF_MS = 2000;
 const IPC_POST_TIMEOUT_MS = 3000;
 const DISPATCH_FALLBACK_TIMEOUT_MS = 8500;
 
-// Cached per-browser HMAC IPC token, server-ownership proof key, and desktop rules obtained via Native Messaging handshake
+// Cached per-browser HMAC IPC token, server-ownership proof key, and desktop rules obtained via Native Messaging / `/api/rules`
 let cachedIpcToken = "";
 let cachedProofKeyHex = "";
 let inFlightTokenPromise = null;
+let inFlightRulesPromise = null;
+let lastRulesFetchedAt = 0;
+let lastRulesOfflineAt = 0;
 let syncedFileTypePatterns = null;
 let syncedExceptionPatterns = ["*.speedtest.net", "*.fast.com"];
 
-function parsePatternTokens(raw, stripLeadingDot = false) {
+function normalizeFileTypeToken(tok) {
+  const raw = String(tok || "").trim();
+  if (!raw || raw.includes("://") || raw.includes("/") || raw.includes("\\") || raw.includes(":")) return "";
+  let t = raw.toLowerCase();
+  if (t.startsWith("*.")) t = t.slice(2);
+  else if (t.startsWith(".")) t = t.slice(1);
+  if (!t || !/[a-z0-9]/i.test(t) || t.includes(".")) return "";
+  return t;
+}
+
+function normalizeHostnameToPunycode(rawHost) {
+  const s = String(rawHost || "").trim().replace(/\.+$/, "");
+  if (!s || /[\s/\\@:?#]/.test(s)) return "";
+  try {
+    // WHATWG URL converts Unicode IDN domain labels to lowercase ASCII punycode
+    return new URL(`http://${s}/`).hostname.replace(/\.+$/, "").toLowerCase();
+  } catch (e) {
+    return "";
+  }
+}
+
+function normalizeExceptionToken(tok) {
+  const raw = String(tok || "").trim();
+  if (!raw || raw.includes("://") || raw.includes("/") || raw.includes("\\") || raw.includes("@") || raw.includes(":") || raw.includes("#")) {
+    return "";
+  }
+  const trimmed = raw.replace(/\.+$/, "");
+  if (!trimmed || trimmed === "*" || trimmed === "**" || trimmed === "*.*" || trimmed === "?") return "";
+  const hasStar = trimmed.startsWith("*.");
+  const body = hasStar ? trimmed.slice(2) : trimmed;
+  if (!body || body.startsWith(".") || body.includes("..") || !/[a-z0-9\u00a0-\uffff]/i.test(body)) {
+    return "";
+  }
+  const labels = body.split(".");
+  const normLabels = [];
+  for (const lbl of labels) {
+    if (!lbl) return "";
+    if (lbl.includes("*") || lbl.includes("?") || lbl.includes("[") || lbl.includes("]")) {
+      normLabels.push(lbl.toLowerCase());
+    } else {
+      const asciiLbl = normalizeHostnameToPunycode(lbl);
+      if (!asciiLbl) return "";
+      normLabels.push(asciiLbl);
+    }
+  }
+  const normBody = normLabels.join(".");
+  return hasStar ? `*.${normBody}` : normBody;
+}
+
+function parsePatternTokens(raw, isFileType = false) {
   if (typeof raw !== "string") return [];
-  return raw
-    .split(/[\s,;]+/)
-    .map((tok) => {
-      let t = String(tok || "").trim().toLowerCase();
-      if (stripLeadingDot) {
-        if (t.startsWith("*.")) t = t.slice(2);
-        else if (t.startsWith(".")) t = t.slice(1);
-      }
-      return t;
-    })
-    .filter(Boolean);
+  const out = [];
+  const seen = new Set();
+  for (const tok of raw.split(/[\s,;]+/)) {
+    const norm = isFileType ? normalizeFileTypeToken(tok) : normalizeExceptionToken(tok);
+    if (norm && !seen.has(norm)) {
+      seen.add(norm);
+      out.push(norm);
+    }
+  }
+  return out;
 }
 
 function wildcardMatch(text, pattern) {
@@ -51,13 +105,27 @@ function wildcardMatch(text, pattern) {
   }
 }
 
-function syncDesktopRules(fileTypesRaw, exceptionsRaw) {
+function syncDesktopRules(fileTypesRaw, exceptionsRaw, fileTypePatternsArr, exceptionPatternsArr) {
   const toStore = {};
-  if (typeof fileTypesRaw === "string" && fileTypesRaw.trim().length > 0) {
+  if (Array.isArray(fileTypePatternsArr)) {
+    syncedFileTypePatterns = fileTypePatternsArr.map((t) => normalizeFileTypeToken(t)).filter(Boolean);
+    if (typeof fileTypesRaw === "string") {
+      toStore.jpd_file_types = fileTypesRaw;
+    } else {
+      toStore.jpd_file_types = syncedFileTypePatterns.join(" ");
+    }
+  } else if (typeof fileTypesRaw === "string") {
     syncedFileTypePatterns = parsePatternTokens(fileTypesRaw, true);
     toStore.jpd_file_types = fileTypesRaw;
   }
-  if (typeof exceptionsRaw === "string") {
+  if (Array.isArray(exceptionPatternsArr)) {
+    syncedExceptionPatterns = exceptionPatternsArr.map((t) => normalizeExceptionToken(t)).filter(Boolean);
+    if (typeof exceptionsRaw === "string") {
+      toStore.jpd_exceptions = exceptionsRaw;
+    } else {
+      toStore.jpd_exceptions = syncedExceptionPatterns.join(" ");
+    }
+  } else if (typeof exceptionsRaw === "string") {
     syncedExceptionPatterns = parsePatternTokens(exceptionsRaw, false);
     toStore.jpd_exceptions = exceptionsRaw;
   }
@@ -234,7 +302,7 @@ function requestNativeToken(timeoutMs = NATIVE_TOKEN_TIMEOUT_MS) {
         resp.proofKey
       ) {
         saveSessionHandshake(resp.token, resp.proofKey);
-        syncDesktopRules(resp.fileTypes, resp.exceptions);
+        syncDesktopRules(resp.fileTypes, resp.exceptions, resp.fileTypePatterns, resp.exceptionPatterns);
         finish({ token: resp.token, proofKey: resp.proofKey, disabled: false });
         return;
       }
@@ -254,11 +322,12 @@ function requestNativeToken(timeoutMs = NATIVE_TOKEN_TIMEOUT_MS) {
       finish({ token: "", proofKey: "", disabled: false });
     }
   });
-  inFlightTokenPromise = p.finally(() => {
-    if (inFlightTokenPromise === p) {
+  const wrapped = p.finally(() => {
+    if (inFlightTokenPromise === wrapped) {
       inFlightTokenPromise = null;
     }
   });
+  inFlightTokenPromise = wrapped;
   return inFlightTokenPromise;
 }
 
@@ -295,40 +364,128 @@ if (_extRaw && _extRaw.storage && _extRaw.storage.onChanged && _extRaw.storage.o
   });
 }
 
-// Restore cached IPC handshake & desktop fileTypes/exceptions on service worker wake
-loadSessionHandshake().catch(() => {});
+async function fetchAndCacheDesktopRules(opts = {}) {
+  const force = Boolean(opts && opts.force);
+  const timeoutMs = (opts && Number(opts.timeoutMs)) || RULES_FETCH_TIMEOUT_MS;
+  const httpTimeoutMs = Math.max(600, timeoutMs);
+  const now = Date.now();
+  if (!force) {
+    if (lastRulesFetchedAt > 0 && now - lastRulesFetchedAt < RULES_FRESH_TTL_MS) {
+      return { ok: true, cached: true };
+    }
+    if (lastRulesOfflineAt > 0 && now - lastRulesOfflineAt < RULES_OFFLINE_BACKOFF_MS) {
+      return { ok: false, offline: true };
+    }
+  }
+  if (inFlightRulesPromise) {
+    return inFlightRulesPromise;
+  }
+  const run = (async () => {
+    await loadSessionHandshake();
+    if (!cachedIpcToken || !cachedProofKeyHex) {
+      // Cold Windows Native Messaging host startup can take 650-1500 ms; always allow full NATIVE_TOKEN_TIMEOUT_MS.
+      const tokRes = await requestNativeToken(NATIVE_TOKEN_TIMEOUT_MS);
+      if (tokRes.disabled || !tokRes.token || !tokRes.proofKey) {
+        lastRulesOfflineAt = Date.now();
+        return { ok: false, disabled: Boolean(tokRes.disabled) };
+      }
+    }
+    // Always verify server ownership BEFORE sending X-JPD-Token to /api/rules!
+    const own = await verifyServerOwnership(cachedProofKeyHex, Math.min(PING_PROOF_TIMEOUT_MS, httpTimeoutMs));
+    if (!own.verified) {
+      lastRulesOfflineAt = Date.now();
+      return { ok: false, impostor: Boolean(own.impostorDetected) };
+    }
+
+    const doGetRules = async () => {
+      const controller = new AbortController();
+      const t = setTimeout(() => controller.abort(), httpTimeoutMs);
+      try {
+        const resp = await fetch(`${LOCAL_SERVER_URL}/api/rules`, {
+          method: "GET",
+          headers: { "X-JPD-Token": cachedIpcToken },
+          signal: controller.signal
+        });
+        clearTimeout(t);
+        return resp;
+      } catch (e) {
+        clearTimeout(t);
+        return null;
+      }
+    };
+
+    let resp = await doGetRules();
+    if (resp && resp.status === 401) {
+      saveSessionHandshake("", "");
+      const refreshed = await requestNativeToken(NATIVE_TOKEN_TIMEOUT_MS);
+      if (refreshed.token && refreshed.proofKey) {
+        const own2 = await verifyServerOwnership(cachedProofKeyHex, Math.min(PING_PROOF_TIMEOUT_MS, httpTimeoutMs));
+        if (own2.verified) {
+          resp = await doGetRules();
+        }
+      }
+    }
+
+    if (resp && resp.ok) {
+      try {
+        const data = await resp.json();
+        if (data && data.status === "ok") {
+          syncDesktopRules(data.fileTypes, data.exceptions, data.fileTypePatterns, data.exceptionPatterns);
+          lastRulesFetchedAt = Date.now();
+          lastRulesOfflineAt = 0;
+          return { ok: true, rulesVersion: data.rulesVersion || "" };
+        }
+      } catch (e) {}
+    }
+    lastRulesOfflineAt = Date.now();
+    return { ok: false };
+  })();
+
+  const wrapped = run.finally(() => {
+    if (inFlightRulesPromise === wrapped) {
+      inFlightRulesPromise = null;
+    }
+  });
+  inFlightRulesPromise = wrapped;
+  return inFlightRulesPromise;
+}
+
+// Restore cached IPC handshake & desktop fileTypes/exceptions on service worker wake,
+// then opportunistically refresh live rules from /api/rules (silent fallback to defaults if app is closed)
+loadSessionHandshake()
+  .then(() => fetchAndCacheDesktopRules({ timeoutMs: 800 }))
+  .catch(() => {});
 
 function isUrlOrRefererExcluded(downloadUrl, referrerUrl) {
   const candidates = [referrerUrl, downloadUrl].filter(Boolean);
   for (const raw of candidates) {
     try {
       const u = new URL(raw);
-      const host = (u.hostname || "").toLowerCase();
-      const path = (u.pathname || "").toLowerCase();
-      const hostPath = `${host}${path}`;
+      const host = (u.hostname || "").replace(/\.+$/, "").toLowerCase();
+      if (!host) continue;
       const cleanPage = `${u.origin}${u.pathname}`.toLowerCase();
-      const fullRaw = String(raw).trim().toLowerCase();
       for (const dom of blockedDomains) {
         if (host === dom || host.endsWith("." + dom)) return true;
       }
       for (const page of blockedPages) {
         if (cleanPage === page) return true;
       }
-      for (const pat of syncedExceptionPatterns) {
+      // Desktop `exceptions` are strictly hostname-only (ignoring scheme, userinfo, port, path, query)
+      for (const rawPat of syncedExceptionPatterns) {
+        const pat = normalizeExceptionToken(rawPat);
         if (!pat) continue;
-        if (pat.includes("://")) {
-          if (wildcardMatch(fullRaw, pat) || wildcardMatch(cleanPage, pat)) return true;
-        } else if (pat.includes("/")) {
-          if (wildcardMatch(hostPath, pat)) return true;
-          if (pat.startsWith("*.") && wildcardMatch(hostPath, pat.slice(2))) return true;
+        if (pat.startsWith("*.")) {
+          const apex = pat.slice(2);
+          if (!apex) continue;
+          if (!apex.includes("*") && !apex.includes("?") && !apex.includes("[")) {
+            if (host === apex || host.endsWith("." + apex)) return true;
+          } else {
+            if (wildcardMatch(host, apex) || wildcardMatch(host, pat)) return true;
+          }
+        } else if (!pat.includes("*") && !pat.includes("?") && !pat.includes("[")) {
+          if (host === pat || host.endsWith("." + pat)) return true;
         } else {
           if (wildcardMatch(host, pat)) return true;
-          if (pat.startsWith("*.")) {
-            const apex = pat.slice(2);
-            if (apex && wildcardMatch(host, apex)) return true;
-          } else if (!pat.includes("*") && !pat.includes("?")) {
-            if (host === pat || host.endsWith("." + pat)) return true;
-          }
         }
       }
     } catch (e) {}
@@ -709,13 +866,34 @@ function handleInterceptedDownloadItem(item) {
 }
 
 // Intercept direct file downloads automatically:
-// - Chromium MV3: `downloads.onDeterminingFilename` (prevents Save-As prompt early)
+// - Chromium MV3: `downloads.onDeterminingFilename` (prevents Save-As prompt early; supports async `suggest()`)
 // - Firefox MV3: `downloads.onCreated` (Firefox does not implement `onDeterminingFilename`)
 if (_extRaw && _extRaw.downloads && _extRaw.downloads.onDeterminingFilename) {
   _extRaw.downloads.onDeterminingFilename.addListener((item, suggest) => {
-    const intercepted = handleInterceptedDownloadItem(item);
-    suggest();
-    if (intercepted) return true;
+    const downloadUrl = (item && (item.finalUrl || item.url)) || "";
+    if (shouldSkipDownloadUrl(downloadUrl)) {
+      if (typeof suggest === "function") suggest();
+      return false;
+    }
+    let suggested = false;
+    const safeSuggest = () => {
+      if (!suggested) {
+        suggested = true;
+        try {
+          if (typeof suggest === "function") suggest();
+        } catch (e) {}
+      }
+    };
+    fetchAndCacheDesktopRules({ timeoutMs: RULES_FETCH_TIMEOUT_MS })
+      .catch(() => {})
+      .finally(() => {
+        try {
+          handleInterceptedDownloadItem(item);
+        } finally {
+          safeSuggest();
+        }
+      });
+    return true;
   });
 } else if (_extRaw && _extRaw.downloads && _extRaw.downloads.onCreated) {
   const seenDownloadIds = new Set();
@@ -727,7 +905,13 @@ if (_extRaw && _extRaw.downloads && _extRaw.downloads.onDeterminingFilename) {
       const firstKey = seenDownloadIds.values().next().value;
       seenDownloadIds.delete(firstKey);
     }
-    handleInterceptedDownloadItem(item);
+    const downloadUrl = (item && (item.finalUrl || item.url)) || "";
+    if (shouldSkipDownloadUrl(downloadUrl)) return;
+    fetchAndCacheDesktopRules({ timeoutMs: RULES_FETCH_TIMEOUT_MS })
+      .catch(() => {})
+      .finally(() => {
+        handleInterceptedDownloadItem(item);
+      });
   });
 }
 
@@ -936,7 +1120,7 @@ async function sendDownloadToHost(url, title, autoStart = false, referer = "", c
       if (resp.ok) {
         clearTimeout(timer);
         const data = await resp.json();
-        syncDesktopRules(data && data.fileTypes, data && data.exceptions);
+        syncDesktopRules(data && data.fileTypes, data && data.exceptions, data && data.fileTypePatterns, data && data.exceptionPatterns);
         showNotification("Just Press Download (JPD)", `Unduhan dimulai: ${title || url.slice(0, 40)}`);
         reply({ status: "ok", taskId: data.taskId });
         return;
@@ -956,7 +1140,7 @@ async function sendDownloadToHost(url, title, autoStart = false, referer = "", c
           errBody = await resp.json();
         } catch (e) {}
         if (errBody && (errBody.code === "site_excluded" || errBody.code === "file_type_not_matched")) {
-          syncDesktopRules(errBody.fileTypes, errBody.exceptions);
+          syncDesktopRules(errBody.fileTypes, errBody.exceptions, errBody.fileTypePatterns, errBody.exceptionPatterns);
           clearTimeout(timer);
           reply({ status: "ignored", code: errBody.code });
           return;

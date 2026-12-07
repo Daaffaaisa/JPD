@@ -106,14 +106,19 @@ def main() -> None:
     except ValueError:
         ipc_port = 19900
     try:
+        from jpd_core.rules import parse_exception_patterns, parse_file_type_patterns
         from jpd_gui.settings import SettingsManager
 
         _sm = SettingsManager()
         synced_file_types = _sm.get_file_types()
         synced_exceptions = _sm.get_exceptions()
+        synced_ft_patterns = parse_file_type_patterns(synced_file_types)
+        synced_ex_patterns = parse_exception_patterns(synced_exceptions)
     except Exception:
         synced_file_types = ""
         synced_exceptions = ""
+        synced_ft_patterns = []
+        synced_ex_patterns = []
     action = str(payload.get("action") or "download").strip().lower()
 
     if action in ("ping", "get_token"):
@@ -127,6 +132,8 @@ def main() -> None:
                 "port": ipc_port,
                 "fileTypes": synced_file_types,
                 "exceptions": synced_exceptions,
+                "fileTypePatterns": synced_ft_patterns,
+                "exceptionPatterns": synced_ex_patterns,
             }
         )
         sys.exit(0)

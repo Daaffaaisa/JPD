@@ -356,6 +356,34 @@ class LocalServerHandler(BaseHTTPRequestHandler):
             self._write_json(200, resp_body)
             return
 
+        if path == "/api/rules":
+            if self._authenticate_ipc_caller(orig_kind) is None:
+                return
+            try:
+                from jpd_core.rules import (
+                    compute_rules_version,
+                    parse_exception_patterns,
+                    parse_file_type_patterns,
+                )
+                from jpd_gui.settings import settings
+
+                raw_ft = settings.get_file_types()
+                raw_ex = settings.get_exceptions()
+                self._write_json(
+                    200,
+                    {
+                        "status": "ok",
+                        "rulesVersion": compute_rules_version(raw_ft, raw_ex),
+                        "fileTypes": raw_ft,
+                        "exceptions": raw_ex,
+                        "fileTypePatterns": parse_file_type_patterns(raw_ft),
+                        "exceptionPatterns": parse_exception_patterns(raw_ex),
+                    },
+                )
+            except Exception:
+                self._write_json(500, {"status": "error", "message": "Failed to load rules"})
+            return
+
         if path == "/api/status":
             if self._authenticate_ipc_caller(orig_kind) is None:
                 return
@@ -464,10 +492,15 @@ class LocalServerHandler(BaseHTTPRequestHandler):
         is_susp, sec_code, sec_params = evaluate_filename_security(clean_title, raw_filename=raw_title_str)
         sec_tier = get_filename_warning_tier(clean_title, raw_filename=raw_title_str)
         try:
+            from jpd_core.rules import parse_exception_patterns, parse_file_type_patterns
             from jpd_gui.settings import settings
 
             referer_raw = str(payload.get("referer") or "")
             auto_intercept = bool(payload.get("auto_intercept", False))
+            raw_ft = settings.get_file_types()
+            raw_ex = settings.get_exceptions()
+            ft_pats = parse_file_type_patterns(raw_ft)
+            ex_pats = parse_exception_patterns(raw_ex)
             is_excluded = settings.is_url_excluded(url, referer_raw)
             if auto_intercept and is_excluded:
                 self._write_json(
@@ -476,8 +509,10 @@ class LocalServerHandler(BaseHTTPRequestHandler):
                         "status": "ignored",
                         "code": "site_excluded",
                         "message": "URL or referer matches configured site exceptions",
-                        "fileTypes": settings.get_file_types(),
-                        "exceptions": settings.get_exceptions(),
+                        "fileTypes": raw_ft,
+                        "exceptions": raw_ex,
+                        "fileTypePatterns": ft_pats,
+                        "exceptionPatterns": ex_pats,
                     },
                 )
                 return
@@ -488,8 +523,10 @@ class LocalServerHandler(BaseHTTPRequestHandler):
                         "status": "ignored",
                         "code": "file_type_not_matched",
                         "message": "File extension does not match configured auto-intercept file types",
-                        "fileTypes": settings.get_file_types(),
-                        "exceptions": settings.get_exceptions(),
+                        "fileTypes": raw_ft,
+                        "exceptions": raw_ex,
+                        "fileTypePatterns": ft_pats,
+                        "exceptionPatterns": ex_pats,
                     },
                 )
                 return
@@ -535,8 +572,10 @@ class LocalServerHandler(BaseHTTPRequestHandler):
             {
                 "status": "ok",
                 "taskId": task_id,
-                "fileTypes": settings.get_file_types(),
-                "exceptions": settings.get_exceptions(),
+                "fileTypes": raw_ft,
+                "exceptions": raw_ex,
+                "fileTypePatterns": ft_pats,
+                "exceptionPatterns": ex_pats,
             },
         )
 

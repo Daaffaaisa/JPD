@@ -98,12 +98,31 @@ class NativeMessageBroker:
 
         if action == "get_token":
             tok = issue_ipc_token(resolved_browser)
+            ft_raw = ""
+            ex_raw = ""
+            ft_pats: list[str] = []
+            ex_pats: list[str] = []
+            try:
+                from jpd_core.rules import parse_exception_patterns, parse_file_type_patterns
+                from jpd_gui.settings import SettingsManager
+
+                _sm = SettingsManager()
+                ft_raw = _sm.get_file_types()
+                ex_raw = _sm.get_exceptions()
+                ft_pats = parse_file_type_patterns(ft_raw)
+                ex_pats = parse_exception_patterns(ex_raw)
+            except Exception:
+                pass
             return {
                 "status": "ok",
                 "token": tok,
                 "proofKey": get_server_proof_key_hex(),
                 "browser": resolved_browser,
                 "port": 19900,
+                "fileTypes": ft_raw,
+                "exceptions": ex_raw,
+                "fileTypePatterns": ft_pats,
+                "exceptionPatterns": ex_pats,
             }
 
         if action == "download":

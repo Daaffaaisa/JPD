@@ -5862,6 +5862,7 @@ class JPDApp:
                                 "url": u_val,
                                 "title": clean_fname if t_val else "",
                                 "referer": r_val,
+                                "from_protocol": "--from-protocol" in sys.argv,
                             },
                         )
 
@@ -6032,8 +6033,13 @@ class JPDApp:
 
         parts = int(payload.get("parts", settings.get_max_connections()))
         title = payload.get("title", "")
-        auto_start = False if payload.get("from_protocol") else bool(payload.get("auto_start", False))
         referer = payload.get("referer", "")
+        is_excluded_site = self.settings.is_url_excluded(url, referer)
+        auto_start = (
+            False
+            if (payload.get("from_protocol") or is_excluded_site)
+            else bool(payload.get("auto_start", False))
+        )
         cookie = payload.get("cookie", "")
         user_agent = payload.get("user_agent", "")
 
