@@ -253,8 +253,8 @@ def test_s3c3_attack3_extension_never_sends_cookie_or_url_to_impostor_server_fai
         (async () => {
           dlListener({
             id: 99,
-            url: 'https://private.example.com/payroll.xlsx?sig=SECRET_URL_TOKEN_888',
-            filename: 'payroll.xlsx',
+            url: 'https://private.example.com/payroll.pdf?sig=SECRET_URL_TOKEN_888',
+            filename: 'payroll.pdf',
             referrer: 'https://private.example.com/hr'
           }, () => {});
           await new Promise((r) => setTimeout(r, 450));
@@ -292,7 +292,7 @@ def test_s3c3_attack3_extension_never_sends_cookie_or_url_to_impostor_server_fai
         _run_bg_against_port(real_srv.port, tok_bundle)
         tasks = real_queue.list_tasks()
         assert len(tasks) == 1
-        assert "payroll.xlsx" in tasks[0].url
+        assert "payroll.pdf" in tasks[0].url
     finally:
         impostor_srv.shutdown()
         impostor_srv.server_close()

@@ -11,9 +11,10 @@ from jpd_gui.settings import (
 )
 
 
-def test_settings_manager_system_options(monkeypatch):
+def test_settings_manager_system_options(monkeypatch, tmp_path):
     monkeypatch.setattr("jpd_gui.settings.set_windows_startup", lambda _v: True)
-    with tempfile.TemporaryDirectory() as tmpdir:
+    tmpdir = str(tmp_path)
+    if True:
         cfg = os.path.join(tmpdir, "settings.json")
         sm = SettingsManager(config_path=cfg)
 

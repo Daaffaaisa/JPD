@@ -14,10 +14,10 @@ if exist "dist\*.exe" del /Q "dist\*.exe" >nul 2>&1
 set "PY_CMD=uv run python"
 if exist ".venv\Scripts\python.exe" set "PY_CMD=.venv\Scripts\python.exe"
 
-"%PY_CMD%" -m PyInstaller -y --noupx --noconsole --onedir --manifest "app.manifest" --version-file "version_info.txt" --name "JustPressDownload" --icon "icon.ico" --add-data "icon.ico;." --add-data "icon.png;." --add-data "manifests\extension_allowlist.json;manifests" --paths "src" --hidden-import "PIL" --hidden-import "PIL.ImageTk" --hidden-import "requests" --hidden-import "yt_dlp" --hidden-import "pystray" --hidden-import "pystray._win32" --hidden-import "jpd_core.browser_ident" --hidden-import "jpd_core.extension_allowlist" main_app.py
+"%PY_CMD%" -m PyInstaller -y --noupx --noconsole --onedir --manifest "app.manifest" --version-file "version_info.txt" --name "JustPressDownload" --icon "icon.ico" --add-data "icon.ico;." --add-data "icon.png;." --add-data "manifests\extension_allowlist.json;manifests" --paths "src" --hidden-import "PIL" --hidden-import "PIL.ImageTk" --hidden-import "requests" --hidden-import "yt_dlp" --hidden-import "pystray" --hidden-import "pystray._win32" --hidden-import "jpd_core.browser_ident" --hidden-import "jpd_core.extension_allowlist" --hidden-import "jpd_core.rules" --hidden-import "jpd_core.clipboard" --hidden-import "jpd_core.browser_registry" main_app.py
 if errorlevel 1 goto :build_failed
 
-"%PY_CMD%" -m PyInstaller -y --noupx --onedir --manifest "app.manifest" --version-file "version_info_host.txt" --name "JustPressDownloadHost" --icon "icon.ico" --add-data "manifests\extension_allowlist.json;manifests" --paths "src" --hidden-import "jpd_core.browser_ident" --hidden-import "jpd_core.extension_allowlist" --hidden-import "jpd_core.security" --hidden-import "jpd_gui.settings" host_app.py
+"%PY_CMD%" -m PyInstaller -y --noupx --onedir --manifest "app.manifest" --version-file "version_info_host.txt" --name "JustPressDownloadHost" --icon "icon.ico" --add-data "manifests\extension_allowlist.json;manifests" --paths "src" --hidden-import "jpd_core.browser_ident" --hidden-import "jpd_core.extension_allowlist" --hidden-import "jpd_core.rules" --hidden-import "jpd_core.security" --hidden-import "jpd_gui.settings" host_app.py
 if errorlevel 1 goto :build_failed
 
 robocopy "dist\JustPressDownload\_internal" "_internal" /MIR /NFL /NDL /NJH /NJS /nc /ns /np >nul

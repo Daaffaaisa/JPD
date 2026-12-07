@@ -34,6 +34,14 @@ MAX_CLIPBOARD_CHARS = 4096
 DEFAULT_CLIPBOARD_POLL_MS = 700
 CF_UNICODETEXT = 13
 
+# Microsoft Learn: Cloud Clipboard and Clipboard History Formats
+# https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-formats#cloud-clipboard-and-clipboard-history-formats
+FMT_EXCLUDE_MONITOR_PROCESSING = "ExcludeClipboardContentFromMonitorProcessing"
+FMT_CAN_INCLUDE_IN_HISTORY = "CanIncludeInClipboardHistory"
+FMT_CAN_UPLOAD_TO_CLOUD = "CanUploadToCloudClipboard"
+# Password manager convention (KeePass, Bitwarden, 1Password, etc.)
+FMT_CLIPBOARD_VIEWER_IGNORE = "Clipboard Viewer Ignore"
+
 # Setup 64-bit-safe Win32 ctypes bindings
 _IS_WIN = sys.platform == "win32"
 if _IS_WIN:
@@ -45,6 +53,9 @@ if _IS_WIN:
 
     _u32.IsClipboardFormatAvailable.argtypes = [wt.UINT]
     _u32.IsClipboardFormatAvailable.restype = wt.BOOL
+
+    _u32.RegisterClipboardFormatW.argtypes = [wt.LPCWSTR]
+    _u32.RegisterClipboardFormatW.restype = wt.UINT
 
     _u32.OpenClipboard.argtypes = [wt.HWND]
     _u32.OpenClipboard.restype = wt.BOOL
@@ -99,6 +110,70 @@ _SHELL_DESKTOP_CLASSES: frozenset[str] = frozenset(
     {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"}
 )
 
+_SENSITIVE_FMT_IDS: dict[str, int] = {}
+
+
+def _get_registered_clipboard_format(name: str) -> int:
+    if not _IS_WIN or _u32 is None:
+        return 0
+    fid = _SENSITIVE_FMT_IDS.get(name)
+    if fid is not None:
+        return fid
+    try:
+        fid = int(_u32.RegisterClipboardFormatW(name) or 0)
+    except Exception:
+        fid = 0
+    if fid > 0:
+        _SENSITIVE_FMT_IDS[name] = fid
+    return fid
+
+
+def _read_open_clipboard_dword(fmt_id: int) -> Optional[int]:
+    """Reads a 4-byte little-endian DWORD from an already-opened clipboard format."""
+    if not _IS_WIN or _u32 is None or _k32 is None or fmt_id <= 0:
+        return None
+    try:
+        h_mem = _u32.GetClipboardData(fmt_id)
+        if not h_mem:
+            return None
+        byte_size = int(_k32.GlobalSize(h_mem) or 0)
+        if byte_size < 4:
+            return None
+        ptr = _k32.GlobalLock(h_mem)
+        if not ptr:
+            return None
+        try:
+            raw = ctypes.string_at(ptr, 4)
+        finally:
+            _k32.GlobalUnlock(h_mem)
+        return int.from_bytes(raw, byteorder="little", signed=False)
+    except Exception:
+        return None
+
+
+def _is_open_clipboard_sensitive() -> bool:
+    """Checks sensitive/private clipboard markers on an already-opened Win32 clipboard.
+
+    Skips clipboard items marked sensitive by the source application:
+    - `ExcludeClipboardContentFromMonitorProcessing` (presence alone excludes)
+    - `Clipboard Viewer Ignore` (presence alone excludes; password manager convention)
+    - `CanIncludeInClipboardHistory` == DWORD(0)
+    - `CanUploadToCloudClipboard` == DWORD(0)
+    """
+    if not _IS_WIN or _u32 is None:
+        return False
+    for presence_name in (FMT_EXCLUDE_MONITOR_PROCESSING, FMT_CLIPBOARD_VIEWER_IGNORE):
+        fid = _get_registered_clipboard_format(presence_name)
+        if fid > 0 and _u32.IsClipboardFormatAvailable(fid):
+            return True
+    for dword_name in (FMT_CAN_INCLUDE_IN_HISTORY, FMT_CAN_UPLOAD_TO_CLOUD):
+        fid = _get_registered_clipboard_format(dword_name)
+        if fid > 0 and _u32.IsClipboardFormatAvailable(fid):
+            val = _read_open_clipboard_dword(fid)
+            if val is None or val == 0:
+                return True
+    return False
+
 
 def get_clipboard_sequence_number() -> int:
     """Returns the Win32 clipboard sequence counter (0 on non-Windows)."""
@@ -125,6 +200,11 @@ def read_clipboard_unicode_text(*, max_chars: int = MAX_CLIPBOARD_CHARS) -> Opti
     try:
         if not _u32.IsClipboardFormatAvailable(CF_UNICODETEXT):
             return None
+        # Fast-path exclusion without opening clipboard for presence-only sensitive formats
+        for presence_name in (FMT_EXCLUDE_MONITOR_PROCESSING, FMT_CLIPBOARD_VIEWER_IGNORE):
+            fid = _get_registered_clipboard_format(presence_name)
+            if fid > 0 and _u32.IsClipboardFormatAvailable(fid):
+                return None
     except Exception:
         return None
 
@@ -142,6 +222,9 @@ def read_clipboard_unicode_text(*, max_chars: int = MAX_CLIPBOARD_CHARS) -> Opti
         return None
 
     try:
+        # Check sensitive/private clipboard flags BEFORE reading CF_UNICODETEXT
+        if _is_open_clipboard_sensitive():
+            return None
         h_mem = _u32.GetClipboardData(CF_UNICODETEXT)
         if not h_mem:
             return None

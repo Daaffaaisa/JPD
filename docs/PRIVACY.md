@@ -1,6 +1,6 @@
 # Privacy Policy — JPD Integration Module (Draft)
 
-**Effective Date / Last Updated:** 2026-12-03  
+**Effective Date / Last Updated:** 2026-12-07  
 **Product Placeholder Name:** Just Press Download (`JPD`) & JPD Integration Module Browser Extension  
 
 ---
@@ -28,6 +28,7 @@
 | **`title` & `file_size`** (Suggested filename and byte size) | Website Content / File Metadata | Provided by `downloads.DownloadItem` or active tab title when queuing a download | Local JPD desktop app on `127.0.0.1` / Native Messaging `stdio` | **None (0 bytes)** |
 | **`cookie`** (`Cookie` header strictly for the download URL's origin) | Authentication Information | **Disabled by default.** Read **only** if you explicitly grant per-origin permission via *"Include login for this site"* in the popup | Local JPD desktop app on `127.0.0.1` (to authenticate your file download directly with the origin server) | **None (0 bytes)** |
 | **Extension Preferences** (`jpd_language`, `jpd_blacklist_domains`, `jpd_blacklist_pages`) | User Settings | Stored locally inside `chrome.storage.local` / `browser.storage.local` | Stays inside your browser profile | **None (0 bytes)** |
+| **Synced Filter Rules** (`file_types`, `exceptions` via `GET /api/rules`) | User Settings | Fetched from the local JPD desktop app (`127.0.0.1`, token-authenticated `X-JPD-Token`) to decide which downloads to intercept | Cached locally inside extension storage (`chrome.storage.local` / `browser.storage.local`); stays on your computer | **None (0 bytes)** |
 
 ---
 
@@ -46,10 +47,18 @@
 
 ---
 
-## 4. Local Security Controls
+## 4. Local Security Controls & Desktop Clipboard Privacy
 
 - All local loopback communication (`http://127.0.0.1:19900`) rejects cross-origin browser requests (`Origin` / `Host` validation, no CORS wildcard, no Private Network Access allowance) and requires a per-installation cryptographic token (`X-JPD-Token`) issued only through the operating-system Native Messaging channel to allowlisted extension IDs.
+- Rules synchronization (`GET /api/rules`) transfers only `file_types` and `exceptions` from the local desktop app to the extension using the authenticated loopback channel and stores them strictly locally in extension storage (`chrome.storage.local` / `browser.storage.local`) for offline fallback.
 - Application logs and NTFS Mark-of-the-Web (`Zone.Identifier`) metadata strip URL query strings and credentials so temporary download tokens are never persisted in logs or alternate data streams.
+- **Desktop Clipboard Monitoring (`monitor_clipboard`, OFF by default):**
+  - Opt-in only after an explicit consent prompt in Settings. Reads only `CF_UNICODETEXT` bounded to 4,096 characters locally in memory, never stores or logs clipboard text, and never transmits it externally.
+  - **Sensitive Clipboard Content Exclusion:** The monitor automatically skips clipboard items marked sensitive/private by the source application (such as password managers or private browser sessions), honoring the official Windows [Cloud Clipboard and Clipboard History Formats](https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-formats#cloud-clipboard-and-clipboard-history-formats) and password-manager conventions:
+    - `ExcludeClipboardContentFromMonitorProcessing` (any data present)
+    - `CanIncludeInClipboardHistory` (`DWORD` value `0`)
+    - `CanUploadToCloudClipboard` (`DWORD` value `0`)
+    - `Clipboard Viewer Ignore` (any data present; KeePass, Bitwarden, 1Password convention)
 
 ---
 

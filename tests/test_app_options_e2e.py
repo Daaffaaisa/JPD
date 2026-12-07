@@ -1231,9 +1231,16 @@ def test_e2e_setting_max_parallel_connections(tmp_path):
                     if pd is None or not pd.top.winfo_exists():
                         break
                 time.sleep(0.02)
-            # Let worker thread exit cleanly after posting completion callback
-            for _ in range(5):
+            # Let worker thread exit cleanly after posting completion callback (monotonic deadline)
+            exit_deadline = time.monotonic() + 2.0
+            while time.monotonic() < exit_deadline:
+                app._drain_main_callbacks()
                 app.root.update()
+                tasks_chk = [t for t in app.queue.list_tasks() if t.url == url]
+                if tasks_chk and tasks_chk[0].task_id not in app.active_threads:
+                    app._drain_main_callbacks()
+                    app.root.update()
+                    break
                 time.sleep(0.02)
 
             tasks = [t for t in app.queue.list_tasks() if t.url == url]
@@ -1747,9 +1754,14 @@ def test_e2e_setting_autoclose_progress_pending_c3(tmp_path):
             time.sleep(0.02)
 
         assert tid is not None
-        for _ in range(10):
+        settle_deadline = time.monotonic() + 2.0
+        while time.monotonic() < settle_deadline:
             app._drain_main_callbacks()
             app.root.update()
+            if tid not in app.active_threads:
+                app._drain_main_callbacks()
+                app.root.update()
+                break
             time.sleep(0.02)
 
         # Expect False => progress dialog stays open at 100% Completed (currently unconditionally closed in show_complete)
@@ -1781,9 +1793,15 @@ def test_e2e_setting_autoclose_progress_pending_c3(tmp_path):
                 if tasks2[0].status == TaskStatus.COMPLETED:
                     break
             time.sleep(0.02)
-        for _ in range(10):
+        settle_deadline2 = time.monotonic() + 2.0
+        while time.monotonic() < settle_deadline2:
             app._drain_main_callbacks()
             app.root.update()
+            p_chk = app.progress_dialogs.get(tid2) if tid2 else None
+            if (tid2 is None or tid2 not in app.active_threads) and (p_chk is None or not p_chk.top.winfo_exists()):
+                app._drain_main_callbacks()
+                app.root.update()
+                break
             time.sleep(0.02)
         prog2 = app.progress_dialogs.get(tid2) if tid2 else None
         assert prog2 is None or not prog2.top.winfo_exists()

@@ -1,6 +1,6 @@
 {
   "name": "com.justpressdownload.host",
-  "description": "Just Press Download (JPD) Firefox Extension Native Messaging Host",
+  "description": "Just Press Download (JPD) Native Messaging Host for Firefox",
   "path": "F:\\Antigravity Project\\REA\\idm_clone\\JustPressDownloadHost.exe",
   "type": "stdio",
   "allowed_extensions": [

@@ -147,6 +147,13 @@ def _pump_until(app: JPDApp, pred: Callable[[], bool], timeout_s: float = 20.0) 
         except tk.TclError:
             break
         if pred():
+            # Drain any callbacks enqueued by the worker between _drain_main_callbacks() and pred()
+            try:
+                app._drain_main_callbacks()
+                app.root.update()
+                app._tick_ui()
+            except tk.TclError:
+                pass
             return True
         time.sleep(0.015)
     try:

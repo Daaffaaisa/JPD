@@ -238,15 +238,27 @@ def _destroy_app(root: tk.Tk, app: JPDApp):
 
 
 def _pump_until(app: JPDApp, pred, timeout_s: float = 20.0, step_s: float = 0.015) -> bool:
-    deadline = time.perf_counter() + timeout_s
-    while time.perf_counter() < deadline:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
         try:
+            app._drain_main_callbacks()
             app.root.update()
         except Exception:
             break
         if pred():
+            # Drain any callbacks enqueued by a worker right before pred() became True
+            try:
+                app._drain_main_callbacks()
+                app.root.update()
+            except Exception:
+                pass
             return True
         time.sleep(step_s)
+    try:
+        app._drain_main_callbacks()
+        app.root.update()
+    except Exception:
+        pass
     return bool(pred())
 
 
@@ -894,13 +906,23 @@ def test_s3b_stream_hd_resume_shows_restart_notice(tmp_path, monkeypatch):
         task = app.queue.get_task(tid)
 
         app._run_task_thread(tid, parts=4)
-        assert _pump_until(app, lambda: task.status == TaskStatus.PAUSED, timeout_s=5.0)
+        # Wait until worker thread #1 has actually exited active_threads (not just status=PAUSED),
+        # otherwise resume_task_by_id hits the single-writer "still stopping" guard.
+        assert _pump_until(
+            app,
+            lambda: task.status == TaskStatus.PAUSED and tid not in app.active_threads,
+            timeout_s=10.0,
+        )
         assert task.is_stream is True
         # Partial .part kept on Pause (not deleted prematurely!)
         assert os.path.exists(str(tmp_path / "stream_clip.mp4.part"))
 
         app.resume_task_by_id(tid)
-        assert _pump_until(app, lambda: task.status == TaskStatus.COMPLETED, timeout_s=5.0)
+        assert _pump_until(
+            app,
+            lambda: task.status == TaskStatus.COMPLETED and tid not in app.active_threads,
+            timeout_s=10.0,
+        )
         app._tick_ui()
         app.root.update()
         # First resume attempted continuedl=True, then honest fallback ran continuedl=False

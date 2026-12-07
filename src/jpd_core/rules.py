@@ -29,14 +29,17 @@ from typing import Iterable
 
 
 DEFAULT_FILE_TYPES = (
-    "3GP 7Z AAC ACE AIF APK ARJ ASF AVI BIN BMP BZ2 CSV DEB DMG DOC DOCX "
-    "EPUB EXE FLAC FLV GIF GZ GZIP ICO IMG ISO JPEG JPG LZH M4A M4V MKV "
-    "MOV MP3 MP4 MPA MPE MPEG MPG MSI MSU OGG OGV PDF PKG PLJ PNG PPS PPT "
-    "PPTX PSD QT R0* R1* RA RAR RPM SEA SIT SITX SVG TAR TIF TIFF TXT WAV "
-    "WEBM WEBP WMA WMV XLS XLSX XZ Z ZIP"
+    "3GP 7Z AAC ACE AIF ARJ ASF AVI BIN BZ2 EXE GZ GZIP IMG ISO LZH M4A M4V "
+    "MKV MOV MP3 MP4 MPA MPE MPEG MPG MSI MSU OGG OGV PDF PLJ PPS PPT PPTX "
+    "QT R0* R1* RA RAR RPM SEA SIT SITX TAR TIF TIFF TXT WAV WMA WMV Z ZIP"
 )
 
 DEFAULT_EXCEPTIONS = "*.speedtest.net *.fast.com"
+
+_GENERATED_DEFAULT_RULES_RE = re.compile(
+    r"// === BEGIN_GENERATED_DEFAULT_FILE_TYPES ===[\s\S]*?// === END_GENERATED_DEFAULT_FILE_TYPES ===",
+    re.MULTILINE,
+)
 
 _TOKEN_SPLIT_RE = re.compile(r"[\s,;]+")
 _EXT_ALLOWED_RE = re.compile(r"^[a-z0-9_*?+\-\[\]]+$")
@@ -426,3 +429,29 @@ def compute_rules_version(file_types: str, exceptions: str) -> str:
     ex = " ".join(parse_exception_patterns(exceptions))
     payload = f"ft={ft}\nex={ex}".encode("utf-8")
     return hashlib.sha256(payload).hexdigest()[:16]
+
+
+def generate_extension_default_rules_js() -> str:
+    """Generates the single-source JS default `file_types` & `exceptions` block for `extension/background.js`."""
+    import json
+
+    ft_list = parse_file_type_patterns(DEFAULT_FILE_TYPES)
+    ex_list = parse_exception_patterns(DEFAULT_EXCEPTIONS)
+    return (
+        "// === BEGIN_GENERATED_DEFAULT_FILE_TYPES ===\n"
+        "// Auto-generated from jpd_core/rules.py — DO NOT EDIT MANUALLY.\n"
+        f"const DEFAULT_FILE_TYPE_PATTERNS = {json.dumps(ft_list)};\n"
+        f"const DEFAULT_EXCEPTION_PATTERNS = {json.dumps(ex_list)};\n"
+        "const INTERCEPT_EXTENSIONS = new Set(DEFAULT_FILE_TYPE_PATTERNS.filter((p) => !/[*?\\[\\]]/.test(p)));\n"
+        "// === END_GENERATED_DEFAULT_FILE_TYPES ==="
+    )
+
+
+def sync_extension_default_rules(bg_source: str) -> str:
+    """Replaces the generated default file_types/exceptions block in `background.js` from `jpd_core/rules.py`."""
+    block = generate_extension_default_rules_js()
+    if not _GENERATED_DEFAULT_RULES_RE.search(bg_source):
+        raise ValueError(
+            "Missing BEGIN_GENERATED_DEFAULT_FILE_TYPES / END_GENERATED_DEFAULT_FILE_TYPES markers in background.js"
+        )
+    return _GENERATED_DEFAULT_RULES_RE.sub(lambda _m: block, bg_source, count=1)

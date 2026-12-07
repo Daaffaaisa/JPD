@@ -12,6 +12,7 @@ if SRC_DIR not in sys.path:
     sys.path.insert(0, SRC_DIR)
 
 from jpd_core.extension_packager import build_all_extension_packages
+from jpd_core.rules import sync_extension_default_rules
 from jpd_core.security import sync_extension_security_rules
 
 
@@ -21,7 +22,7 @@ def _sync_source_background_rules() -> None:
         return
     with open(bg_path, "r", encoding="utf-8") as fh:
         raw = fh.read()
-    synced = sync_extension_security_rules(raw)
+    synced = sync_extension_default_rules(sync_extension_security_rules(raw))
     if synced != raw:
         with open(bg_path, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(synced)

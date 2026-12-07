@@ -20,6 +20,13 @@ const RULES_OFFLINE_BACKOFF_MS = 2000;
 const IPC_POST_TIMEOUT_MS = 3000;
 const DISPATCH_FALLBACK_TIMEOUT_MS = 8500;
 
+// === BEGIN_GENERATED_DEFAULT_FILE_TYPES ===
+// Auto-generated from jpd_core/rules.py — DO NOT EDIT MANUALLY.
+const DEFAULT_FILE_TYPE_PATTERNS = ["3gp", "7z", "aac", "ace", "aif", "arj", "asf", "avi", "bin", "bz2", "exe", "gz", "gzip", "img", "iso", "lzh", "m4a", "m4v", "mkv", "mov", "mp3", "mp4", "mpa", "mpe", "mpeg", "mpg", "msi", "msu", "ogg", "ogv", "pdf", "plj", "pps", "ppt", "pptx", "qt", "r0*", "r1*", "ra", "rar", "rpm", "sea", "sit", "sitx", "tar", "tif", "tiff", "txt", "wav", "wma", "wmv", "z", "zip"];
+const DEFAULT_EXCEPTION_PATTERNS = ["*.speedtest.net", "*.fast.com"];
+const INTERCEPT_EXTENSIONS = new Set(DEFAULT_FILE_TYPE_PATTERNS.filter((p) => !/[*?\[\]]/.test(p)));
+// === END_GENERATED_DEFAULT_FILE_TYPES ===
+
 // Cached per-browser HMAC IPC token, server-ownership proof key, and desktop rules obtained via Native Messaging / `/api/rules`
 let cachedIpcToken = "";
 let cachedProofKeyHex = "";
@@ -29,7 +36,7 @@ let lastRulesFetchedAt = 0;
 let lastRulesOfflineAt = 0;
 let lastRulesSkipReason = "";
 let syncedFileTypePatterns = null;
-let syncedExceptionPatterns = ["*.speedtest.net", "*.fast.com"];
+let syncedExceptionPatterns = [...DEFAULT_EXCEPTION_PATTERNS];
 
 function normalizeFileTypeToken(tok) {
   const raw = String(tok || "").trim();
@@ -675,15 +682,7 @@ if (_extRaw && _extRaw.webRequest && _extRaw.webRequest.onResponseStarted) {
 }
 // === END_FULL_EDITION_SNIFFER ===
 
-// Whitelist of downloadable file extensions to intercept automatically
-const INTERCEPT_EXTENSIONS = new Set([
-  "zip", "rar", "7z", "tar", "gz", "bz2", "xz", "iso", "img", "bin",
-  "exe", "msi", "apk", "dmg", "pkg", "deb", "rpm",
-  "mp4", "mkv", "webm", "avi", "mov", "flv", "wmv", "mp3", "m4a", "wav", "flac", "aac", "ogg",
-  "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "epub", "csv",
-  "jpg", "jpeg", "png", "webp", "gif", "svg", "bmp", "ico", "tif", "tiff", "psd"
-]);
-
+// Whitelist of downloadable file extensions (generated from jpd_core/rules.py at top of file)
 const INTERCEPT_MIME_TO_EXT = {
   "application/zip": "zip",
   "application/x-zip-compressed": "zip",
@@ -727,10 +726,10 @@ function shouldSkipDownloadUrl(rawUrl) {
 function matchesInterceptExtension(ext) {
   const clean = String(ext || "").trim().toLowerCase();
   if (!clean) return false;
-  if (Array.isArray(syncedFileTypePatterns)) {
-    return syncedFileTypePatterns.some((pat) => wildcardMatch(clean, pat));
-  }
-  return INTERCEPT_EXTENSIONS.has(clean) || wildcardMatch(clean, "r0*") || wildcardMatch(clean, "r1*");
+  const activePatterns = Array.isArray(syncedFileTypePatterns)
+    ? syncedFileTypePatterns
+    : DEFAULT_FILE_TYPE_PATTERNS;
+  return activePatterns.some((pat) => wildcardMatch(clean, pat));
 }
 
 function extractFilenameAndExt(item, downloadUrl) {

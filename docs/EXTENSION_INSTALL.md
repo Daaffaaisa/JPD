@@ -1,6 +1,16 @@
 # Just Press Download — Panduan Instalasi Ekstensi Multi-Browser (`docs/EXTENSION_INSTALL.md`)
 
-Ekstensi **JPD Integration Module (`v1.3.0`)** dibangun dari satu basis kode (`extension/`) menggunakan lapisan kompatibilitas tipis `compat.js`, lalu dikemas oleh `scripts/build_extensions.py` menjadi **4 paket target (2×2)** plus arsip `.zip` siap unggah di `dist/`.
+Ekstensi **JPD Integration Module (`v1.4.0`)** dibangun dari satu basis kode (`extension/`) menggunakan lapisan kompatibilitas tipis `compat.js`, lalu dikemas oleh `scripts/build_extensions.py` menjadi **4 paket target (2×2)** plus arsip `.zip` siap unggah di `dist/`.
+
+### Changelog Ekstensi — `v1.4.0` (`2026-12-07`)
+- **Sinkronisasi aturan `file_types` & `exceptions` secara langsung (`GET /api/rules`):** Ekstensi mengambil daftar jenis berkas dan pengecualian situs dari aplikasi desktop lewat endpoint lokal ber-token `GET /api/rules` (setelah verifikasi bukti kepemilikan HMAC `/api/ping?nonce=...`), menyimpannya di penyimpanan lokal ekstensi (`storage.local`), dan tetap menggunakan daftar bawaan satu sumber (`DEFAULT_FILE_TYPES` dari `jpd_core/rules.py`) bila aplikasi desktop tidak sedang berjalan.
+- **Perbaikan penghapusan unduhan saat browser dinonaktifkan atau host belum terdaftar:** Ketika sakelar browser dimatikan di *Settings* (`browser_disabled` / HTTP `403`) atau host Native Messaging HKCU belum terdaftar (`hostMissing`), ekstensi tidak lagi memanggil `downloads.cancel()` / `erase()` sehingga browser mengunduh berkas secara normal.
+- **Perbaikan stabilitas handshake:** Memperbaiki reset `inFlightRulesPromise` / `inFlightTokenPromise` pada `.finally()` serta memastikan handshake dingin memakai penuh `NATIVE_TOKEN_TIMEOUT_MS` (`3500 ms`).
+- **Kompatibilitas mundur:** Tetap kompatibel dengan `minExtensionVersion: "1.3.0"`.
+- **Instruksi muat ulang dari `v1.3.0` → `v1.4.0`:**
+  1. Bangun ulang paket (`.\.venv\Scripts\python.exe scripts\build_extensions.py`) dan pastikan host terdaftar (`.\.venv\Scripts\python.exe scripts\register_extension.py`).
+  2. Di halaman ekstensi browser (`chrome://extensions`, `edge://extensions`, `brave://extensions`, `opera://extensions`), jika ID ekstensi sudah **`kajaphghkilckiohejdgmogjkhamomnb`**, cukup klik ikon **Reload (`⟳`)** dan pastikan versi berubah menjadi **`1.4.0`**. *(Jika ID berbeda, klik **Remove** lalu **Load unpacked** dari `dist/extension-chromium`).*
+  3. Di **Firefox**, muat ulang `dist/extension-firefox/manifest.json` via `about:debugging` atau pasang ulang arsip `.xpi` hasil `dist/extension-firefox.zip`.
 
 > **Catatan ID Firefox (`TODO(firefox-id)`):**  
 > ID Add-on Firefox saat ini (`justpressdownload@extensions.org`) **ditahan sementara** di satu sumber konfigurasi tunggal (`manifests/extension_allowlist.json`). Seluruh komponen (`extension_allowlist.py`, `extension_packager.py`, `register_extension.py`, dan `host_app.py`) membaca langsung dari berkas tersebut agar dapat diganti satu kali sebelum publikasi AMO tanpa menyentuh kode lain.
@@ -66,7 +76,7 @@ Browser berbasis Chromium terkadang menampilkan gelembung/banner *"Disable devel
 1. Buka `chrome://extensions` dan aktifkan **Developer mode** di pojok kanan atas.
 2. Jika ada kartu lama *JPD Integration Module* dengan ID selain `kajaphghkilckiohejdgmogjkhamomnb`, klik **Remove**.
 3. Klik **Load unpacked** dan pilih folder **`dist/extension-chromium`**.
-4. Pastikan tampil versi **`1.3.0`**, ID **`kajaphghkilckiohejdgmogjkhamomnb`**, dan `0 errors`.
+4. Pastikan tampil versi **`1.4.0`**, ID **`kajaphghkilckiohejdgmogjkhamomnb`**, dan `0 errors`.
 
 ### B. Brave (`brave://extensions`)
 1. Buka `brave://extensions` dan aktifkan **Developer mode** di pojok kanan atas.

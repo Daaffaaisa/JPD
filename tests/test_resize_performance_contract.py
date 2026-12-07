@@ -629,6 +629,14 @@ def test_native_sizemove_hook_and_300ms_watchdog():
         nc_dx = (rect0.right - rect0.left) - root.winfo_width()
         nc_dy = (rect0.bottom - rect0.top) - root.winfo_height()
 
+        try:
+            root.deiconify()
+            root.lift()
+            root.focus_force()
+            root.update()
+        except Exception:
+            pass
+
         mid_state = {}
         err = []
 
@@ -636,7 +644,10 @@ def test_native_sizemove_hook_and_300ms_watchdog():
             try:
                 time.sleep(0.10)
                 user32.PostMessageW(hwnd, WM_SYSCOMMAND, SC_SIZE_BR, 0)
-                time.sleep(0.05)
+                # Wait up to 0.5s (monotonic) for WM_ENTERSIZEMOVE to enter native modal loop under load
+                enter_deadline = time.monotonic() + 0.5
+                while time.monotonic() < enter_deadline and not app._in_native_sizemove:
+                    time.sleep(0.01)
                 user32.SetWindowPos(hwnd, 0, 0, 0, 860 + nc_dx, 540 + nc_dy, 0x0016)
                 time.sleep(0.22)  # Exceeds old 125ms settle timer while still inside modal drag!
                 mid_state["ov_active"] = bool(app._resize_overlay.active)
@@ -646,9 +657,14 @@ def test_native_sizemove_hook_and_300ms_watchdog():
             except Exception as exc:
                 err.append(exc)
 
+        loop_deadline = time.monotonic() + 3.0
+
         def poll_done():
             if "exit_t0" in mid_state and not app._in_native_sizemove and not app._resize_overlay.active:
                 mid_state["settle_ms"] = (time.perf_counter() - mid_state["exit_t0"]) * 1000.0
+                root.quit()
+                return
+            if time.monotonic() >= loop_deadline:
                 root.quit()
                 return
             root.after(10, poll_done)

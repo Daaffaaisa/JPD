@@ -299,6 +299,30 @@ def _check_disk_space(dest_dir: str, needed_bytes: int) -> None:
         )
 
 
+def _set_dir_hidden_win32(path: str) -> None:
+    """Marks a directory with Win32 `FILE_ATTRIBUTE_HIDDEN` (best-effort, no-op on non-Windows)."""
+    if os.name != "nt" or not path:
+        return
+    try:
+        import ctypes
+
+        FILE_ATTRIBUTE_HIDDEN = 0x02
+        INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF
+        k32 = ctypes.windll.kernel32
+        fs_p = _fs_path(path)
+        attrs = int(k32.GetFileAttributesW(fs_p))
+        if attrs != INVALID_FILE_ATTRIBUTES and not (attrs & FILE_ATTRIBUTE_HIDDEN):
+            k32.SetFileAttributesW(fs_p, attrs | FILE_ATTRIBUTE_HIDDEN)
+    except Exception:
+        pass
+
+
+def _ensure_parts_dir(parts_dir: str, *, hide_in_output: bool = False) -> None:
+    os.makedirs(_fs_path(parts_dir), exist_ok=True)
+    if hide_in_output:
+        _set_dir_hidden_win32(parts_dir)
+
+
 def _safe_remove_dir(path: Optional[str]) -> None:
     if not path:
         return
@@ -2033,7 +2057,8 @@ class DownloadEngine:
 
             def _do_single_stream(resume_supported_flag: bool = False) -> DownloadResult:
                 nonlocal active_url, etag_val, lm_val, enc_val
-                os.makedirs(_fs_path(parts_dir), exist_ok=True)
+                _in_output_dir = os.path.normcase(os.path.abspath(parts_parent)) == os.path.normcase(os.path.abspath(dest_dir))
+                _ensure_parts_dir(parts_dir, hide_in_output=_in_output_dir)
                 stream_part = os.path.join(parts_dir, "stream.part")
                 fs_stream_part = _fs_path(stream_part)
                 downloaded = 0
@@ -2087,7 +2112,11 @@ class DownloadEngine:
                                 raise
                             r_sc = int(getattr(r, "status_code", 0) or 0)
                             if r_sc in (429, 500, 502, 503, 504) and attempt < retries_n:
-                                ra_s = _parse_retry_after(_hdr(r.headers, "Retry-After"), max_wait_s=11.0)
+                                ra_s = (
+                                    _parse_retry_after(_hdr(r.headers, "Retry-After"), max_wait_s=11.0)
+                                    if r_sc in (429, 503)
+                                    else None
+                                )
                                 try:
                                     r.close()
                                 except Exception:
@@ -2555,7 +2584,8 @@ class DownloadEngine:
                 max_workers_cap: Optional[int] = None,
             ) -> tuple[bool, Optional[str], str, int, list[dict]]:
                 nonlocal active_url, etag_val, lm_val
-                os.makedirs(_fs_path(parts_dir), exist_ok=True)
+                _in_output_dir = os.path.normcase(os.path.abspath(parts_parent)) == os.path.normcase(os.path.abspath(dest_dir))
+                _ensure_parts_dir(parts_dir, hide_in_output=_in_output_dir)
                 try:
                     existing_on_disk = sum(
                         int(pr.get("downloaded", 0) or 0) for pr in (existing_ranges or [])

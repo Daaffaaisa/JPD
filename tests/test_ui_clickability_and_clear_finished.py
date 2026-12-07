@@ -44,7 +44,14 @@ def _real_click(root: tk.Tk, widget: tk.Widget, rx: int | None = None, ry: int |
     root.update()
 
 
-def _perform_win32_sc_size_drag(root: tk.Tk):
+def _perform_win32_sc_size_drag(root: tk.Tk, app: JPDApp | None = None):
+    try:
+        root.deiconify()
+        root.lift()
+        root.focus_force()
+        root.update()
+    except Exception:
+        pass
     user32 = ctypes.WinDLL("user32", use_last_error=False)
     hwnd = int(root.wm_frame(), 16) if (root.wm_frame() and root.wm_frame() != "0x0") else user32.GetParent(root.winfo_id())
     rect0 = wt.RECT()
@@ -55,7 +62,7 @@ def _perform_win32_sc_size_drag(root: tk.Tk):
     def _worker():
         time.sleep(0.06)
         user32.PostMessageW(hwnd, 0x0112, 0xF008, 0)  # WM_SYSCOMMAND SC_SIZE bottom-right
-        time.sleep(0.05)
+        time.sleep(0.06)
         for cw, ch in ((920, 560), (1120, 680)):
             user32.SetWindowPos(hwnd, 0, 0, 0, cw + nc_dx, ch + nc_dy, 0x0016)
             time.sleep(0.03)
@@ -63,8 +70,15 @@ def _perform_win32_sc_size_drag(root: tk.Tk):
 
     th = threading.Thread(target=_worker, daemon=True)
     th.start()
-    _pump(root, 0.55)
+    _pump(root, 0.45)
     th.join(timeout=2.0)
+    # Wait via monotonic deadline (up to 1.5s) for Win32 SC_SIZE / DWM settle timer to finish cleanly
+    settle_deadline = time.monotonic() + 1.5
+    while time.monotonic() < settle_deadline:
+        root.update()
+        if app is None or (not app._in_native_sizemove and not app._resize_overlay.active):
+            break
+        time.sleep(0.015)
 
 
 @pytest.fixture
@@ -139,7 +153,7 @@ def test_real_clicks_hamburger_and_all_main_controls(real_mode_app, monkeypatch,
     _pump(root, 0.1)
 
     if lifecycle_state == "after_drag":
-        _perform_win32_sc_size_drag(root)
+        _perform_win32_sc_size_drag(root, app=app)
     elif lifecycle_state == "after_max_restore":
         root.state("zoomed")
         _pump(root, 0.35)
