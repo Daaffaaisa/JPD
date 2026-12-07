@@ -4932,7 +4932,7 @@ class _WindowResizeOverlay:
             c.itemconfigure(it["search_clear"], state="hidden")
         else:
             ph_full = snap["search_ph"]
-            short_ph = ("Cari..." if "Cari" in ph_full else "Search...") if sw_cap <= 140 else ph_full
+            short_ph = tr("tb_search_placeholder_short") if sw_cap <= 140 else ph_full
             disp_s = self._clip_text_raw(short_ph, max(20, (sx2 - sx1) - 64), FONT_BODY)
             c.itemconfigure(it["search_txt"], text=disp_s, fill=THEME["text_secondary"])
             c.itemconfigure(it["search_clear"], state="hidden")
@@ -7497,8 +7497,8 @@ class JPDApp:
         if low.startswith("resumed from "):
             tail = msg[len("Resumed from "):].strip()
             if tail.lower() == "partial stream":
-                return "Resumed from partial stream" if is_en else "Dilanjutkan dari aliran parsial"
-            return f"Resumed from {tail}" if is_en else f"Dilanjutkan dari {tail}"
+                return tr("resume_notice_resumed_partial", lang=cur_lang)
+            return tr("resume_notice_resumed_from", lang=cur_lang, tail=tail)
 
         reason_map_id = {
             "server returned 200 instead of 206": "server mengembalikan 200 bukan 206",
@@ -7517,11 +7517,7 @@ class JPDApp:
         }
 
         if "server ignores range, switching to single connection" in low:
-            return (
-                "Server ignores Range, switching to single connection"
-                if is_en
-                else "Server mengabaikan Range, beralih ke satu koneksi"
-            )
+            return tr("resume_notice_ignores_range", lang=cur_lang)
 
         def _tx_reason(part: str) -> str:
             if is_en:
@@ -7537,30 +7533,46 @@ class JPDApp:
             h_low = head.strip().lower()
             detail_clean = detail.strip()
             if "single connection mode" in h_low:
-                return f"Single connection mode: {detail_clean}" if is_en else f"Mode satu koneksi: {_tx_reason(detail_clean)}"
+                return tr("resume_notice_single_conn", lang=cur_lang, detail=_tx_reason(detail_clean))
             if "file changed on server" in h_low:
-                return f"{head.strip()}: {detail_clean}" if is_en else f"Berkas di server berubah, memulai ulang dari 0%: {_tx_reason(detail_clean)}"
+                return (
+                    f"{head.strip()}: {detail_clean}"
+                    if is_en
+                    else tr("resume_notice_file_changed_detail", lang=cur_lang, detail=_tx_reason(detail_clean))
+                )
             if "does not support resume" in h_low:
-                return f"{head.strip()}: {detail_clean}" if is_en else f"Server tidak mendukung resume, memulai ulang dari 0%: {_tx_reason(detail_clean)}"
+                return (
+                    f"{head.strip()}: {detail_clean}"
+                    if is_en
+                    else tr("resume_notice_not_supported_detail", lang=cur_lang, detail=_tx_reason(detail_clean))
+                )
             if "resume failed" in h_low:
-                return f"{head.strip()}: {detail_clean}" if is_en else f"Gagal melanjutkan, memulai ulang dari 0%: {_tx_reason(detail_clean)}"
+                return (
+                    f"{head.strip()}: {detail_clean}"
+                    if is_en
+                    else tr("resume_notice_failed_detail", lang=cur_lang, detail=_tx_reason(detail_clean))
+                )
             if "stream hd source cannot resume" in h_low:
-                return f"Stream HD source cannot resume, restarting: {detail_clean}" if is_en else f"Sumber Stream HD tidak bisa dilanjutkan, mengulang dari 0%: {_tx_reason(detail_clean)}"
+                return tr(
+                    "resume_notice_stream_cannot_resume_detail",
+                    lang=cur_lang,
+                    detail=_tx_reason(detail_clean),
+                )
 
         if "fragmented stream cannot resume reliably" in low:
-            return tr("resume_notice_fragment_track_restart", lang=lang)
+            return tr("resume_notice_fragment_track_restart", lang=cur_lang)
         if "yt-dlp contract changed" in low or "yt-dlp version outside tested range" in low:
-            return tr("resume_notice_ytdlp_fallback_seq", lang=lang)
+            return tr("resume_notice_ytdlp_fallback_seq", lang=cur_lang)
         if "stream hd source cannot resume" in low:
-            return "Stream HD source cannot resume, restarting" if is_en else "Sumber Stream HD tidak bisa dilanjutkan, mengulang dari awal"
+            return tr("resume_notice_stream_cannot_resume", lang=cur_lang)
         if "file changed on server" in low:
-            return tr("resume_notice_file_changed", lang=lang)
+            return tr("resume_notice_file_changed", lang=cur_lang)
         if "does not support resume" in low:
-            return tr("resume_notice_not_supported", lang=lang)
+            return tr("resume_notice_not_supported", lang=cur_lang)
         if "restarts this download" in low:
-            return tr("resume_notice_stream_restarts", lang=lang)
+            return tr("resume_notice_stream_restarts", lang=cur_lang)
         if "disk full" in low or "insufficient disk space" in low:
-            return tr("resume_notice_disk_full", lang=lang)
+            return tr("resume_notice_disk_full", lang=cur_lang)
         return msg
 
     @staticmethod

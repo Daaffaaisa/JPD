@@ -1991,7 +1991,7 @@ class DownloadProgressDialog:
             return val_lbl
 
         self.lbl_speed = _make_metric_card(0, "prog_metric_speed", "412 KB/s" if self.preview_demo else f"0 B/{tr('prog_sec_unit')}")
-        self.lbl_eta = _make_metric_card(2, "prog_metric_eta", "~2 s" if self.preview_demo else tr("prog_calculating"))
+        self.lbl_eta = _make_metric_card(2, "prog_metric_eta", f"~{tr('eta_sec', v=2)}" if self.preview_demo else tr("prog_calculating"))
         self.lbl_connections = _make_metric_card(4, "prog_metric_conns", "32" if self.preview_demo else str(self.parts))
 
         # 4. Segmented Tab Bar (Status | Speed limit | When done)
@@ -4094,7 +4094,7 @@ class BrowserConflictConfirmDialog:
 
         lines: list[str] = []
         for rel_key, info in self.conflicts.items():
-            cur_val = str((info or {}).get("current_value") or "(empty)")
+            cur_val = str((info or {}).get("current_value") or tr("opt_breg_empty_val"))
             lines.append(f"HKCU\\{rel_key}\n  -> {cur_val}")
         details_txt = "\n\n".join(lines) if lines else ""
         if details_txt:

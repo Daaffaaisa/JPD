@@ -38,7 +38,7 @@ def test_main_window_column_headers_in_indonesian(tk_root):
     app = JPDApp(tk_root)
     assert list(app.tree.columns_keys) == ["name", "status", "size", "speed"]
     cols = [app.tree.heading(c, "text") for c in ("name", "status", "size", "speed")]
-    assert "Nama Berkas" in cols
+    assert "Nama berkas" in cols
     assert "Status" in cols
     assert "Ukuran" in cols
     assert "Kecepatan" in cols
@@ -289,7 +289,7 @@ def test_main_window_context_menu_and_url_clipboard(tk_root):
     menu_labels = [app.context_menu.entrycget(i, "label") for i in range(count) if app.context_menu.type(i) == "command"]
     assert any("Lanjutkan" in l for l in menu_labels)
     assert any("Jeda" in l for l in menu_labels)
-    assert any("Buka Berkas" in l for l in menu_labels)
+    assert any("Buka berkas" in l for l in menu_labels)
     assert any("Salin tautan" in l for l in menu_labels)
     assert any("Hapus" in l for l in menu_labels)
 
@@ -341,15 +341,15 @@ def test_main_window_language_switching_toolbar_and_menus(tk_root):
     assert app.tree.heading("speed", "text") == "Speed"
 
     # Context menu in English
-    assert "Resume Download" in app.context_menu.entrycget(0, "label")
-    assert "Pause Download" in app.context_menu.entrycget(1, "label")
+    assert "Resume download" in app.context_menu.entrycget(0, "label")
+    assert "Pause download" in app.context_menu.entrycget(1, "label")
     assert "Copy link" in app.context_menu.entrycget(5, "label")
     assert "not be deleted" in tr("confirm_delete_single", lang="en").lower()
     assert app.btn_hamburger.tooltip_obj.text == tr("tip_toggle_sidebar", lang="en")
 
     # Empty state card in English
-    assert app.empty_state_frame.itemcget(app.empty_state_title_id, "text") == "No Downloads Yet"
-    assert app.btn_empty_add.cget("text") == "+ Add New Download"
+    assert app.empty_state_frame.itemcget(app.empty_state_title_id, "text") == "No downloads yet"
+    assert app.btn_empty_add.cget("text") == "+ Add new download"
 
     # 2. Switch back to Indonesian
     app.set_language("id")
@@ -360,19 +360,19 @@ def test_main_window_language_switching_toolbar_and_menus(tk_root):
     assert app.btn_delete.cget("text") == "Hapus"
     assert app.btn_clean.cget("text") == "Bersihkan selesai (0)"
     assert app.card_speed.lbl_title.cget("text") == "KECEPATAN UNDUH"
-    assert app.tree.heading("name", "text") == "Nama Berkas"
+    assert app.tree.heading("name", "text") == "Nama berkas"
     assert app.tree.heading("speed", "text") == "Kecepatan"
 
     # Context menu in Indonesian
-    assert "Lanjutkan Unduh" in app.context_menu.entrycget(0, "label")
-    assert "Jeda Unduh" in app.context_menu.entrycget(1, "label")
+    assert "Lanjutkan unduh" in app.context_menu.entrycget(0, "label")
+    assert "Jeda unduh" in app.context_menu.entrycget(1, "label")
     assert "Salin tautan" in app.context_menu.entrycget(5, "label")
     assert "tidak akan ikut terhapus" in tr("confirm_delete_single", lang="id").lower()
     assert app.btn_hamburger.tooltip_obj.text == tr("tip_toggle_sidebar", lang="id")
 
     # Empty state card in Indonesian
-    assert app.empty_state_frame.itemcget(app.empty_state_title_id, "text") == "Belum Ada Unduhan"
-    assert app.btn_empty_add.cget("text") == "+ Tambah Unduhan Baru"
+    assert app.empty_state_frame.itemcget(app.empty_state_title_id, "text") == "Belum ada unduhan"
+    assert app.btn_empty_add.cget("text") == "+ Tambah unduhan baru"
 
 
 def test_sidebar_rapid_toggle_robustness(tk_root):

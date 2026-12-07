@@ -345,7 +345,7 @@ def test_b_e2e_queued_all_entry_points_mixed_pause_and_start_all_queued(tmp_path
         # Invoke "Start All Queued" from real Downloads cascade menu
         dl_menu_idx = app.menubar.index("Downloads")
         dl_menu = app.root.nametowidget(app.menubar.entrycget(dl_menu_idx, "menu"))
-        start_all_idx = dl_menu.index("Start All Queued")
+        start_all_idx = dl_menu.index("Start all queued")
         dl_menu.invoke(start_all_idx)
 
         running_now = sum(1 for bt in batch_tids if app.queue.get_task(bt).status == TaskStatus.DOWNLOADING)

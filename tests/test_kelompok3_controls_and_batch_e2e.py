@@ -632,7 +632,7 @@ def test_k3_item8_batch_cap_resume_all_includes_failed_cancelled_and_statusbar_n
         # Invoke Resume All from real Downloads menu
         dl_menu_idx = app.menubar.index("Downloads")
         dl_menu = app.root.nametowidget(app.menubar.entrycget(dl_menu_idx, "menu"))
-        dl_menu.invoke(dl_menu.index("Resume All"))
+        dl_menu.invoke(dl_menu.index("Resume all"))
         root.update()
 
         dl_now = [t for t in tids if app.queue.get_task(t).status == TaskStatus.DOWNLOADING]
@@ -742,10 +742,10 @@ def test_k3_item8b_start_all_toolbar_button_narrow_840px_resize_parity_and_hambu
         assert btn_sa.winfo_x() > app.btn_clean.winfo_x()
 
         # 2. Hamburger tooltip (EN & ID) + BACKLOG entry
-        assert app.btn_hamburger.tooltip_obj.text == "Left click: toggle sidebar, Right click: menu"
+        assert app.btn_hamburger.tooltip_obj.text == "Left click: toggle sidebar; right click: menu"
         app.apply_language("id")
         root.update()
-        assert app.btn_hamburger.tooltip_obj.text == "Klik kiri: buka/tutup bilah sisi, Klik kanan: menu"
+        assert app.btn_hamburger.tooltip_obj.text == "Klik kiri: buka/tutup bilah sisi; klik kanan: menu"
         app.apply_language("en")
         root.update()
 

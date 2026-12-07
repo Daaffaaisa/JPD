@@ -2398,12 +2398,14 @@ class GlassSearchEntry(tk.Canvas):
         self.entry_width = new_width
         self.config(width=new_width)
         # Hardcoded char-width mapping to prevent overflow at small sizes
+        from jpd_gui.i18n import tr as _tr
+        short_ph = _tr("tb_search_placeholder_short")
         if new_width <= 120:
             char_width = 8
-            short_placeholder = "Cari..." if "Cari" in self._full_placeholder else "Search..."
+            short_placeholder = short_ph
         elif new_width <= 140:
             char_width = 10
-            short_placeholder = "Cari..." if "Cari" in self._full_placeholder else "Search..."
+            short_placeholder = short_ph
         elif new_width <= 175:
             char_width = 14
             short_placeholder = self._full_placeholder

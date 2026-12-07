@@ -78,20 +78,20 @@ def test_main_window_full_language_switching(tk_root):
     # 1. Header & Contextual toolbar texts & tooltips
     assert app.lbl_page_title.cget("text") == "All downloads"
     assert app.btn_add.cget("text") == "Add URL"
-    assert app.btn_add.tooltip_obj.text == "Add New URL (Ctrl+N)"
+    assert app.btn_add.tooltip_obj.text == "Add new URL (Ctrl+N)"
     assert app.btn_opts.cget("icon") == "settings"
     assert app.btn_opts.cget("text") == ""
-    assert app.btn_opts.tooltip_obj.text == "Just Press Download Configuration Options"
+    assert app.btn_opts.tooltip_obj.text == "Just Press Download settings (Ctrl+,)"
     assert app.lbl_selection_count.cget("text") == "No selection"
     assert app.btn_toggle_pause_resume.cget("text") == "Pause"
-    assert app.btn_toggle_pause_resume.tooltip_obj.text == "Pause Selected Download (Space)"
+    assert app.btn_toggle_pause_resume.tooltip_obj.text == "Pause selected download (Space)"
     assert app.btn_delete.cget("text") == "Remove"
-    assert app.btn_delete.tooltip_obj.text == "Delete Selected Download (Del)"
+    assert app.btn_delete.tooltip_obj.text == "Remove selected download (Del)"
     assert app.btn_clean.cget("text") == "Clear finished (0)"
     assert app.btn_clean.tooltip_obj.text == "Remove all finished downloads from the list"
     assert app.btn_start_all_queued.cget("text") == "Start all (0)"
     assert app.btn_start_all_queued.tooltip_obj.text == "Start all queued downloads"
-    assert app.btn_hamburger.tooltip_obj.text == "Left click: toggle sidebar, Right click: menu"
+    assert app.btn_hamburger.tooltip_obj.text == "Left click: toggle sidebar; right click: menu"
 
     # 2. Sidebar headers and items
     assert app.lbl_sec_pustaka.cget("text") == "LIBRARY"
@@ -107,7 +107,7 @@ def test_main_window_full_language_switching(tk_root):
     # 3. Storage card
     assert app.storage_card.lbl_title.cget("text") == "Saving to"
     assert app.storage_card.btn_open.cget("text") == "Open folder"
-    assert app.storage_card.btn_open.tooltip_obj.text == "Open Selected File Folder"
+    assert app.storage_card.btn_open.tooltip_obj.text == "Open selected file folder"
 
     # 4. Table headings & Transfer strip
     assert app.card_speed.lbl_title.cget("text") == "DOWNLOAD SPEED"
@@ -118,34 +118,34 @@ def test_main_window_full_language_switching(tk_root):
     assert app.tree.heading("speed", "text") == "Speed"
 
     # 5. Context menu & menubar commands
-    assert "Resume Download" in app.context_menu.entrycget(0, "label")
-    assert "Open File" in app.context_menu.entrycget(3, "label")
+    assert "Resume download" in app.context_menu.entrycget(0, "label")
+    assert "Open file" in app.context_menu.entrycget(3, "label")
 
     # 6. Tray menu if available
     if hasattr(app, "tray_menu_items") and app.tray_menu_items:
         labels = [item.text for item in app.tray_menu_items if hasattr(item, "text")]
         assert any("Open Just Press Download" in l for l in labels)
-        assert any("Resume All Downloads" in l for l in labels)
+        assert any("Resume all downloads" in l for l in labels)
 
     # 7. Tray notification strings
-    assert tr("tray_notify_minimized", lang="en") == "Application minimized to System Tray"
-    assert tr("tray_notify_minimized", lang="id") == "Aplikasi diminimalkan ke System Tray"
+    assert tr("tray_notify_minimized", lang="en") == "Application minimized to system tray"
+    assert tr("tray_notify_minimized", lang="id") == "Aplikasi diminimalkan ke baki sistem"
 
     mock_tray = MagicMock()
     app.tray_icon = mock_tray
     app.set_language("en")
     app.minimize_to_tray()
-    mock_tray.notify.assert_called_with("Application minimized to System Tray", "Just Press Download")
+    mock_tray.notify.assert_called_with("Application minimized to system tray", "Just Press Download")
 
     app.set_language("id")
     app.minimize_to_tray()
-    mock_tray.notify.assert_called_with("Aplikasi diminimalkan ke System Tray", "Just Press Download")
+    mock_tray.notify.assert_called_with("Aplikasi diminimalkan ke baki sistem", "Just Press Download")
 
     # Switch back to Indonesian
     app.set_language("id")
     assert app.lbl_page_title.cget("text") == "Semua unduhan"
     assert app.btn_add.cget("text") == "Tambah URL"
-    assert app.btn_add.tooltip_obj.text == "Tambah URL Baru (Ctrl+N)"
+    assert app.btn_add.tooltip_obj.text == "Tambah URL baru (Ctrl+N)"
     assert app.lbl_sec_pustaka.cget("text") == "PUSTAKA"
     assert app.lbl_sec_kategori.cget("text") == "KATEGORI"
     assert app.sidebar_items["in_progress"].raw_text == "Dalam proses"
@@ -176,8 +176,8 @@ def test_download_info_dialog_language(tk_root):
     assert "Music" in dlg.cat_cb["values"]
     assert "Compressed" in dlg.cat_cb["values"]
     assert dlg.cat_var.get() == "Compressed"
-    assert dlg.btn_add_cat.tooltip_obj.text == "Add New Category..."
-    assert dlg.btn_browse.tooltip_obj.text == "Select Save Folder..."
+    assert dlg.btn_add_cat.tooltip_obj.text == "Add new category..."
+    assert dlg.btn_browse.tooltip_obj.text == "Select save folder..."
     assert "Remember this folder for Compressed" in dlg.cb_remember.cget("text")
     dlg.top.destroy()
 
@@ -193,8 +193,8 @@ def test_download_info_dialog_language(tk_root):
     assert dlg2.top.title() == "Unduhan baru"
     assert "Musik" in dlg2.cat_cb["values"]
     assert "Terkompresi" in dlg2.cat_cb["values"] or "Berkas Terkompresi" in dlg2.cat_cb["values"]
-    assert dlg2.btn_add_cat.tooltip_obj.text == "Tambah Kategori Baru..."
-    assert dlg2.btn_browse.tooltip_obj.text == "Pilih Folder Penyimpanan..."
+    assert dlg2.btn_add_cat.tooltip_obj.text == "Tambah kategori baru..."
+    assert dlg2.btn_browse.tooltip_obj.text == "Pilih folder penyimpanan..."
     dlg2.top.destroy()
 
 
