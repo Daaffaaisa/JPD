@@ -6136,6 +6136,12 @@ class JPDApp:
     def _get_clean_title_with_ext(self, url: str, title: str, category: str) -> str:
         return sanitize_client_filename(title, url=url, category=category)
 
+    def _get_connection_preset(self) -> tuple[tuple[float, float], int, float]:
+        from jpd_core.engine import get_connection_preset
+
+        ct = self.settings.get_connection_type() if hasattr(self.settings, "get_connection_type") else "high"
+        return get_connection_preset(ct)
+
     def _check_file_security(self, filename: str, *, raw_filename: Optional[str] = None) -> tuple[bool, str]:
         """Evaluates two-tier file security warnings using single-source `jpd_core.security`."""
         is_susp, reason_code, params = evaluate_filename_security(filename, raw_filename=raw_filename)
@@ -6298,7 +6304,14 @@ class JPDApp:
                             pass
                     else:
                         try:
-                            pinfo = self.engine.probe_info(url, headers=req_headers)
+                            _p_to, _p_ret, _p_bo = self._get_connection_preset()
+                            pinfo = self.engine.probe_info(
+                                url,
+                                headers=req_headers,
+                                timeout=_p_to,
+                                max_retries=_p_ret,
+                                backoff_factor=_p_bo,
+                            )
                         except Exception:
                             pinfo = {}
 
@@ -9177,7 +9190,13 @@ class JPDApp:
                     pass
             else:
                 try:
-                    pinfo = self.engine.probe_info(url)
+                    _p_to, _p_ret, _p_bo = self._get_connection_preset()
+                    pinfo = self.engine.probe_info(
+                        url,
+                        timeout=_p_to,
+                        max_retries=_p_ret,
+                        backoff_factor=_p_bo,
+                    )
                 except Exception:
                     pinfo = {}
 
@@ -9418,12 +9437,7 @@ class JPDApp:
                     self._task_phases[task_id] = phase
 
         def _connection_preset_params() -> tuple[tuple[float, float], int, float]:
-            ct = settings.get_connection_type() if hasattr(settings, "get_connection_type") else "high"
-            if ct == "low":
-                return (15.0, 60.0), 8, 1.5
-            if ct == "medium":
-                return (10.0, 30.0), 5, 0.75
-            return (8.0, 15.0), 3, 0.3
+            return self._get_connection_preset()
 
         def worker():
             if prev_th is not None and prev_th is not threading.current_thread() and prev_th.is_alive():
@@ -9885,7 +9899,14 @@ class JPDApp:
                     if _live_dlg() is not None:
                         self._post_to_main(lambda: (d := _live_dlg()) and d.set_probing())
                     try:
-                        pinfo_init = self.engine.probe_info(task.url)
+                        _p_to, _p_ret, _p_bo = _connection_preset_params()
+                        pinfo_init = self.engine.probe_info(
+                            task.url,
+                            timeout=_p_to,
+                            max_retries=_p_ret,
+                            backoff_factor=_p_bo,
+                            stop_event=stop_event,
+                        )
                         if not _is_stale() and not stop_event.is_set():
                             self._apply_probe_info_to_task(task_id, pinfo_init)
                     except Exception:

@@ -318,6 +318,25 @@ def _safe_remove_file(path: Optional[str]) -> None:
         pass
 
 
+CONNECTION_PRESETS: dict[str, tuple[tuple[float, float], int, float]] = {
+    "high": ((8.0, 15.0), 3, 0.3),
+    "medium": ((10.0, 30.0), 5, 0.75),
+    "low": ((15.0, 60.0), 8, 1.5),
+}
+
+
+def get_connection_preset(conn_type: Any) -> tuple[tuple[float, float], int, float]:
+    """Single-source `connection_type` preset resolver (`((connect_s, read_s), max_retries, backoff_s)`).
+
+    Corrupt or unknown values always fall back cleanly to `"high"` (`(8s/15s), 3 retries, 0.3s backoff`).
+    """
+    if isinstance(conn_type, str):
+        key = conn_type.strip().lower()
+        if key in CONNECTION_PRESETS:
+            return CONNECTION_PRESETS[key]
+    return CONNECTION_PRESETS["high"]
+
+
 @dataclass
 class DownloadResult:
     success: bool
@@ -747,10 +766,13 @@ class DownloadEngine:
         self,
         url: str,
         headers: Optional[dict] = None,
-        timeout: tuple[float, float] = (5.0, 10.0),
+        timeout: tuple[float, float] = (8.0, 15.0),
         session: Optional[requests.Session] = None,
         allow_get_fallback: bool = True,
         allow_range_probe: bool = True,
+        max_retries: int = 0,
+        backoff_factor: float = 0.3,
+        stop_event: Optional[threading.Event] = None,
     ) -> dict:
         """Probes URL via HEAD + Range bytes=0-0 verification for size, tri-state Range support, validators, and redirects."""
         s = session or self.session
@@ -826,30 +848,75 @@ class DownloadEngine:
             }
 
         try:
+            retries_n = max(0, int(max_retries or 0))
+            bo_val = max(0.0, float(backoff_factor if backoff_factor is not None else 0.3))
+
+            def _sleep_interruptible(sec: float) -> bool:
+                if sec <= 0:
+                    return bool(stop_event and stop_event.is_set())
+                if stop_event is not None:
+                    return bool(stop_event.wait(sec))
+                time.sleep(sec)
+                return False
+
             def _do_req_with_ra(method: str, target_url: str, hdrs: dict, *, stream_flag: bool = False):
-                r = (
-                    s.head(target_url, headers=hdrs, allow_redirects=True, timeout=timeout)
-                    if method == "HEAD"
-                    else s.get(target_url, headers=hdrs, stream=stream_flag, allow_redirects=True, timeout=timeout)
-                )
-                for _ra_try in range(2):
-                    r_sc = int(getattr(r, "status_code", 0) or 0)
-                    if r_sc not in (429, 503):
-                        break
-                    ra_delay = _parse_retry_after(_hdr(r.headers, "Retry-After"), max_wait_s=11.0)
-                    if ra_delay is None:
-                        break
+                last_exc: Optional[BaseException] = None
+                last_resp = None
+                for attempt in range(retries_n + 1):
+                    if stop_event is not None and stop_event.is_set():
+                        raise DownloadAborted("Download stopped by user")
                     try:
-                        r.close()
-                    except Exception:
-                        pass
-                    time.sleep(ra_delay)
-                    r = (
-                        s.head(target_url, headers=hdrs, allow_redirects=True, timeout=timeout)
-                        if method == "HEAD"
-                        else s.get(target_url, headers=hdrs, stream=stream_flag, allow_redirects=True, timeout=timeout)
-                    )
-                return r
+                        r = (
+                            s.head(target_url, headers=hdrs, allow_redirects=True, timeout=timeout)
+                            if method == "HEAD"
+                            else s.get(target_url, headers=hdrs, stream=stream_flag, allow_redirects=True, timeout=timeout)
+                        )
+                    except requests.RequestException as exc:
+                        last_exc = exc
+                        if attempt < retries_n:
+                            wait_s = min(5.0, bo_val * (2 ** attempt))
+                            if _sleep_interruptible(wait_s):
+                                raise DownloadAborted("Download stopped by user") from exc
+                            continue
+                        raise
+
+                    r_sc = int(getattr(r, "status_code", 0) or 0)
+                    # Retry-After (429/503) even when max_retries==0 (legacy behavior up to 2 RA hops)
+                    if r_sc in (429, 503):
+                        ra_delay = _parse_retry_after(_hdr(r.headers, "Retry-After"), max_wait_s=11.0)
+                        if ra_delay is not None and (attempt < retries_n or (retries_n == 0 and attempt < 2)):
+                            try:
+                                r.close()
+                            except Exception:
+                                pass
+                            if _sleep_interruptible(ra_delay):
+                                raise DownloadAborted("Download stopped by user")
+                            if retries_n == 0:
+                                # Preserve 2-hop Retry-After even when caller left default max_retries=0
+                                r = (
+                                    s.head(target_url, headers=hdrs, allow_redirects=True, timeout=timeout)
+                                    if method == "HEAD"
+                                    else s.get(target_url, headers=hdrs, stream=stream_flag, allow_redirects=True, timeout=timeout)
+                                )
+                                return r
+                            continue
+                    if r_sc in (429, 500, 502, 503, 504) and attempt < retries_n:
+                        try:
+                            r.close()
+                        except Exception:
+                            pass
+                        wait_s = min(5.0, bo_val * (2 ** attempt))
+                        if _sleep_interruptible(wait_s):
+                            raise DownloadAborted("Download stopped by user")
+                        continue
+                    last_resp = r
+                    return r
+
+                if last_resp is not None:
+                    return last_resp
+                if last_exc is not None:
+                    raise last_exc
+                raise requests.RequestException("Probe failed")
 
             resp = _do_req_with_ra("HEAD", url, req_headers)
             meta: dict = {}
@@ -1008,9 +1075,24 @@ class DownloadEngine:
                 "error": scrub_secrets_from_log_text(exc),
             }
 
-    def probe(self, url: str, headers: Optional[dict] = None) -> tuple[int, bool]:
+    def probe(
+        self,
+        url: str,
+        headers: Optional[dict] = None,
+        timeout: tuple[float, float] = (8.0, 15.0),
+        max_retries: int = 0,
+        backoff_factor: float = 0.3,
+        stop_event: Optional[threading.Event] = None,
+    ) -> tuple[int, bool]:
         """Probes the remote URL for Content-Length and Range support."""
-        info = self.probe_info(url, headers=headers)
+        info = self.probe_info(
+            url,
+            headers=headers,
+            timeout=timeout,
+            max_retries=max_retries,
+            backoff_factor=backoff_factor,
+            stop_event=stop_event,
+        )
         return int(info.get("content_length", 0) or 0), bool(info.get("accept_ranges", False))
 
     @staticmethod
@@ -1621,6 +1703,9 @@ class DownloadEngine:
                     session=active_session,
                     allow_get_fallback=True,
                     allow_range_probe=not reuse_cached_range_ok,
+                    max_retries=max_retries,
+                    backoff_factor=backoff_factor,
+                    stop_event=stop_event,
                 )
                 if stop_event and stop_event.is_set():
                     return DownloadResult(
@@ -1654,6 +1739,9 @@ class DownloadEngine:
                         session=active_session,
                         allow_get_fallback=True,
                         allow_range_probe=True,
+                        max_retries=max_retries,
+                        backoff_factor=backoff_factor,
+                        stop_event=stop_event,
                     )
                     if not head_chk.get("ok") and int(head_chk.get("status_code", 0) or 0) in (401, 403, 410):
                         reason = "Resume failed, restarting: signed URL expired (403/410)"
@@ -1787,7 +1875,14 @@ class DownloadEngine:
                             total_size = int(known_size)
                             range_supported = True
                     else:
-                        total_size, range_supported = self.probe(url, headers=headers)
+                        total_size, range_supported = self.probe(
+                            url,
+                            headers=headers,
+                            timeout=timeout,
+                            max_retries=max_retries,
+                            backoff_factor=backoff_factor,
+                            stop_event=stop_event,
+                        )
                         final_url_val = url
                 elif known_size and known_size > 0 and not was_non_resumable and not has_saved_stream:
                     # Never assume range_supported=True solely from known_size > 0:
@@ -1822,6 +1917,9 @@ class DownloadEngine:
                         timeout=timeout,
                         session=active_session,
                         allow_range_probe=not reuse_stream_range_ok,
+                        max_retries=max_retries,
+                        backoff_factor=backoff_factor,
+                        stop_event=stop_event,
                     )
                     total_size = int(pinfo.get("content_length", 0) or 0)
                     enc_val = pinfo.get("content_encoding") or ""
@@ -1958,19 +2056,51 @@ class DownloadEngine:
                                 sh["If-Range"] = safe_ir
                         if headers:
                             sh.update(headers)
-                        logger.info(
-                            "HTTP GET %s [stream] Range=%s If-Range=%s",
-                            redact_url_for_log(target_url),
-                            sh.get("Range", "-"),
-                            sh.get("If-Range", "(none)"),
-                        )
-                        return active_session.get(
-                            target_url,
-                            headers=sh,
-                            stream=True,
-                            allow_redirects=True,
-                            timeout=timeout,
-                        )
+                        retries_n = max(0, int(max_retries or 0))
+                        bo_val = max(0.0, float(backoff_factor if backoff_factor is not None else 0.3))
+                        for attempt in range(retries_n + 1):
+                            if stop_event and stop_event.is_set():
+                                raise DownloadAborted("Download stopped by user")
+                            logger.info(
+                                "HTTP GET %s [stream] Range=%s If-Range=%s",
+                                redact_url_for_log(target_url),
+                                sh.get("Range", "-"),
+                                sh.get("If-Range", "(none)"),
+                            )
+                            try:
+                                r = active_session.get(
+                                    target_url,
+                                    headers=sh,
+                                    stream=True,
+                                    allow_redirects=True,
+                                    timeout=timeout,
+                                )
+                            except requests.RequestException as exc:
+                                if attempt < retries_n:
+                                    wait_s = min(5.0, bo_val * (2 ** attempt))
+                                    if stop_event is not None:
+                                        if stop_event.wait(wait_s):
+                                            raise DownloadAborted("Download stopped by user") from exc
+                                    else:
+                                        time.sleep(wait_s)
+                                    continue
+                                raise
+                            r_sc = int(getattr(r, "status_code", 0) or 0)
+                            if r_sc in (429, 500, 502, 503, 504) and attempt < retries_n:
+                                ra_s = _parse_retry_after(_hdr(r.headers, "Retry-After"), max_wait_s=11.0)
+                                try:
+                                    r.close()
+                                except Exception:
+                                    pass
+                                wait_s = ra_s if ra_s is not None else min(5.0, bo_val * (2 ** attempt))
+                                if stop_event is not None:
+                                    if stop_event.wait(wait_s):
+                                        raise DownloadAborted("Download stopped by user")
+                                else:
+                                    time.sleep(wait_s)
+                                continue
+                            return r
+                        raise requests.RequestException("Single-stream request failed")
 
                     resp = _open_stream_resp(active_url, existing_stream_bytes if resuming_stream else 0)
                     sc = int(getattr(resp, "status_code", 0) or 0)
@@ -2793,7 +2923,17 @@ class DownloadEngine:
                         redact_url_for_log(active_url),
                         redact_url_for_log(url),
                     )
-                    re_info = self.probe_info(url, headers=headers, timeout=timeout, session=active_session, allow_get_fallback=True, allow_range_probe=True)
+                    re_info = self.probe_info(
+                        url,
+                        headers=headers,
+                        timeout=timeout,
+                        session=active_session,
+                        allow_get_fallback=True,
+                        allow_range_probe=True,
+                        max_retries=max_retries,
+                        backoff_factor=backoff_factor,
+                        stop_event=stop_event,
+                    )
                     if re_info.get("ok"):
                         mismatch = _validate_resume_validators(
                             old_etag=etag_val,
@@ -2883,7 +3023,15 @@ class DownloadEngine:
                 emit_notice(restart_reason)
                 if progress_callback:
                     progress_callback(-1)
-                pinfo = self.probe_info(url, headers=headers, timeout=timeout, session=active_session)
+                pinfo = self.probe_info(
+                    url,
+                    headers=headers,
+                    timeout=timeout,
+                    session=active_session,
+                    max_retries=max_retries,
+                    backoff_factor=backoff_factor,
+                    stop_event=stop_event,
+                )
                 total_size = int(pinfo.get("content_length", 0) or 0)
                 range_supported = bool(pinfo.get("accept_ranges", False))
                 etag_val = pinfo.get("etag")
