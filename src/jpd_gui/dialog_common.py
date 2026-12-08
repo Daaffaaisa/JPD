@@ -25,13 +25,13 @@ def get_dpi_scale(widget: Any = None) -> float:
     return _theme_get_dpi_scale(widget)
 
 
-def resolve_own_process_foreground() -> bool:
+def resolve_own_process_foreground(*args: Any, **kwargs: Any) -> bool:
     """Delegates to `jpd_gui.dialogs._is_own_process_foreground` so test monkeypatches apply."""
     mod = sys.modules.get("jpd_gui.dialogs")
     fn = getattr(mod, "_is_own_process_foreground", None) if mod is not None else None
     if callable(fn) and fn is not _is_own_process_foreground:
-        return bool(fn())
-    return _is_own_process_foreground()
+        return bool(fn(*args, **kwargs))
+    return _is_own_process_foreground(*args, **kwargs)
 
 
 class DialogAction(str, Enum):
