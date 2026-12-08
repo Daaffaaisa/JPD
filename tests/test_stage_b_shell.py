@@ -240,3 +240,51 @@ def test_stage_b_contextual_toolbar_states_and_statusbar(gui_app):
     assert app.server.is_running is True
     assert app.lbl_status_ipc.cget("text") == f"IPC 127.0.0.1:{app._ipc_port}"
     assert app.lbl_status_ipc.cget("fg") == THEME["accent_glow"]
+
+
+def test_sidebar_transition_overlay_matches_live_title_speed_unit_and_folder_icon(gui_app):
+    """Transition overlay must match live 'All downloads' position, separate muted B/s unit font, and 14px HD folder icon."""
+    from jpd_gui.layout_metrics import SIDEBAR_WIDTH_COMPACT, SIDEBAR_WIDTH_EXPANDED
+
+    root, app = gui_app
+    root.geometry("1120x660+30+30")
+    root.update_idletasks()
+    root.update()
+
+    cont_top = app.paned.container.winfo_rooty()
+    live_title_cy = (app.lbl_page_title.winfo_rooty() - cont_top) + (app.lbl_page_title.winfo_height() // 2)
+
+    ov = app._transition_overlay
+    ok = ov.begin("compact", 0, SIDEBAR_WIDTH_EXPANDED, 1.0, False, SIDEBAR_WIDTH_COMPACT, True)
+    assert ok is True
+    try:
+        h = ov._rp_handles
+        c = ov.canvas
+        rx = SIDEBAR_WIDTH_EXPANDED + 16
+        # 1. 'All downloads' title coordinates match live lbl_page_title center & x offset
+        tx, ty = c.coords(h["page_title"])
+        assert int(round(tx)) == rx + 3
+        assert int(round(ty)) == live_title_cy
+
+        # 2. Speed number & unit are separate items with TransferStripPanel's exact fonts & muted unit fill
+        assert c.itemcget(h["strip_speed_num"], "text") == app.stat_bar._speed_num
+        assert c.itemcget(h["strip_speed_unit"], "text") == app.stat_bar._speed_unit
+        assert c.itemcget(h["strip_speed_num"], "fill") == THEME["text_primary"]
+        assert c.itemcget(h["strip_speed_unit"], "fill") == THEME["text_muted"]
+        assert c.itemcget(h["strip_speed_num"], "font") != c.itemcget(h["strip_speed_unit"], "font")
+
+        # 3. Compact transition frame renders HD 14px folder image (NOT raw emoji text)
+        ov.render(0, SIDEBAR_WIDTH_COMPACT, 1.0, True)
+        assert ov._photos.get("folder_ico") is not None
+        sb_texts = [
+            c.itemcget(cid, "text")
+            for cid in c.find_withtag("ov_sb")
+            if c.type(cid) == "text"
+        ]
+        assert "📁" not in sb_texts
+        sb_imgs = [
+            cid for cid in c.find_withtag("ov_sb") if c.type(cid) == "image"
+        ]
+        assert len(sb_imgs) >= 1
+    finally:
+        ov.hide()

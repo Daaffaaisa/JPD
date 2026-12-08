@@ -92,6 +92,7 @@ class _SidebarTransitionOverlay:
         self._fonts: dict[Any, tkfont.Font] = {}
         self._fit_cache: dict[tuple[Any, ...], str] = {}
         self._raw_measure: dict[tuple[str, Any], int] = {}
+        self._prefix_tables: dict[Any, Any] = {}
         self._base_ids: set[int] = set()
         self._rp_handles: dict[str, Any] = {}
         self._sb_built_sig: Optional[tuple[Any, ...]] = None
@@ -229,6 +230,15 @@ class _SidebarTransitionOverlay:
         tpad = app.table_container._calc_pad()
 
         eng = AmbientMeshEngine.get_shared()
+        folder_photo = None
+        try:
+            from PIL import ImageTk
+
+            pil_f = get_hd_icon_image("folder", size=14)
+            if pil_f is not None:
+                folder_photo = ImageTk.PhotoImage(pil_f, master=self.canvas)
+        except Exception:
+            folder_photo = None
         self._photos = {
             "mesh_hdr": eng.create_glass_backdrop(cw, hdr_h, pan_rx, pan_ry, GLASS_FILL_RGBA, master=self.canvas),
             "mesh_kpi": eng.create_glass_backdrop(cw, stat_h, pan_rx, pan_ry + hdr_h, GLASS_FILL_RGBA, master=self.canvas),
@@ -236,6 +246,7 @@ class _SidebarTransitionOverlay:
             "mesh_body": eng.create_glass_backdrop(cw, max(2, ch - tc_y), pan_rx, pan_ry + tc_y, TABLE_SURFACE_RGBA, master=self.canvas),
             "kpi_c": eng.get_corner_cutout_overlays(RADIUS_LG, THEME["bg_dark"], GLASS_BORDER_RGBA, True, False, self.canvas),
             "tbl_c": eng.get_corner_cutout_overlays(RADIUS_LG, THEME["bg_dark"], GLASS_BORDER_RGBA, True, False, self.canvas),
+            "folder_ico": folder_photo,
             "sb_tops": {},
             "empty_cards": {},
         }
@@ -308,6 +319,16 @@ class _SidebarTransitionOverlay:
         self._fit_cache.clear()
         self._raw_measure.clear()
         page_title = app.lbl_page_title.cget("text") if hasattr(app, "lbl_page_title") else tr("nav_all")
+        title_x_off = 3
+        title_cy = 20
+        try:
+            if hasattr(app, "lbl_page_title") and app.lbl_page_title.winfo_ismapped():
+                th_lbl = int(app.lbl_page_title.winfo_height() or 40)
+                ty_rel = int(app.lbl_page_title.winfo_rooty() - cont_top_y)
+                if 0 <= ty_rel <= hdr_h and th_lbl >= 12:
+                    title_cy = ty_rel + (th_lbl // 2)
+        except Exception:
+            pass
         self._snap = {
             "cw": cw,
             "ch": ch,
@@ -322,6 +343,8 @@ class _SidebarTransitionOverlay:
             "nav_bot_y": nav_bot_y,
             "sb_bot_y": sb_bot_y,
             "page_title": page_title,
+            "title_x_off": title_x_off,
+            "title_cy": title_cy,
             "nav_title": tr("sec_library"),
             "nav_title_fg": app.lbl_sec_pustaka.cget("fg") if hasattr(app, "lbl_sec_pustaka") else THEME["text_tertiary"],
             "sec_storage": tr("sec_saving_to"),
@@ -329,6 +352,7 @@ class _SidebarTransitionOverlay:
             "storage_btn": app.storage_card.btn_open.cget("text"),
             "nav_entries": nav_entries,
             "strip_info": strip_info,
+            "speed_history": list(getattr(app.stat_bar, "_history", [])[-60:]),
             "sb_col_w": sb_col_w,
             "start_sb_w": max(1, int(app.sidebar_frame.winfo_width() or SIDEBAR_WIDTH_EXPANDED)),
         }
@@ -482,7 +506,7 @@ class _SidebarTransitionOverlay:
             count = entry["count"]
 
             if compact_inner:
-                cx = (inner_w // 2) if inner_w <= 54 else 23
+                cx = inner_w // 2
                 px1 = inner_x + max(4, cx - 17)
                 px2 = inner_x + min(inner_w - 4, cx + 17)
             else:
@@ -500,7 +524,7 @@ class _SidebarTransitionOverlay:
                     self._draw_pill_outline(px1, ey + 2, px2, ey + eh - 2, RADIUS_BTN, hfill, hout, tags="ov_sb")
 
             if compact_inner:
-                icon_x = inner_x + ((inner_w // 2) if inner_w <= 54 else 23)
+                icon_x = inner_x + (inner_w // 2)
                 if icon_x < sb_right - 4:
                     icon_fg = THEME["accent_glow"] if is_active else THEME["text_secondary"]
                     if a is not None and is_active:
@@ -531,6 +555,7 @@ class _SidebarTransitionOverlay:
 
         # 3. Bottom Storage Block OR Compact Folder button
         sby = snap["sb_bot_y"]
+        folder_ico = self._photos.get("folder_ico")
         if compact_inner:
             if a is None or a > 0.03:
                 cx1, cy1 = inner_x + max(4, (inner_w - 34) // 2), sby + 20
@@ -538,7 +563,10 @@ class _SidebarTransitionOverlay:
                 brd = THEME["border"] if a is None else interpolate_color(fade_base, THEME["border"], a)
                 tfg = THEME["text_primary"] if a is None else interpolate_color(fade_base, THEME["text_primary"], a)
                 self._draw_pill_outline(cx1, cy1, cx1 + 34, cy1 + 34, 9, fill, brd, tags="ov_sb")
-                c.create_text(cx1 + 17, cy1 + 17, text="📁", fill=tfg, font=(FONT_DISPLAY, 11), anchor=tk.CENTER, tags="ov_sb")
+                if folder_ico is not None:
+                    c.create_image(cx1 + 17, cy1 + 17, image=folder_ico, anchor=tk.CENTER, tags="ov_sb")
+                else:
+                    c.create_text(cx1 + 17, cy1 + 17, text="📁", fill=tfg, font=(FONT_DISPLAY, 9), anchor=tk.CENTER, tags="ov_sb")
         else:
             if (a is None or a > 0.03) and inner_w >= 70:
                 cx1, cy1, cx2 = inner_x, sby, inner_x + inner_w
@@ -556,8 +584,18 @@ class _SidebarTransitionOverlay:
                         bbrd = THEME["glass_border"] if a is None else interpolate_color(fade_base, THEME["glass_border"], a)
                         btfg = THEME["text_primary"] if a is None else interpolate_color(fade_base, THEME["text_primary"], a)
                         self._draw_pill_outline(bx1, by1, bx2, by2, RADIUS_BTN, bfill, bbrd, tags="ov_sb")
-                        bdisp = self._fit_text(snap["storage_btn"], max(16, (bx2 - bx1) - 12), (FONT_FAMILY, 8, "bold"))
-                        c.create_text((bx1 + bx2) // 2, (by1 + by2) // 2, text=bdisp, fill=btfg, font=(FONT_FAMILY, 8, "bold"), anchor=tk.CENTER, tags="ov_sb")
+                        b_font = (FONT_FAMILY, 8, "bold")
+                        avail_btn_w = max(16, (bx2 - bx1) - (32 if folder_ico is not None else 12))
+                        bdisp = self._fit_text(snap["storage_btn"], avail_btn_w, b_font)
+                        if folder_ico is not None and (bx2 - bx1) >= 48:
+                            tw = self._font(b_font).measure(bdisp)
+                            total_bw = 14 + 6 + tw
+                            sx_btn = max(bx1 + 8, bx1 + ((bx2 - bx1) - total_bw) // 2)
+                            mid_by = (by1 + by2) // 2
+                            c.create_image(sx_btn + 7, mid_by, image=folder_ico, anchor=tk.CENTER, tags="ov_sb")
+                            c.create_text(sx_btn + 20, mid_by, text=bdisp, fill=btfg, font=b_font, anchor=tk.W, tags="ov_sb")
+                        else:
+                            c.create_text((bx1 + bx2) // 2, (by1 + by2) // 2, text=bdisp, fill=btfg, font=b_font, anchor=tk.CENTER, tags="ov_sb")
 
         if sb_right >= 24:
             self._draw_rounded_outline(sb_x, 0, sb_right, ch, "tbl_c", tags="ov_sb")
@@ -577,12 +615,28 @@ class _SidebarTransitionOverlay:
 
         h: dict[str, Any] = {
             "hdr_bg": c.create_rectangle(0, 0, cw, hdr_h, fill=gap_bg, outline="", tags="ov_rp"),
-            "page_title": c.create_text(0, 20, text=snap["page_title"], fill=THEME["text_primary"], font=(FONT_DISPLAY, 16, "bold"), anchor=tk.W, tags="ov_rp"),
+            "page_title": c.create_text(
+                snap["title_x_off"],
+                snap["title_cy"],
+                text=snap["page_title"],
+                fill=THEME["text_primary"],
+                font=(FONT_DISPLAY, 16, "bold"),
+                anchor=tk.W,
+                tags="ov_rp",
+            ),
             "strip_outline": self._create_rounded_outline(0, hdr_h, 100, hdr_h + stat_h, "kpi_c", "ov_rp"),
             "strip_speed_lbl": c.create_text(0, 0, text=st_info["speed_title"], fill=THEME["text_muted"], font=(FONT_DISPLAY, 8, "bold"), anchor=tk.W, tags="ov_rp"),
-            "strip_speed_num": c.create_text(0, 0, text=f"{st_info['speed_num']} {st_info['speed_unit']}", fill=THEME["text_primary"], font=(FONT_DISPLAY, 18, "bold"), anchor=tk.W, tags="ov_rp"),
-            "strip_run_lbl": c.create_text(0, 0, text=st_info["run_title"], fill=THEME["text_muted"], font=(FONT_DISPLAY, 8, "bold"), anchor=tk.E, tags="ov_rp"),
-            "strip_run_val": c.create_text(0, 0, text=st_info["run_val"], fill=THEME["text_primary"], font=(FONT_DISPLAY, 13, "bold"), anchor=tk.E, tags="ov_rp"),
+            "strip_speed_num": c.create_text(0, 0, text=st_info["speed_num"], fill=THEME["text_primary"], font=(FONT_DISPLAY, 20, "bold"), anchor=tk.W, tags="ov_rp"),
+            "strip_speed_unit": c.create_text(0, 0, text=st_info["speed_unit"], fill=THEME["text_muted"], font=(FONT_DISPLAY, 10, "bold"), anchor=tk.W, tags="ov_rp"),
+            "strip_spark_line": c.create_line(0, 0, 1, 0, fill="#2a5d73", width=2, smooth=True, state="hidden", tags="ov_rp"),
+            "strip_col_t": [
+                c.create_text(0, 0, text="", fill=THEME["text_muted"], font=(FONT_DISPLAY, 8, "bold"), anchor=tk.W, tags="ov_rp")
+                for _ in range(3)
+            ],
+            "strip_col_v": [
+                c.create_text(0, 0, text="", fill=THEME["text_primary"], font=(FONT_DISPLAY, 13, "bold"), anchor=tk.W, tags="ov_rp")
+                for _ in range(3)
+            ],
             "ctx_bg": c.create_rectangle(0, hdr_h + stat_h, cw, tc_y, fill=gap_bg, outline="", tags="ov_rp"),
             "tbl_ov_state": {},
             "tbl_outline": None,
@@ -603,16 +657,63 @@ class _SidebarTransitionOverlay:
         stat_h = snap["stat_h"]
         tpad = snap["tpad"]
         tc_y = snap["tc_y"]
+        st_info = snap["strip_info"]
 
-        # 1. Header + Single Transfer Strip + Contextual Gap
+        # 1. Header + Single Transfer Strip (exact TransferStripPanel._compute_layout parity) + Contextual Gap
+        title_sz = 14 if rw < 620 else 16
         c.coords(h["hdr_bg"], rx, 0, cw, hdr_h)
-        c.coords(h["page_title"], rx, max(16, hdr_h // 2 - 4))
+        c.coords(h["page_title"], rx + snap["title_x_off"], snap["title_cy"])
+        c.itemconfigure(h["page_title"], font=(FONT_DISPLAY, title_sz, "bold"))
         self._move_rounded_outline(h["strip_outline"], rx, hdr_h, rx + rw, hdr_h + stat_h)
-        smid_y = hdr_h + stat_h // 2
-        c.coords(h["strip_speed_lbl"], rx + 22, smid_y - 16)
-        c.coords(h["strip_speed_num"], rx + 22, smid_y + 10)
-        c.coords(h["strip_run_lbl"], rx + rw - 22, smid_y - 12)
-        c.coords(h["strip_run_val"], rx + rw - 22, smid_y + 10)
+
+        lay = self.app.stat_bar._compute_layout(rw, stat_h)
+        smid_y = hdr_h + (stat_h // 2)
+        st_dx, st_dy = lay["speed_title_pos"]
+        sn_dx, sn_dy = lay["speed_num_pos"]
+        su_dx, su_dy = lay["speed_unit_pos"]
+        c.coords(h["strip_speed_lbl"], rx + st_dx, smid_y + st_dy)
+        c.coords(h["strip_speed_num"], rx + sn_dx, smid_y + sn_dy)
+        c.itemconfigure(h["strip_speed_num"], text=st_info["speed_num"], font=lay["font_num"])
+        c.coords(h["strip_speed_unit"], rx + su_dx, smid_y + su_dy)
+        c.itemconfigure(h["strip_speed_unit"], text=st_info["speed_unit"], font=lay["font_unit"])
+
+        if lay["show_spark"] and lay["spark_w"] >= 180:
+            spark_h = max(36, stat_h - 32)
+            sx = rx + lay["spark_x1"]
+            sw_cur = lay["spark_w"]
+            sy = hdr_h + ((stat_h - spark_h) // 2) + 2
+            vals = snap.get("speed_history") or [0.0] * 60
+            if len(vals) < 2:
+                vals = [0.0, 0.0]
+            max_v = max(vals)
+            base_max = max(max_v * 1.15, 1024.0)
+            usable_h = max(4, spark_h - 9)
+            n_pts = len(vals)
+            pts_flat: list[float] = []
+            for i_s, v in enumerate(vals):
+                px = sx + 2 + (i_s / max(1, n_pts - 1)) * max(4, sw_cur - 4)
+                ratio = 0.0 if max_v <= 0.0 else min(1.0, max(0.0, float(v) / base_max))
+                py = sy + 6 + usable_h * (1.0 - ratio)
+                pts_flat.append(px)
+                pts_flat.append(py)
+            line_hex = THEME["accent_glow"] if max_v > 0 else "#2a5d73"
+            c.coords(h["strip_spark_line"], *pts_flat)
+            c.itemconfigure(h["strip_spark_line"], fill=line_hex, state="normal")
+        else:
+            c.itemconfigure(h["strip_spark_line"], state="hidden")
+
+        m_rows = lay["metric_rows"]
+        for idx in range(3):
+            if idx < len(m_rows):
+                xt, dyt, c_title, xv, dyv, c_val = m_rows[idx]
+                c.coords(h["strip_col_t"][idx], rx + xt, smid_y + dyt)
+                c.itemconfigure(h["strip_col_t"][idx], text=c_title, state="normal")
+                c.coords(h["strip_col_v"][idx], rx + xv, smid_y + dyv)
+                c.itemconfigure(h["strip_col_v"][idx], text=c_val, font=lay["font_mval"], state="normal")
+            else:
+                c.itemconfigure(h["strip_col_t"][idx], state="hidden")
+                c.itemconfigure(h["strip_col_v"][idx], state="hidden")
+
         c.coords(h["ctx_bg"], rx, hdr_h + stat_h, cw, tc_y)
 
         # 2. Single-source Table via GlassTableView.paint_overlay_table
