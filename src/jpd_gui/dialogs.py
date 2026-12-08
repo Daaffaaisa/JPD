@@ -12,7 +12,7 @@ Actual implementations live in dedicated single-responsibility modules:
 
 from __future__ import annotations
 
-from jpd_gui.i18n import format_size_id
+from jpd_gui.i18n import format_size_id, format_time_left
 from jpd_gui.theme import get_dpi_scale
 from jpd_gui.dialog_common import (
     DYNAMIC_ENDPOINT_EXTS,
@@ -64,5 +64,6 @@ __all__ = [
     "_validate_custom_ext",
     "format_file_security_warning",
     "format_size_id",
+    "format_time_left",
     "get_dpi_scale",
 ]
