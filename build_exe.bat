@@ -14,11 +14,9 @@ if exist "dist\*.exe" del /Q "dist\*.exe" >nul 2>&1
 set "PY_CMD=uv run python"
 if exist ".venv\Scripts\python.exe" set "PY_CMD=.venv\Scripts\python.exe"
 
-"%PY_CMD%" -m PyInstaller -y --noupx --noconsole --onedir --specpath "build" --manifest "packaging\windows\app.manifest" --version-file "packaging\windows\version_info.txt" --name "JustPressDownload" --icon "icon.ico" --add-data "icon.ico;." --add-data "icon.png;." --add-data "manifests\extension_allowlist.json;manifests" --paths "src" --hidden-import "PIL" --hidden-import "PIL.ImageTk" --hidden-import "requests" --hidden-import "yt_dlp" --hidden-import "pystray" --hidden-import "pystray._win32" --hidden-import "jpd_core.browser_ident" --hidden-import "jpd_core.extension_allowlist" --hidden-import "jpd_core.rules" --hidden-import "jpd_core.clipboard" --hidden-import "jpd_core.browser_registry" main_app.py
-if errorlevel 1 goto :build_failed
+"%PY_CMD%" -m PyInstaller -y --noupx --noconsole --onedir --manifest "packaging\windows\app.manifest" --version-file "packaging\windows\version_info.txt" --name "JustPressDownload" --icon "icon.ico" --add-data "icon.ico;." --add-data "icon.png;." --add-data "manifests\extension_allowlist.json;manifests" --paths "src" --hidden-import "PIL" --hidden-import "PIL.ImageTk" --hidden-import "requests" --hidden-import "yt_dlp" --hidden-import "pystray" --hidden-import "pystray._win32" --hidden-import "jpd_core.browser_ident" --hidden-import "jpd_core.extension_allowlist" --hidden-import "jpd_core.rules" --hidden-import "jpd_core.clipboard" --hidden-import "jpd_core.browser_registry" main_app.py || goto :build_failed
 
-"%PY_CMD%" -m PyInstaller -y --noupx --onedir --specpath "build" --manifest "packaging\windows\app.manifest" --version-file "packaging\windows\version_info_host.txt" --name "JustPressDownloadHost" --icon "icon.ico" --add-data "manifests\extension_allowlist.json;manifests" --paths "src" --hidden-import "jpd_core.browser_ident" --hidden-import "jpd_core.extension_allowlist" --hidden-import "jpd_core.rules" --hidden-import "jpd_core.security" --hidden-import "jpd_gui.settings" host_app.py
-if errorlevel 1 goto :build_failed
+"%PY_CMD%" -m PyInstaller -y --noupx --onedir --manifest "packaging\windows\app.manifest" --version-file "packaging\windows\version_info_host.txt" --name "JustPressDownloadHost" --icon "icon.ico" --add-data "manifests\extension_allowlist.json;manifests" --paths "src" --hidden-import "jpd_core.browser_ident" --hidden-import "jpd_core.extension_allowlist" --hidden-import "jpd_core.rules" --hidden-import "jpd_core.security" --hidden-import "jpd_gui.settings" host_app.py || goto :build_failed
 
 robocopy "dist\JustPressDownload\_internal" "_internal" /MIR /NFL /NDL /NJH /NJS /nc /ns /np >nul
 if errorlevel 8 goto :build_failed
@@ -37,6 +35,8 @@ copy /Y "icon.ico" "dist\JustPressDownload\_internal\icon.ico" >nul
 copy /Y "icon.png" "dist\JustPressDownload\_internal\icon.png" >nul
 copy /Y "icon.ico" "_internal\icon.ico" >nul
 copy /Y "icon.png" "_internal\icon.png" >nul
+if exist "JustPressDownload.spec" del /Q "JustPressDownload.spec" >nul 2>&1
+if exist "JustPressDownloadHost.spec" del /Q "JustPressDownloadHost.spec" >nul 2>&1
 
 echo.
 echo =================================================================
