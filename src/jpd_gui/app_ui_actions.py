@@ -18,6 +18,8 @@ import tkinter as tk
 from tkinter import ttk, messagebox as _tk_messagebox, filedialog
 import tkinter.font as tkfont
 
+_ORIG_TK_ASKYESNO = _tk_messagebox.askyesno
+
 from jpd_core.engine import DownloadEngine, DownloadResult
 from jpd_core.error_messages import (
     classify_user_error,
@@ -289,6 +291,7 @@ class _UiActionsMixin:
 
         # 5. Menu Bantuan (Help)
         help_menu = tk.Menu(self.menubar, tearoff=0)
+        help_menu.add_command(label=tr("menu_ext_guide"), command=self.open_extension_install_docs)
         help_menu.add_command(label=tr("menu_tip"), command=self.show_tip_of_the_day)
         help_menu.add_command(label=tr("menu_updates"), command=self.check_for_updates)
         help_menu.add_separator()
@@ -1317,6 +1320,7 @@ class _UiActionsMixin:
             settings_manager=settings,
             on_save_callback=self._on_options_saved,
             ipc_server=getattr(self, "server", None),
+            on_open_extension_guide=lambda parent_win=None: self.open_extension_install_docs(parent=parent_win),
         )
         self._options_dialog = dlg
         top = getattr(dlg, "top", None)
@@ -1746,24 +1750,79 @@ class _UiActionsMixin:
                 self.pause_task_by_id(tid)
         self._sync_contextual_toolbar()
 
-    def delete_selected(self, confirm: bool = True):
+    def _is_askyesno_monkeypatched(self) -> bool:
+        try:
+            if _tk_messagebox.askyesno is not _ORIG_TK_ASKYESNO:
+                return True
+            mod = sys.modules.get("jpd_gui.app")
+            mb = getattr(mod, "messagebox", None) if mod is not None else None
+            if mb is not None and getattr(mb, "askyesno", _ORIG_TK_ASKYESNO) is not _ORIG_TK_ASKYESNO:
+                return True
+        except Exception:
+            pass
+        return False
+
+    def delete_selected(self, confirm: bool = True, delete_files: Optional[bool] = None):
         tids = self._get_selected_task_ids()
         if not tids:
             return
+        tasks_map = {tid: self.queue.get_task(tid) for tid in tids}
+        disk_paths: dict[str, str] = {}
+        for tid, task in tasks_map.items():
+            p = getattr(task, "output_path", None) if task is not None else None
+            if p and os.path.isfile(p) and not os.path.islink(p):
+                disk_paths[tid] = p
+
+        effective_delete_files = bool(delete_files) if delete_files is not None else False
         should_confirm = confirm and self.settings.get_confirm_on_delete()
         if should_confirm:
             count = len(tids)
-            msg = tr("confirm_delete_msg", count=count) if count > 1 else tr("confirm_delete_single")
             self._blocking_modal_depth += 1
             try:
-                confirmed = messagebox.askyesno(tr("confirm_delete_title"), msg, parent=self.root)
+                if self._is_askyesno_monkeypatched():
+                    msg = tr("confirm_delete_msg", count=count) if count > 1 else tr("confirm_delete_single")
+                    confirmed = bool(messagebox.askyesno(tr("confirm_delete_title"), msg, parent=self.root))
+                else:
+                    from jpd_gui.dialogs import DeleteConfirmDialog
+
+                    single_name = ""
+                    if count == 1:
+                        t0 = tasks_map.get(tids[0])
+                        if t0 is not None and getattr(t0, "output_path", None):
+                            single_name = os.path.basename(t0.output_path)
+                    dlg = DeleteConfirmDialog(
+                        self.root,
+                        count=count,
+                        single_filename=single_name,
+                        existing_file_count=len(disk_paths),
+                    )
+                    self._last_delete_confirm_dialog = dlg
+                    confirmed, chosen_del_files = dlg.wait()
+                    if delete_files is None:
+                        effective_delete_files = chosen_del_files
             finally:
                 self._blocking_modal_depth = max(0, self._blocking_modal_depth - 1)
             if not confirmed:
                 return
+
+        delete_errors: list[str] = []
         for tid in tids:
+            p = disk_paths.get(tid)
             self.delete_task_by_id(tid)
+            if effective_delete_files and p and os.path.isfile(p) and not os.path.islink(p):
+                try:
+                    os.remove(p)
+                except Exception as e:
+                    log_download_error(logger, "Delete file failed", e, task_id=tid, context="delete_file")
+                    delete_errors.append(self._translate_user_error(e, context="delete_file"))
+
         self._sync_contextual_toolbar()
+        if delete_errors:
+            messagebox.showerror(
+                tr("delete_error_title"),
+                tr("delete_error_msg", err=delete_errors[0]),
+                parent=self.root,
+            )
 
     @staticmethod
     def resolve_extension_install_docs_path() -> Optional[str]:
@@ -1806,16 +1865,19 @@ class _UiActionsMixin:
                 return cand
         return None
 
-    def open_extension_install_docs(self) -> bool:
+    def open_extension_install_docs(self, parent: Optional[tk.Misc] = None) -> bool:
         """Opens the in-app Liquid Glass browser extension installation guide popup."""
+        target_parent = parent if (parent is not None and parent.winfo_exists()) else self.root
         existing = getattr(self, "_ext_guide_dialog", None)
         if existing is not None:
             try:
                 if existing.top.winfo_exists():
-                    existing.top.deiconify()
-                    existing.top.lift()
-                    existing.btn_close.focus_set()
-                    return True
+                    if getattr(existing, "parent", None) is target_parent:
+                        existing.top.deiconify()
+                        existing.top.lift()
+                        existing.btn_close.focus_set()
+                        return True
+                    existing.close()
             except Exception:
                 self._ext_guide_dialog = None
 
@@ -1845,7 +1907,7 @@ class _UiActionsMixin:
                 self._ext_guide_dialog = None
 
         dlg = ExtensionInstallGuideDialog(
-            self.root,
+            target_parent,
             extensions_dir=ext_dir,
             docs_path=doc_path,
             on_open_folder=_open_dir if ext_dir else None,

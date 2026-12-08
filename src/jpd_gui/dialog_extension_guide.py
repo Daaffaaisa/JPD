@@ -51,6 +51,7 @@ class ExtensionInstallGuideDialog:
         self.on_open_docs = on_open_docs
         self.on_close = on_close
         self._closed: bool = False
+        self._restore_parent_grab: bool = isinstance(self.parent, tk.Toplevel)
 
         try:
             setup_global_ttk_theme()
@@ -288,6 +289,8 @@ class ExtensionInstallGuideDialog:
         self.top.deiconify()
         try:
             self.top.lift()
+            if self._restore_parent_grab:
+                self.top.grab_set()
         except Exception:
             pass
         set_programmatic_focus(self.top, self.btn_close)
@@ -340,6 +343,11 @@ class ExtensionInstallGuideDialog:
         except Exception:
             pass
         try:
+            if self._restore_parent_grab:
+                self.top.grab_release()
+        except Exception:
+            pass
+        try:
             release_widget_tree_photos(self.top)
         except Exception:
             pass
@@ -348,6 +356,14 @@ class ExtensionInstallGuideDialog:
                 self.top.destroy()
         except Exception:
             pass
+        if self._restore_parent_grab and self.parent is not None:
+            try:
+                if self.parent.winfo_exists():
+                    self.parent.grab_set()
+                    self.parent.lift()
+                    self.parent.focus_set()
+            except Exception:
+                pass
         cb = self.on_close
         self.on_close = None
         if callable(cb):

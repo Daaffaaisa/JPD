@@ -1360,6 +1360,7 @@ _LAZY_DIALOG_NAMES = frozenset({
     "AddUrlDialog",
     "BrowserConflictConfirmDialog",
     "ClipboardConsentDialog",
+    "DeleteConfirmDialog",
     "DownloadCompleteDialog",
     "ExtensionInstallGuideDialog",
     "DownloadInfoDialog",

@@ -50,6 +50,10 @@ def __getattr__(name: str) -> Any:
         from jpd_gui.dialog_consent import ClipboardConsentDialog
         globals()[name] = ClipboardConsentDialog
         return ClipboardConsentDialog
+    if name == "DeleteConfirmDialog":
+        from jpd_gui.dialog_consent import DeleteConfirmDialog
+        globals()[name] = DeleteConfirmDialog
+        return DeleteConfirmDialog
     if name == "DownloadCompleteDialog":
         from jpd_gui.dialog_complete import DownloadCompleteDialog
         globals()[name] = DownloadCompleteDialog
@@ -77,6 +81,7 @@ __all__ = [
     "BrowserConflictConfirmDialog",
     "ClipboardConsentDialog",
     "DYNAMIC_ENDPOINT_EXTS",
+    "DeleteConfirmDialog",
     "DialogAction",
     "DownloadCompleteDialog",
     "DownloadInfoDialog",

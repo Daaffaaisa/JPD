@@ -129,10 +129,12 @@ class OptionsDialog:
         ipc_server: Optional[Any] = None,
         ipc_active: Optional[bool] = None,
         ipc_port: Optional[int] = None,
+        on_open_extension_guide: Optional[Callable[[Any], Any]] = None,
     ):
         self.parent = parent
         self.sm = settings_mgr or settings_manager or settings
         self.on_save_callback = on_save_callback
+        self.on_open_extension_guide = on_open_extension_guide
         self._ipc_server = ipc_server or getattr(parent, "_ipc_server", None)
         self._ipc_active_override = ipc_active
         self._ipc_port_override = ipc_port
@@ -507,6 +509,8 @@ class OptionsDialog:
         explicit_widgets.extend(self._tab_buttons.values())
         if getattr(self, "btn_use_this_app", None) is not None:
             explicit_widgets.append(self.btn_use_this_app)
+        if getattr(self, "btn_ext_guide", None) is not None:
+            explicit_widgets.append(self.btn_ext_guide)
         explicit_widgets.extend(self._browse_btns)
         explicit_widgets.extend(self._select_boxes)
         bind_modal_keyboard_focus_navigation(
@@ -731,6 +735,50 @@ class OptionsDialog:
             command=self._on_clipboard_switch_toggle,
         )
         self.sw_clipboard = getattr(clip_row, "_switch", None)
+
+        self._add_card_divider(card_browser.body, divider)
+        ext_guide_row = tk.Frame(card_browser.body, bg=card_bg, height=scale_px(38, scale=s))
+        ext_guide_row.pack(fill=tk.X)
+        ext_guide_row.pack_propagate(False)
+        eg_inner = tk.Frame(ext_guide_row, bg=card_bg)
+        eg_inner.pack(fill=tk.BOTH, expand=True, padx=scale_px(10, scale=s))
+        self.lbl_ext_guide_row = tk.Label(
+            eg_inner,
+            text=tr("opt_row_ext_guide"),
+            bg=card_bg,
+            fg=THEME["text_primary"],
+            font=dialog_font(12, scale=s),
+            anchor=tk.W,
+            justify=tk.LEFT,
+        )
+        self.lbl_ext_guide_row.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self.btn_ext_guide = RoundedButton(
+            eg_inner,
+            text=tr("opt_btn_ext_guide"),
+            command=self._on_open_extension_guide,
+            kind="ghost",
+            height=scale_px(26, scale=s),
+            radius=scale_px(8, scale=s),
+            padx=scale_px(10, scale=s),
+            specular=False,
+            hover_rgba=(86, 204, 242, 34),
+            fg_color=THEME["accent_glow"],
+            border_rgba=(86, 204, 242, 110),
+            font=dialog_font(11, weight="bold", scale=s),
+        )
+        self.btn_ext_guide.pack(side=tk.RIGHT, padx=(scale_px(6, scale=s), 0))
+
+    def _on_open_extension_guide(self):
+        if callable(self.on_open_extension_guide):
+            try:
+                self.on_open_extension_guide(self.top)
+                return
+            except TypeError:
+                self.on_open_extension_guide()
+                return
+        from jpd_gui.dialogs import ExtensionInstallGuideDialog
+
+        ExtensionInstallGuideDialog(self.top)
 
     def _current_browser_integration_dict(self) -> dict[str, bool]:
         return {k: bool(v.get()) for k, v in self._browser_vars.items()}
