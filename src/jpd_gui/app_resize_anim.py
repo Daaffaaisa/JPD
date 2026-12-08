@@ -45,14 +45,8 @@ from jpd_core.security import (
 )
 from jpd_scheduler.queue import DownloadQueue, DownloadTask, TaskStatus
 from jpd_server.server import LocalDownloadServer
-from jpd_gui.dialogs import (
-    AddUrlDialog,
-    DownloadInfoDialog,
-    DialogAction,
-    DownloadProgressDialog,
-    DownloadCompleteDialog as _DefaultDownloadCompleteDialog,
-    OptionsDialog,
-)
+import jpd_gui.dialogs as _dialogs
+from jpd_gui.dialogs import DialogAction
 from jpd_gui.settings import settings
 from jpd_gui.i18n import (
     tr,
@@ -194,18 +188,30 @@ class _AppMessageboxProxy:
         return getattr(mb if mb is not None else _tk_messagebox, name)
 
 
-class _AppCompleteDialogProxy:
-    """Delegates `DownloadCompleteDialog(...)` to `jpd_gui.app.DownloadCompleteDialog` so test patches apply."""
+class _LazyAppDialogProxy:
+    """Lazy-loads dialog classes via `jpd_gui.app` (preserving test patches) / `jpd_gui.dialogs` on first use."""
+
+    def __init__(self, dialog_name: str):
+        self._dialog_name = dialog_name
+
+    def _resolve(self) -> Any:
+        mod = sys.modules.get("jpd_gui.app")
+        cls = getattr(mod, self._dialog_name, None) if mod is not None else None
+        return cls if cls is not None else getattr(_dialogs, self._dialog_name)
 
     def __call__(self, *args: Any, **kwargs: Any):
-        mod = sys.modules.get("jpd_gui.app")
-        cls = getattr(mod, "DownloadCompleteDialog", None) if mod is not None else None
-        target = cls if cls is not None else _DefaultDownloadCompleteDialog
-        return target(*args, **kwargs)
+        return self._resolve()(*args, **kwargs)
+
+    def __getattr__(self, attr: str) -> Any:
+        return getattr(self._resolve(), attr)
 
 
 messagebox = _AppMessageboxProxy()
-DownloadCompleteDialog = _AppCompleteDialogProxy()
+AddUrlDialog = _LazyAppDialogProxy("AddUrlDialog")
+DownloadInfoDialog = _LazyAppDialogProxy("DownloadInfoDialog")
+DownloadProgressDialog = _LazyAppDialogProxy("DownloadProgressDialog")
+DownloadCompleteDialog = _LazyAppDialogProxy("DownloadCompleteDialog")
+OptionsDialog = _LazyAppDialogProxy("OptionsDialog")
 
 
 class _ResizeAnimationMixin:

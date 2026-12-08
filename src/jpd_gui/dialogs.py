@@ -12,6 +12,8 @@ Actual implementations live in dedicated single-responsibility modules:
 
 from __future__ import annotations
 
+from typing import Any
+
 from jpd_gui.i18n import format_size_id, format_time_left
 from jpd_gui.theme import get_dpi_scale
 from jpd_gui.dialog_common import (
@@ -32,13 +34,43 @@ from jpd_gui.dialog_common import (
     _validate_custom_ext,
     format_file_security_warning,
 )
-from jpd_gui.dialog_add_url import AddUrlDialog
-from jpd_gui.dialog_consent import BrowserConflictConfirmDialog, ClipboardConsentDialog
-from jpd_gui.dialog_complete import DownloadCompleteDialog
-from jpd_gui.dialog_extension_guide import ExtensionInstallGuideDialog
-from jpd_gui.dialog_info import DownloadInfoDialog
-from jpd_gui.dialog_progress import DownloadProgressDialog
-from jpd_gui.dialog_options import OptionsDialog
+
+
+def __getattr__(name: str) -> Any:
+    """Lazy-loads heavy dialog modules on first access (explicit imports keep PyInstaller static discovery intact)."""
+    if name == "AddUrlDialog":
+        from jpd_gui.dialog_add_url import AddUrlDialog
+        globals()[name] = AddUrlDialog
+        return AddUrlDialog
+    if name == "BrowserConflictConfirmDialog":
+        from jpd_gui.dialog_consent import BrowserConflictConfirmDialog
+        globals()[name] = BrowserConflictConfirmDialog
+        return BrowserConflictConfirmDialog
+    if name == "ClipboardConsentDialog":
+        from jpd_gui.dialog_consent import ClipboardConsentDialog
+        globals()[name] = ClipboardConsentDialog
+        return ClipboardConsentDialog
+    if name == "DownloadCompleteDialog":
+        from jpd_gui.dialog_complete import DownloadCompleteDialog
+        globals()[name] = DownloadCompleteDialog
+        return DownloadCompleteDialog
+    if name == "ExtensionInstallGuideDialog":
+        from jpd_gui.dialog_extension_guide import ExtensionInstallGuideDialog
+        globals()[name] = ExtensionInstallGuideDialog
+        return ExtensionInstallGuideDialog
+    if name == "DownloadInfoDialog":
+        from jpd_gui.dialog_info import DownloadInfoDialog
+        globals()[name] = DownloadInfoDialog
+        return DownloadInfoDialog
+    if name == "DownloadProgressDialog":
+        from jpd_gui.dialog_progress import DownloadProgressDialog
+        globals()[name] = DownloadProgressDialog
+        return DownloadProgressDialog
+    if name == "OptionsDialog":
+        from jpd_gui.dialog_options import OptionsDialog
+        globals()[name] = OptionsDialog
+        return OptionsDialog
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 __all__ = [
     "AddUrlDialog",

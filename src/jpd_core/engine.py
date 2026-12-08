@@ -1,19 +1,16 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
-from email.utils import parsedate_to_datetime
 import errno
 import hashlib
 import logging
 import os
 import re
 import shutil
+import sys
 import threading
 import time
 from typing import Any, Callable, Optional
 import urllib.parse
-
-import requests
-from requests.adapters import HTTPAdapter, Retry
 
 from jpd_core.error_messages import (
     ERR_DISK_FULL,
@@ -39,6 +36,26 @@ from jpd_core.security import (
 )
 
 logger = logging.getLogger(__name__)
+
+_REQUESTS_MOD: Any = None
+
+
+def _requests() -> Any:
+    """Lazy-imports `requests` (+ urllib3/ssl/charset_normalizer) on first actual HTTP use."""
+    global _REQUESTS_MOD
+    if _REQUESTS_MOD is None:
+        import requests as _req
+        _REQUESTS_MOD = _req
+    return _REQUESTS_MOD
+
+
+def __getattr__(name: str) -> Any:
+    if name == "requests":
+        return _requests()
+    if name in ("HTTPAdapter", "Retry"):
+        from requests.adapters import HTTPAdapter, Retry
+        return HTTPAdapter if name == "HTTPAdapter" else Retry
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 _COMPRESSED_ENCODINGS = frozenset({"gzip", "x-gzip", "deflate", "br", "zstd", "compress"})
 _ACTIVE_TARGET_WRITERS_LOCK = threading.Lock()
@@ -117,7 +134,9 @@ def _classify_network_error(
     """Maps mid-stream socket drops and server timeouts to clear canonical user-facing diagnostics."""
     msg = str(exc_or_msg or "")
     low = msg.lower()
-    is_timeout = isinstance(exc_or_msg, (requests.exceptions.Timeout, TimeoutError)) or any(
+    req_mod = sys.modules.get("requests")
+    timeout_types = (req_mod.exceptions.Timeout, TimeoutError) if req_mod is not None else (TimeoutError,)
+    is_timeout = isinstance(exc_or_msg, timeout_types) or any(
         tok in low for tok in ("timed out", "readtimeout", "connecttimeout")
     )
     if is_timeout:
@@ -125,15 +144,17 @@ def _classify_network_error(
             return "Server timed out (no response), resume available"
         return "Server timed out (no response)"
 
-    is_conn_closed = isinstance(
-        exc_or_msg,
+    conn_closed_types = (
         (
-            requests.exceptions.ChunkedEncodingError,
+            req_mod.exceptions.ChunkedEncodingError,
             ConnectionResetError,
             ConnectionAbortedError,
             BrokenPipeError,
-        ),
-    ) or any(
+        )
+        if req_mod is not None
+        else (ConnectionResetError, ConnectionAbortedError, BrokenPipeError)
+    )
+    is_conn_closed = isinstance(exc_or_msg, conn_closed_types) or any(
         tok in low
         for tok in (
             "incomplete part transfer",
@@ -238,6 +259,7 @@ def _parse_retry_after(header_val: Optional[str], max_wait_s: float = 10.0) -> O
     if re.fullmatch(r"\d+(?:\.\d+)?", raw):
         return max(0.05, min(max_wait_s, float(raw)))
     try:
+        from email.utils import parsedate_to_datetime
         dt = parsedate_to_datetime(raw)
         delay = dt.timestamp() - time.time()
         return max(0.05, min(max_wait_s, delay))
@@ -550,8 +572,10 @@ class DownloadEngine:
     MERGE_BUFFER_SIZE = 16 * 1024 * 1024  # 16 MB streaming merge buffer
     PROBE_FRESH_TTL_S = 60.0  # Freshness window (seconds) before re-verifying Range support
 
-    def _create_session(self) -> requests.Session:
-        s = requests.Session()
+    def _create_session(self) -> Any:
+        req = _requests()
+        from requests.adapters import HTTPAdapter, Retry
+        s = req.Session()
         adapter = HTTPAdapter(
             pool_connections=32,
             pool_maxsize=32,
@@ -579,17 +603,28 @@ class DownloadEngine:
         })
         return s
 
-    def __init__(self, session: Optional[requests.Session] = None):
-        self.session = session or self._create_session()
+    def __init__(self, session: Optional[Any] = None):
+        self._session: Optional[Any] = session
+
+    @property
+    def session(self) -> Any:
+        if self._session is None:
+            self._session = self._create_session()
+        return self._session
+
+    @session.setter
+    def session(self, value: Optional[Any]) -> None:
+        self._session = value
 
     def close(self) -> None:
         """Closes the engine's pooled HTTP session deterministically to avoid socket/handle leaks."""
-        sess = getattr(self, "session", None)
+        sess = getattr(self, "_session", None)
         if sess is not None:
             try:
                 sess.close()
             except Exception:
                 pass
+            self._session = None
 
     def get_filename(self, url: str) -> str:
         """Determines proper filename from Content-Disposition, URL path, query params, or MIME type."""
@@ -915,7 +950,7 @@ class DownloadEngine:
                             if method == "HEAD"
                             else s.get(target_url, headers=hdrs, stream=stream_flag, allow_redirects=True, timeout=timeout)
                         )
-                    except requests.RequestException as exc:
+                    except _requests().RequestException as exc:
                         last_exc = exc
                         if attempt < retries_n:
                             wait_s = min(5.0, bo_val * (2 ** attempt))
@@ -960,7 +995,7 @@ class DownloadEngine:
                     return last_resp
                 if last_exc is not None:
                     raise last_exc
-                raise requests.RequestException("Probe failed")
+                raise _requests().RequestException("Probe failed")
 
             resp = _do_req_with_ra("HEAD", url, req_headers)
             meta: dict = {}
@@ -1361,14 +1396,14 @@ class DownloadEngine:
                     if ra_s is not None and attempt < max_retries and (allow_long_retry_after or ra_s < 2.0):
                         retry_delay_override = ra_s
                         logger.warning("HTTP %s with Retry-After=%.2fs on %s", sc, ra_s, redact_url_for_log(url))
-                        raise requests.exceptions.HTTPError(f"HTTP {sc} rate limited", response=resp)
+                        raise _requests().exceptions.HTTPError(f"HTTP {sc} rate limited", response=resp)
                     resp.raise_for_status()
 
                 resp.raise_for_status()
 
                 if sc == 206:
                     parsed_cr = _parse_content_range(resp_cr)
-                    if isinstance(resp, requests.Response) and parsed_cr is None:
+                    if isinstance(resp, _requests().Response) and parsed_cr is None:
                         if abort_attempt_event is not None:
                             abort_attempt_event.set()
                         raise Non206RangeResponseError("Server returned 206 without valid Content-Range")
@@ -1502,7 +1537,7 @@ class DownloadEngine:
                 if (stop_event and stop_event.is_set()) or (abort_attempt_event and abort_attempt_event.is_set()):
                     return cur_written
                 if part_len > 0 and cur_written < part_len:
-                    raise requests.exceptions.ChunkedEncodingError(
+                    raise _requests().exceptions.ChunkedEncodingError(
                         f"Incomplete part transfer ({cur_written}/{part_len} bytes)"
                     )
                 return cur_written
@@ -1517,7 +1552,7 @@ class DownloadEngine:
                 UnsafePathError,
             ):
                 raise
-            except requests.exceptions.HTTPError as exc:
+            except _requests().exceptions.HTTPError as exc:
                 status_c = getattr(getattr(exc, "response", None), "status_code", 0) or 0
                 if status_c in (401, 403, 404, 410):
                     raise
@@ -1936,7 +1971,7 @@ class DownloadEngine:
                 if probe_overridden:
                     if known_size and known_size > 0 and not was_non_resumable and not has_saved_stream:
                         # Subclass/unit-mock overrode probe(); still verify lightweight Range when session is real
-                        if isinstance(active_session, requests.Session):
+                        if isinstance(active_session, _requests().Session):
                             vinfo = self.verify_range_lightweight(
                                 final_url_val or url,
                                 headers=headers,
@@ -2158,7 +2193,7 @@ class DownloadEngine:
                                     allow_redirects=True,
                                     timeout=timeout,
                                 )
-                            except requests.RequestException as exc:
+                            except _requests().RequestException as exc:
                                 if attempt < retries_n:
                                     wait_s = min(5.0, bo_val * (2 ** attempt))
                                     if stop_event is not None:
@@ -2187,7 +2222,7 @@ class DownloadEngine:
                                     time.sleep(wait_s)
                                 continue
                             return r
-                        raise requests.RequestException("Single-stream request failed")
+                        raise _requests().RequestException("Single-stream request failed")
 
                     resp = _open_stream_resp(active_url, existing_stream_bytes if resuming_stream else 0)
                     sc = int(getattr(resp, "status_code", 0) or 0)
@@ -2424,7 +2459,7 @@ class DownloadEngine:
                             )
 
                         if (not compressed) and stream_total > 0 and downloaded != stream_total:
-                            raise requests.exceptions.ChunkedEncodingError(
+                            raise _requests().exceptions.ChunkedEncodingError(
                                 f"Incomplete stream ({downloaded}/{stream_total} bytes)"
                             )
 
@@ -2858,7 +2893,7 @@ class DownloadEngine:
                             _record_part_failure(ex, "disk_full")
                         except UnsafePathError as ex:
                             _record_part_failure(ex, "unsafe_path")
-                        except requests.exceptions.HTTPError as ex:
+                        except _requests().exceptions.HTTPError as ex:
                             sc = getattr(getattr(ex, "response", None), "status_code", 0) or 0
                             if sc in (401, 403, 410):
                                 _record_part_failure(ex, "signed_expired")

@@ -535,12 +535,15 @@ class GlassTableView(tk.Frame):
             if self._selected_ids == {row_id}:
                 self._selected_ids.clear()
                 self._anchor_id = None
+                self._last_toggle_deselect_id = row_id
             else:
                 self._selected_ids = {row_id}
                 self._anchor_id = row_id
+                self._last_toggle_deselect_id = None
         else:
             self._selected_ids.clear()
             self._anchor_id = None
+            self._last_toggle_deselect_id = None
         self._schedule_coalesced_render()
         self._trigger_custom_binding("<<TreeviewSelect>>", event)
 

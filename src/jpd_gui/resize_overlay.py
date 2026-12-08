@@ -767,11 +767,7 @@ class _WindowResizeOverlay:
         if not reuse_rim:
             from PIL import ImageTk
 
-            tinted_tbl = eng._get_tinted_mesh(TABLE_SURFACE_RGBA)
-            cx2 = min(mw, rim_x_src + rim_alloc_w)
-            crop = tinted_tbl.crop((rim_x_src, rim_y_src, cx2, min(mh, rim_y_src + tpad)))
-            if crop.size != (rim_alloc_w, tpad):
-                crop = crop.resize((rim_alloc_w, tpad))
+            crop = eng.crop_tinted_mesh(TABLE_SURFACE_RGBA, rim_x_src, rim_y_src, rim_alloc_w, tpad)
             rim_ph = ImageTk.PhotoImage(crop, master=self.canvas)
             self._photos["m_tbl_rim"] = rim_ph
             self._bg_caps["tbl_rim"] = (rim_alloc_w, tpad, rim_x_src, rim_y_src, rim_qrx, opaque, TABLE_SURFACE_RGBA)
@@ -1555,7 +1551,7 @@ class _WindowResizeOverlay:
 
                     sp_im = base_pil_entry.resize((sw_cur, spark_h), Image.Resampling.BILINEAR)
                     if can_rgb_comp:
-                        comp_s = eng_s._get_tinted_mesh(GLASS_FILL_RGBA).crop((bg_mx, bg_my, bg_mx + sw_cur, bg_my + spark_h))
+                        comp_s = eng_s.crop_tinted_mesh(GLASS_FILL_RGBA, bg_mx, bg_my, sw_cur, spark_h)
                         comp_s.paste(sp_im, (0, 0), sp_im)
                         sp_im = comp_s
                     sp_ph = ImageTk.PhotoImage(sp_im, master=self.canvas)
@@ -1568,7 +1564,7 @@ class _WindowResizeOverlay:
                             from PIL import Image, ImageTk
 
                             sp_im = sp_raw if sp_raw.size == (sw_cur, spark_h) else sp_raw.resize((sw_cur, spark_h), Image.Resampling.BILINEAR)
-                            comp_s = eng_s._get_tinted_mesh(GLASS_FILL_RGBA).crop((bg_mx, bg_my, bg_mx + sw_cur, bg_my + spark_h))
+                            comp_s = eng_s.crop_tinted_mesh(GLASS_FILL_RGBA, bg_mx, bg_my, sw_cur, spark_h)
                             comp_s.paste(sp_im, (0, 0), sp_im)
                             sp_ph = ImageTk.PhotoImage(comp_s, master=self.canvas)
                 if sp_ph is not None:

@@ -16,7 +16,7 @@ import logging
 import os
 import re
 import socket
-import ssl
+import sys
 from typing import Any, Optional
 
 from jpd_core.security import (
@@ -275,7 +275,8 @@ def classify_user_error(
                 return ERR_INVALID_URL
             if cname == "InsufficientDiskSpaceError":
                 return ERR_DISK_FULL
-            if isinstance(cur, ssl.SSLError) or cname in (
+            _ssl_mod = sys.modules.get("ssl")
+            if (_ssl_mod is not None and isinstance(cur, _ssl_mod.SSLError)) or cname in (
                 "SSLError",
                 "SSLCertVerificationError",
                 "CertificateError",

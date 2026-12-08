@@ -45,14 +45,8 @@ from jpd_core.security import (
 )
 from jpd_scheduler.queue import DownloadQueue, DownloadTask, TaskStatus
 from jpd_server.server import LocalDownloadServer
-from jpd_gui.dialogs import (
-    AddUrlDialog,
-    DownloadInfoDialog,
-    DialogAction,
-    DownloadProgressDialog,
-    DownloadCompleteDialog as _DefaultDownloadCompleteDialog,
-    OptionsDialog,
-)
+import jpd_gui.dialogs as _dialogs
+from jpd_gui.dialogs import DialogAction
 from jpd_gui.settings import settings
 from jpd_gui.i18n import (
     tr,
@@ -190,18 +184,30 @@ class _AppMessageboxProxy:
         return getattr(mb if mb is not None else _tk_messagebox, name)
 
 
-class _AppCompleteDialogProxy:
-    """Delegates `DownloadCompleteDialog(...)` to `jpd_gui.app.DownloadCompleteDialog` so test patches apply."""
+class _LazyAppDialogProxy:
+    """Lazy-loads dialog classes via `jpd_gui.app` (preserving test patches) / `jpd_gui.dialogs` on first use."""
+
+    def __init__(self, dialog_name: str):
+        self._dialog_name = dialog_name
+
+    def _resolve(self) -> Any:
+        mod = sys.modules.get("jpd_gui.app")
+        cls = getattr(mod, self._dialog_name, None) if mod is not None else None
+        return cls if cls is not None else getattr(_dialogs, self._dialog_name)
 
     def __call__(self, *args: Any, **kwargs: Any):
-        mod = sys.modules.get("jpd_gui.app")
-        cls = getattr(mod, "DownloadCompleteDialog", None) if mod is not None else None
-        target = cls if cls is not None else _DefaultDownloadCompleteDialog
-        return target(*args, **kwargs)
+        return self._resolve()(*args, **kwargs)
+
+    def __getattr__(self, attr: str) -> Any:
+        return getattr(self._resolve(), attr)
 
 
 messagebox = _AppMessageboxProxy()
-DownloadCompleteDialog = _AppCompleteDialogProxy()
+AddUrlDialog = _LazyAppDialogProxy("AddUrlDialog")
+DownloadInfoDialog = _LazyAppDialogProxy("DownloadInfoDialog")
+DownloadProgressDialog = _LazyAppDialogProxy("DownloadProgressDialog")
+DownloadCompleteDialog = _LazyAppDialogProxy("DownloadCompleteDialog")
+OptionsDialog = _LazyAppDialogProxy("OptionsDialog")
 
 
 class _ClipboardTrayMixin:
@@ -442,8 +448,9 @@ class _ClipboardTrayMixin:
             return
         try:
             import pystray
-            from PIL import Image
+            from PIL import Image, IcoImagePlugin  # noqa: F401 - register ICO codec without full Image.init() (avoids loading 8MB _avif/_webp)
 
+            Image.preinit()
             png_p = get_app_png_path() or os.path.abspath("icon.png")
             if os.path.exists(png_p):
                 with Image.open(png_p) as _tray_im:
@@ -530,7 +537,7 @@ class _ClipboardTrayMixin:
             pass
 
     def _trim_memory_if_idle(self):
-        """Releases cyclic Python objects via GC when in tray or idle."""
+        """Releases redundant PIL bitmap caches and cyclic Python objects via GC when in tray or idle."""
         try:
             if hasattr(self, "queue"):
                 active = any(
@@ -539,6 +546,19 @@ class _ClipboardTrayMixin:
                 )
                 if active:
                     return
+
+            aggressive = bool(getattr(self, "_minimized_to_tray", False))
+            try:
+                AmbientMeshEngine.get_shared().trim_caches(aggressive=aggressive)
+            except Exception:
+                pass
+            if aggressive:
+                ov_r = getattr(self, "_resize_overlay", None)
+                if ov_r is not None and not getattr(ov_r, "active", False):
+                    try:
+                        ov_r._rim_masters.clear()
+                    except Exception:
+                        pass
 
             import gc
             gc.collect()

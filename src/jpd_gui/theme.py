@@ -2453,6 +2453,8 @@ class AmbientMeshEngine:
         self.height = height
         self._mesh_img: Optional[Any] = None
         self._mesh_img_opaque: Optional[bool] = None
+        self._mesh_half_img: Optional[Any] = None
+        self._mesh_half_opaque: Optional[bool] = None
         self._mesh_photo: Optional[Any] = None
         self._mesh_photo_opaque: Optional[bool] = None
         self._anim_id: Optional[str] = None
@@ -2466,6 +2468,7 @@ class AmbientMeshEngine:
         self._panel_template_cache: dict[tuple[Any, ...], Any] = {}
         self._corner_cutout_cache: dict[tuple[Any, ...], Any] = {}
         self._tinted_mesh_cache: dict[tuple[Any, ...], Any] = {}
+        self._tinted_mesh_half_cache: dict[tuple[Any, ...], Any] = {}
         self._panel_img_cache: "OrderedDict[tuple[Any, ...], Any]" = OrderedDict()
         self._backdrop_img_cache: "OrderedDict[tuple[Any, ...], Any]" = OrderedDict()
 
@@ -2479,25 +2482,47 @@ class AmbientMeshEngine:
         """Clears cached mesh/panel bitmaps (e.g. when opaque_mode changes)."""
         self._mesh_img = None
         self._mesh_img_opaque = None
+        self._mesh_half_img = None
+        self._mesh_half_opaque = None
         self._mesh_photo = None
         self._mesh_photo_opaque = None
         self._tinted_mesh_cache.clear()
+        self._tinted_mesh_half_cache.clear()
         self._panel_img_cache.clear()
         self._backdrop_img_cache.clear()
         self._corner_cutout_cache.clear()
 
-    def get_mesh_image(self) -> Any:
+    def trim_caches(self, aggressive: bool = False) -> None:
+        """Releases redundant PIL caches when idle or minimized to tray.
+        Visible Tk widgets retain their own PhotoImage objects, so trimming causes zero visual glitch.
+        """
+        self._panel_img_cache.clear()
+        self._backdrop_img_cache.clear()
+        self._corner_cutout_cache.clear()
+        self._tinted_mesh_cache.clear()
+        self._mesh_img = None
+        self._mesh_img_opaque = None
+        if aggressive:
+            self._mesh_half_img = None
+            self._mesh_half_opaque = None
+            self._mesh_photo = None
+            self._mesh_photo_opaque = None
+            self._tinted_mesh_half_cache.clear()
+            self._panel_template_cache.clear()
+            self._corner_mask_cache.clear()
+
+    def _get_mesh_half_image(self) -> Any:
         opaque = is_opaque_mode()
-        if self._mesh_img is None or self._mesh_img_opaque != opaque:
+        if self._mesh_half_img is None or self._mesh_half_opaque != opaque:
             from PIL import Image, ImageDraw, ImageFilter
             w, h = self.width, self.height
-            if opaque:
-                self._mesh_img = Image.new("RGB", (w, h), THEME["bg_dark"])
-                self._mesh_img_opaque = True
-                return self._mesh_img
-
-            # Render orbs with explicit alpha compositing at half resolution then bilinear upscale.
             sw, sh = max(320, w // 2), max(240, h // 2)
+            if opaque:
+                self._mesh_half_img = Image.new("RGB", (sw, sh), THEME["bg_dark"])
+                self._mesh_half_opaque = True
+                return self._mesh_half_img
+
+            # Render orbs with explicit alpha compositing at half resolution (640x400 = 0.73 MB vs 2.93 MB).
             base = Image.new("RGBA", (sw, sh), (10, 13, 20, 255))
 
             def _add_orb(box: list[int], rgba: tuple[int, int, int, int], blur_r: int):
@@ -2526,7 +2551,21 @@ class AmbientMeshEngine:
                 blur_r=62,
             )
 
-            self._mesh_img = base.convert("RGB").resize((w, h), Image.Resampling.BILINEAR)
+            self._mesh_half_img = base.convert("RGB")
+            self._mesh_half_opaque = False
+        return self._mesh_half_img
+
+    def get_mesh_image(self) -> Any:
+        opaque = is_opaque_mode()
+        if self._mesh_img is None or self._mesh_img_opaque != opaque:
+            from PIL import Image
+            w, h = self.width, self.height
+            if opaque:
+                self._mesh_img = Image.new("RGB", (w, h), THEME["bg_dark"])
+                self._mesh_img_opaque = True
+                return self._mesh_img
+            half = self._get_mesh_half_image()
+            self._mesh_img = half.resize((w, h), Image.Resampling.BILINEAR)
             self._mesh_img_opaque = False
         return self._mesh_img
 
@@ -2713,7 +2752,7 @@ class AmbientMeshEngine:
             out.paste(glass, mask=glass.getchannel("A"))
             glass = out
         self._panel_img_cache[cache_key] = glass
-        while len(self._panel_img_cache) > 72:
+        while len(self._panel_img_cache) > 16:
             self._panel_img_cache.popitem(last=False)
         return glass
 
@@ -2751,17 +2790,7 @@ class AmbientMeshEngine:
             self._panel_img_cache.move_to_end(cache_key)
             return cached_img
 
-        tinted = self._get_tinted_mesh(tint_rgba)
-        mw, mh = tinted.size
-        cx1 = max(0, min(mw - min(w, mw), qrx))
-        cy1 = max(0, min(mh - min(h, mh), qry))
-        cx2 = min(mw, cx1 + w)
-        cy2 = min(mh, cy1 + h)
-        glass = tinted.crop((cx1, cy1, cx2, cy2))
-        if glass.size != (w, h):
-            glass = glass.resize((w, h), Image.Resampling.BILINEAR)
-        else:
-            glass = glass.copy()
+        glass = self.crop_tinted_mesh(tint_rgba, qrx, qry, w, h)
 
         if fast:
             # Lightweight 1x rounded silhouette + hairline border (~1-3ms)
@@ -2987,6 +3016,73 @@ class AmbientMeshEngine:
         out.paste(base_pil.crop((base_w - edge, 0, base_w, h)), (left_w, 0))
         return ImageTk.PhotoImage(out, master=master)
 
+    def _get_tinted_mesh_half(self, tint_rgba: tuple[int, int, int, int]) -> Any:
+        """Half-resolution tinted ambient mesh (640x400 = 0.73 MB vs 2.93 MB full-res).
+        Because the base mesh is already rendered at half-res with Gaussian blur (r=62..72),
+        cropping & bilinear-upscaling from half-res is visually identical at 1/4 RAM.
+        """
+        opaque = is_opaque_mode()
+        sw, sh = max(320, self.width // 2), max(240, self.height // 2)
+        cache_key = (tint_rgba, sw, sh, opaque)
+        cached = self._tinted_mesh_half_cache.get(cache_key)
+        if cached is None:
+            from PIL import Image
+            if opaque:
+                if tint_rgba == TABLE_SURFACE_RGBA:
+                    fill_col = (12, 16, 25)
+                elif tint_rgba == GLASS_FILL_RGBA:
+                    fill_col = (18, 23, 34)
+                elif tint_rgba == SUNKEN_SURFACE_RGBA:
+                    fill_col = (8, 11, 17)
+                else:
+                    base = Image.new("RGBA", (sw, sh), (10, 13, 20, 255))
+                    tint = Image.new("RGBA", base.size, tint_rgba)
+                    cached = Image.alpha_composite(base, tint).convert("RGB")
+                    while len(self._tinted_mesh_half_cache) >= 6:
+                        self._tinted_mesh_half_cache.pop(next(iter(self._tinted_mesh_half_cache)))
+                    self._tinted_mesh_half_cache[cache_key] = cached
+                    return cached
+                cached = Image.new("RGB", (sw, sh), fill_col)
+            else:
+                mesh = self._get_mesh_half_image().convert("RGBA")
+                if mesh.size != (sw, sh):
+                    mesh = mesh.resize((sw, sh), Image.Resampling.BILINEAR)
+                tint = Image.new("RGBA", mesh.size, tint_rgba)
+                cached = Image.alpha_composite(mesh, tint).convert("RGB")
+            while len(self._tinted_mesh_half_cache) >= 6:
+                self._tinted_mesh_half_cache.pop(next(iter(self._tinted_mesh_half_cache)))
+            self._tinted_mesh_half_cache[cache_key] = cached
+        return cached
+
+    def crop_tinted_mesh(
+        self,
+        tint_rgba: tuple[int, int, int, int],
+        x: int,
+        y: int,
+        w: int,
+        h: int,
+    ) -> Any:
+        """Crops a logical (x, y, w, h) region in (self.width, self.height) coordinates from
+        the half-res tinted mesh and scales smoothly to (w, h) RGB."""
+        from PIL import Image
+
+        w = max(2, int(w))
+        h = max(2, int(h))
+        tinted_half = self._get_tinted_mesh_half(tint_rgba)
+        mw, mh = self.width, self.height
+        sw, sh = tinted_half.size
+        cx1 = max(0, min(mw - min(w, mw), int(x)))
+        cy1 = max(0, min(mh - min(h, mh), int(y)))
+        cx2 = min(mw, cx1 + w)
+        cy2 = min(mh, cy1 + h)
+        sx = sw / float(max(1, mw))
+        sy = sh / float(max(1, mh))
+        bx1 = cx1 * sx
+        by1 = cy1 * sy
+        bx2 = max(bx1 + 1.0, cx2 * sx)
+        by2 = max(by1 + 1.0, cy2 * sy)
+        return tinted_half.resize((w, h), Image.Resampling.BILINEAR, box=(bx1, by1, min(float(sw), bx2), min(float(sh), by2)))
+
     def _get_tinted_mesh(
         self,
         tint_rgba: tuple[int, int, int, int],
@@ -3001,28 +3097,8 @@ class AmbientMeshEngine:
         cached = self._tinted_mesh_cache.get(cache_key)
         if cached is None:
             from PIL import Image
-            if opaque:
-                # Flat solid surfaces derived over #0a0d14 when opaque mode is active
-                if tint_rgba == TABLE_SURFACE_RGBA:
-                    fill_col = (12, 16, 25)
-                elif tint_rgba == GLASS_FILL_RGBA:
-                    fill_col = (18, 23, 34)
-                elif tint_rgba == SUNKEN_SURFACE_RGBA:
-                    fill_col = (8, 11, 17)
-                else:
-                    base = Image.new("RGBA", (tw, th), (10, 13, 20, 255))
-                    tint = Image.new("RGBA", base.size, tint_rgba)
-                    cached = Image.alpha_composite(base, tint).convert("RGB")
-                    self._tinted_mesh_cache[cache_key] = cached
-                    return cached
-                cached = Image.new("RGB", (tw, th), fill_col)
-            else:
-                mesh = self.get_mesh_image().convert("RGBA")
-                if mesh.size != (tw, th):
-                    mesh = mesh.resize((tw, th), Image.Resampling.BILINEAR)
-                tint = Image.new("RGBA", mesh.size, tint_rgba)
-                cached = Image.alpha_composite(mesh, tint).convert("RGB")
-            while len(self._tinted_mesh_cache) > 20:
+            cached = self._get_tinted_mesh_half(tint_rgba).resize((tw, th), Image.Resampling.BILINEAR)
+            while len(self._tinted_mesh_cache) >= 4:
                 self._tinted_mesh_cache.pop(next(iter(self._tinted_mesh_cache)))
             self._tinted_mesh_cache[cache_key] = cached
         return cached
@@ -3041,7 +3117,7 @@ class AmbientMeshEngine:
         """Generates a coordinate-aligned rectangular frosted mesh backdrop (no border/mask)
         so inner table widgets seamlessly blend with an enclosing Liquid Glass container.
         """
-        from PIL import Image, ImageTk
+        from PIL import ImageTk
 
         w = max(2, int(w))
         h = max(2, int(h))
@@ -3056,19 +3132,9 @@ class AmbientMeshEngine:
             self._backdrop_img_cache.move_to_end(bkey)
             return ImageTk.PhotoImage(cached_img, master=master)
 
-        tinted = self._get_tinted_mesh(tint_rgba)
-        mw, mh = tinted.size
-        cx1 = max(0, min(mw - min(qw, mw), qrx))
-        cy1 = max(0, min(mh - min(qh, mh), qry))
-        cx2 = min(mw, cx1 + qw)
-        cy2 = min(mh, cy1 + qh)
-        glass = tinted.crop((cx1, cy1, cx2, cy2))
-        if glass.size != (qw, qh):
-            glass = glass.resize((qw, qh), Image.Resampling.BILINEAR)
-        else:
-            glass = glass.copy()
+        glass = self.crop_tinted_mesh(tint_rgba, qrx, qry, qw, qh)
         self._backdrop_img_cache[bkey] = glass
-        while len(self._backdrop_img_cache) > 64:
+        while len(self._backdrop_img_cache) > 24:
             self._backdrop_img_cache.popitem(last=False)
         return ImageTk.PhotoImage(glass, master=master)
 

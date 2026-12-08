@@ -43,14 +43,8 @@ from jpd_core.security import (
 )
 from jpd_scheduler.queue import DownloadQueue, DownloadTask, TaskStatus
 from jpd_server.server import LocalDownloadServer
-from jpd_gui.dialogs import (
-    AddUrlDialog,
-    DownloadInfoDialog,
-    DialogAction,
-    DownloadProgressDialog,
-    DownloadCompleteDialog,
-    OptionsDialog,
-)
+import jpd_gui.dialogs as _dialogs
+from jpd_gui.dialogs import DialogAction
 from jpd_gui.settings import settings
 from jpd_gui.i18n import (
     tr,
@@ -272,9 +266,9 @@ class JPDApp(_ClipboardTrayMixin, _UiActionsMixin, _SchedulerWorkerMixin, _Resiz
         self.last_time: dict[str, float] = {}
         self.speed_history: deque[float] = deque([0.0] * 60, maxlen=60)
         self._last_spark_sample_ts: float = 0.0
-        self.progress_dialogs: dict[str, DownloadProgressDialog] = {}
+        self.progress_dialogs: dict[str, Any] = {}
         self._progress_flush_lock = threading.Lock()
-        self._dirty_progress_snapshots: dict[str, tuple[DownloadProgressDialog, int, int, float, Optional[list[dict]]]] = {}
+        self._dirty_progress_snapshots: dict[str, tuple[Any, int, int, float, Optional[list[dict]]]] = {}
         self._progress_flush_timer_id: Optional[str] = None
         self._progress_flush_interval_ms: int = 240  # Single shared ~4.2 Hz refresh timer across all progress dialogs
         self.toolbar_buttons: list[tuple[Any, str]] = []
@@ -307,10 +301,10 @@ class JPDApp(_ClipboardTrayMixin, _UiActionsMixin, _SchedulerWorkerMixin, _Resiz
         self._details_xfade_after_id: Optional[str] = None
         self._details_xfade_target_snap: dict[str, Any] = {"mode": "hidden", "sel_sig": ()}
         self._details_xfade_swapped: bool = False
-        self._complete_dialog: Optional[DownloadCompleteDialog] = None
+        self._complete_dialog: Optional[Any] = None
         self._complete_queue: list[dict[str, Any]] = []
         self._complete_wait_after_id: Optional[str] = None
-        self._options_dialog: Optional[OptionsDialog] = None
+        self._options_dialog: Optional[Any] = None
         self._shutting_down: bool = False
         self._main_cb_lock = threading.Lock()
         self._main_cb_queue: deque = deque(maxlen=1024)
@@ -422,6 +416,7 @@ class JPDApp(_ClipboardTrayMixin, _UiActionsMixin, _SchedulerWorkerMixin, _Resiz
         is_autostart = "--autostart" in sys.argv
         is_incoming = "--url" in sys.argv
         if is_autostart or is_incoming or self.settings.get_start_minimized():
+            self._minimized_to_tray = True
             self.root.withdraw()
             self.root.after(300, self._trim_memory_if_idle)
         else:
@@ -432,6 +427,8 @@ class JPDApp(_ClipboardTrayMixin, _UiActionsMixin, _SchedulerWorkerMixin, _Resiz
                 set_programmatic_focus(self.root, self.tree.viewport)
             except Exception:
                 pass
+            if not os.environ.get("PYTEST_CURRENT_TEST"):
+                self.root.after(4000, self._trim_memory_if_idle)
 
         # If launched with a download URL (from browser auto-launch or CLI)
         if is_incoming and not os.environ.get("PYTEST_CURRENT_TEST"):
@@ -609,7 +606,7 @@ class JPDApp(_ClipboardTrayMixin, _UiActionsMixin, _SchedulerWorkerMixin, _Resiz
                 elif action == DialogAction.CANCEL:
                     self.delete_task_by_id(task_id)
 
-            dlg = DownloadInfoDialog(
+            dlg = getattr(sys.modules[__name__], "DownloadInfoDialog")(
                 parent=self.root,
                 url=url,
                 title=clean_title,
@@ -1344,6 +1341,26 @@ class JPDApp(_ClipboardTrayMixin, _UiActionsMixin, _SchedulerWorkerMixin, _Resiz
         if ov_res is not None and ov_res.active:
             ov_res.sync_live()
         self._schedule_tick_ui(1000)
+
+
+_LAZY_DIALOG_NAMES = frozenset({
+    "AddUrlDialog",
+    "BrowserConflictConfirmDialog",
+    "ClipboardConsentDialog",
+    "DownloadCompleteDialog",
+    "ExtensionInstallGuideDialog",
+    "DownloadInfoDialog",
+    "DownloadProgressDialog",
+    "OptionsDialog",
+})
+
+
+def __getattr__(name: str) -> Any:
+    if name in _LAZY_DIALOG_NAMES:
+        cls = getattr(_dialogs, name)
+        globals()[name] = cls
+        return cls
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def main():
