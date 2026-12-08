@@ -1340,6 +1340,19 @@ class JPDApp(_ClipboardTrayMixin, _UiActionsMixin, _SchedulerWorkerMixin, _Resiz
         ov_res = getattr(self, "_resize_overlay", None)
         if ov_res is not None and ov_res.active:
             ov_res.sync_live()
+        elif (
+            running_count == 0
+            and queued_count == 0
+            and not os.environ.get("PYTEST_CURRENT_TEST")
+            and not getattr(self.root, "_window_resizing", False)
+        ):
+            now_t = time.time()
+            last_t = getattr(self, "_last_idle_trim", 0.0)
+            if last_t == 0.0:
+                self._last_idle_trim = now_t
+            elif now_t - last_t > 30.0:
+                self._last_idle_trim = now_t
+                self._trim_memory_if_idle()
         self._schedule_tick_ui(1000)
 
 

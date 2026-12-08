@@ -563,6 +563,26 @@ class _ClipboardTrayMixin:
             import gc
             gc.collect()
             drain_deferred_tk_gc()
+
+            # Reclaim idle physical working-set pages back to Windows on demand
+            # (standard Win32 SetProcessWorkingSetSize(-1, -1); zero impact on downloads or responsiveness).
+            if sys.platform == "win32" and not os.environ.get("PYTEST_CURRENT_TEST"):
+                try:
+                    import ctypes
+                    from ctypes import wintypes
+
+                    kernel32 = ctypes.WinDLL("kernel32", use_last_error=False)
+                    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+                    kernel32.SetProcessWorkingSetSize.argtypes = [
+                        wintypes.HANDLE,
+                        ctypes.c_size_t,
+                        ctypes.c_size_t,
+                    ]
+                    kernel32.SetProcessWorkingSetSize.restype = wintypes.BOOL
+                    h_proc = kernel32.GetCurrentProcess()
+                    kernel32.SetProcessWorkingSetSize(h_proc, ctypes.c_size_t(-1), ctypes.c_size_t(-1))
+                except Exception:
+                    pass
         except Exception:
             pass
 
