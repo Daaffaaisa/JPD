@@ -15,12 +15,24 @@ import urllib.parse
 import requests
 from requests.adapters import HTTPAdapter, Retry
 
+from jpd_core.error_messages import (
+    ERR_DISK_FULL,
+    ERR_FILE_REMOVED,
+    ERR_INVALID_URL,
+    ERR_UNSAFE_PATH,
+    classify_user_error,
+    contains_sensitive_or_raw_details,
+    format_user_error,
+    log_download_error,
+)
 from jpd_core.security import (
+    InvalidDownloadUrlError,
     UnsafePathError,
     apply_mark_of_the_web,
     redact_url_for_log,
     resolve_safe_output_path,
     scrub_secrets_from_log_text,
+    validate_download_url,
     verify_directory_not_reparse,
     verify_existing_file_in_dir,
     verify_open_file_handle,
@@ -294,8 +306,13 @@ def _check_disk_space(dest_dir: str, needed_bytes: int) -> None:
         return
     usage = shutil.disk_usage(_fs_path(probe_dir))
     if usage.free < needed_bytes:
+        logger.warning(
+            "Insufficient disk space: need=%d bytes free=%d bytes",
+            needed_bytes,
+            usage.free,
+        )
         raise InsufficientDiskSpaceError(
-            f"Insufficient disk space in '{probe_dir}': need {needed_bytes} bytes, available {usage.free} bytes"
+            format_user_error(ERR_DISK_FULL, lang="en")
         )
 
 
@@ -383,6 +400,8 @@ class DownloadResult:
     def __post_init__(self) -> None:
         if self.error:
             self.error = scrub_secrets_from_log_text(self.error)
+            if contains_sensitive_or_raw_details(self.error):
+                self.error = format_user_error(self.error, lang="en")
 
 
 class Non206RangeResponseError(Exception):
@@ -872,6 +891,7 @@ class DownloadEngine:
             }
 
         try:
+            validate_download_url(url)
             retries_n = max(0, int(max_retries or 0))
             bo_val = max(0.0, float(backoff_factor if backoff_factor is not None else 0.3))
 
@@ -1042,6 +1062,13 @@ class DownloadEngine:
                         meta["accept_ranges"] = None
                         meta["content_length"] = 0
                         meta["probed_at"] = None
+                        meta["error"] = log_download_error(
+                            logger,
+                            "Probe(GET) HTTP error",
+                            f"HTTP {g_sc} probing URL",
+                            url=url,
+                            status_code=g_sc,
+                        )
                     logger.info(
                         "Probe(GET) %s -> status=%s final_url=%s accept_ranges=%s cl=%s etag=%s lm=%s",
                         redact_url_for_log(url),
@@ -1055,6 +1082,13 @@ class DownloadEngine:
                     return meta
 
                 resp_u = getattr(resp, "url", None)
+                head_err = log_download_error(
+                    logger,
+                    "Probe HTTP error",
+                    f"HTTP {head_sc} probing URL",
+                    url=url,
+                    status_code=head_sc,
+                )
                 return {
                     "ok": False,
                     "status_code": head_sc,
@@ -1072,6 +1106,7 @@ class DownloadEngine:
                     "range_probe_status": None,
                     "probe_reason": None,
                     "probed_at": None,
+                    "error": head_err,
                 }
             finally:
                 try:
@@ -1079,6 +1114,7 @@ class DownloadEngine:
                 except Exception:
                     pass
         except Exception as exc:
+            probe_err = log_download_error(logger, "Probe failed", exc, url=url)
             return {
                 "ok": False,
                 "status_code": 0,
@@ -1096,7 +1132,7 @@ class DownloadEngine:
                 "range_probe_status": None,
                 "probe_reason": None,
                 "probed_at": None,
-                "error": scrub_secrets_from_log_text(exc),
+                "error": probe_err,
             }
 
     def probe(
@@ -1557,6 +1593,27 @@ class DownloadEngine:
                 num_parts=num_parts,
                 output_path=abs_out,
                 error="Download stopped by user",
+                parts_dir=parts_dir,
+            )
+
+        try:
+            validate_download_url(url)
+        except InvalidDownloadUrlError as url_exc:
+            err_msg = log_download_error(
+                logger,
+                "Invalid download URL",
+                url_exc,
+                url=url,
+                task_id=task_id,
+                code=ERR_INVALID_URL,
+            )
+            return DownloadResult(
+                success=False,
+                bytes_downloaded=int((resume_state or {}).get("bytes_downloaded", 0) or 0),
+                num_parts=num_parts,
+                output_path=abs_out,
+                error=err_msg,
+                resume_supported=False,
                 parts_dir=parts_dir,
             )
 
@@ -2040,12 +2097,13 @@ class DownloadEngine:
                     if os.path.normcase(parts_parent) != os.path.normcase(dest_dir):
                         _check_disk_space(parts_parent, needed_before_start)
                 except InsufficientDiskSpaceError as exc:
+                    err_d = log_download_error(logger, "Download disk full", exc, url=active_url, task_id=task_id, code=ERR_DISK_FULL)
                     return DownloadResult(
                         success=False,
                         bytes_downloaded=saved_so_far,
                         num_parts=effective_parts,
                         output_path=abs_out,
-                        error=str(exc),
+                        error=err_d,
                         final_url=active_url,
                         etag=etag_val,
                         last_modified=lm_val,
@@ -2373,11 +2431,15 @@ class DownloadEngine:
                         emit_phase("merging")
                         _check_disk_space(dest_dir, downloaded)
                         verify_directory_not_reparse(dest_dir)
+                        _in_merge_replace = False
                         try:
+                            _in_merge_replace = True
                             os.replace(fs_stream_part, _fs_path(abs_out))
+                            _in_merge_replace = False
                         except OSError as move_exc:
                             if move_exc.errno != errno.EXDEV and getattr(move_exc, "winerror", None) != 17:
                                 raise
+                            _in_merge_replace = False
                             tid_tag = re.sub(r"[^A-Za-z0-9_-]", "_", str(task_id or "direct"))
                             move_tmp = os.path.join(dest_dir, f".{os.path.basename(abs_out)}.{tid_tag}.moving.tmp")
                             fs_move = _fs_path(move_tmp)
@@ -2406,7 +2468,9 @@ class DownloadEngine:
                                         f"Moved output size mismatch ({os.path.getsize(fs_move)} != {downloaded})"
                                     )
                                 verify_directory_not_reparse(dest_dir)
+                                _in_merge_replace = True
                                 os.replace(fs_move, _fs_path(abs_out))
+                                _in_merge_replace = False
                             except Exception:
                                 _safe_remove_file(move_tmp)
                                 raise
@@ -2448,13 +2512,16 @@ class DownloadEngine:
                         except Exception:
                             pass
                 except UnsafePathError as ex:
+                    err_u = log_download_error(logger, "Single-stream unsafe path", ex, url=active_url, task_id=task_id, code=ERR_UNSAFE_PATH)
+                    if "toctou escape blocked" in str(ex).lower():
+                        err_u = "TOCTOU escape blocked: destination path is outside the allowed folder."
                     emit_meta({"bytes_downloaded": downloaded, "resume_supported": False, "parts_dir": parts_dir})
                     return DownloadResult(
                         success=False,
                         bytes_downloaded=downloaded,
                         num_parts=1,
                         output_path=abs_out,
-                        error=str(ex),
+                        error=err_u,
                         final_url=active_url,
                         etag=etag_val,
                         last_modified=lm_val,
@@ -2464,13 +2531,14 @@ class DownloadEngine:
                         content_encoding=enc_val,
                     )
                 except InsufficientDiskSpaceError as ex:
+                    err_d = log_download_error(logger, "Single-stream disk full", ex, url=active_url, task_id=task_id, code=ERR_DISK_FULL)
                     emit_meta({"bytes_downloaded": downloaded, "resume_supported": False, "parts_dir": parts_dir})
                     return DownloadResult(
                         success=False,
                         bytes_downloaded=downloaded,
                         num_parts=1,
                         output_path=abs_out,
-                        error=str(ex),
+                        error=err_d,
                         final_url=active_url,
                         etag=etag_val,
                         last_modified=lm_val,
@@ -2481,13 +2549,14 @@ class DownloadEngine:
                     )
                 except OSError as ex:
                     if _is_disk_full_oserror(ex):
+                        err_d = log_download_error(logger, "Single-stream disk full", ex, url=active_url, task_id=task_id, code=ERR_DISK_FULL)
                         emit_meta({"bytes_downloaded": downloaded, "resume_supported": False, "parts_dir": parts_dir})
                         return DownloadResult(
                             success=False,
                             bytes_downloaded=downloaded,
                             num_parts=1,
                             output_path=abs_out,
-                            error=f"Disk full: {ex}",
+                            error=err_d,
                             final_url=active_url,
                             etag=etag_val,
                             last_modified=lm_val,
@@ -2502,8 +2571,17 @@ class DownloadEngine:
                         resumable=bool(resume_supported_out),
                         has_saved_bytes=(downloaded > 0),
                     )
-                    err_out = diag or str(ex)
+                    ctx_hint = "merge_replace" if locals().get("_in_merge_replace") else "file_transfer"
+                    err_out = diag or log_download_error(
+                        logger,
+                        "Single-stream OS error",
+                        ex,
+                        url=active_url,
+                        task_id=task_id,
+                        context=ctx_hint,
+                    )
                     if diag:
+                        log_download_error(logger, "Single-stream network drop", ex, url=active_url, task_id=task_id)
                         emit_notice(diag)
                     emit_meta({"bytes_downloaded": downloaded, "resume_supported": resume_supported_out, "parts_dir": parts_dir})
                     return DownloadResult(
@@ -2528,9 +2606,15 @@ class DownloadEngine:
                         resumable=bool(resume_supported_out),
                         has_saved_bytes=(downloaded > 0),
                     )
-                    err_out = diag or str(ex)
                     if diag:
+                        log_download_error(logger, "Single-stream network error", ex, url=active_url, task_id=task_id)
+                        err_out = diag
                         emit_notice(diag)
+                    elif isinstance(ex, SignedUrlExpiredError):
+                        log_download_error(logger, "Single-stream signed URL expired", ex, url=active_url, task_id=task_id)
+                        err_out = str(ex)
+                    else:
+                        err_out = log_download_error(logger, "Single-stream download failed", ex, url=active_url, task_id=task_id)
                     emit_meta({"bytes_downloaded": downloaded, "resume_supported": resume_supported_out, "parts_dir": parts_dir})
                     return DownloadResult(
                         success=False,
@@ -2826,20 +2910,53 @@ class DownloadEngine:
                         "part_invalid",
                         "unsafe_path",
                     ):
-                        return False, str(last_flush_err), failure_kind, saved_sum, snap_final
+                        if failure_kind == "disk_full":
+                            err_str = log_download_error(logger, "Multi-part disk full", last_flush_err, url=active_url, task_id=task_id, code=ERR_DISK_FULL)
+                        elif failure_kind == "unsafe_path":
+                            err_str = log_download_error(logger, "Multi-part unsafe path", last_flush_err, url=active_url, task_id=task_id, code=ERR_UNSAFE_PATH)
+                            if "toctou escape blocked" in str(last_flush_err).lower():
+                                err_str = "TOCTOU escape blocked: destination path is outside the allowed folder."
+                        else:
+                            err_str = str(last_flush_err)
+                        return False, err_str, failure_kind, saved_sum, snap_final
 
                     if stop_event and stop_event.is_set():
                         # NEVER delete parts on pause; return verified saved progress cleanly
                         return False, "Download stopped by user", "paused", saved_sum, snap_final
 
                     if last_flush_err is not None:
-                        return False, str(last_flush_err), failure_kind, saved_sum, snap_final
+                        diag_flush = _classify_network_error(
+                            last_flush_err,
+                            resumable=True,
+                            has_saved_bytes=(saved_sum > 0),
+                        )
+                        if diag_flush:
+                            log_download_error(logger, "Multi-part network error", last_flush_err, url=active_url, task_id=task_id)
+                            emit_notice(diag_flush)
+                            return False, diag_flush, failure_kind, saved_sum, snap_final
+                        err_clean = log_download_error(
+                            logger,
+                            "Multi-part transfer failed",
+                            last_flush_err,
+                            url=active_url,
+                            task_id=task_id,
+                            context="file_transfer",
+                        )
+                        return False, err_clean, failure_kind, saved_sum, snap_final
 
                     # Verify every single part before merging
                     for item in snap_final:
                         p_len = int(item["end_byte"]) - int(item["start_byte"]) + 1
                         if int(item["downloaded"]) != p_len or not os.path.exists(_fs_path(item["part_file"])):
-                            return False, "Incomplete part detected before merge", "network", saved_sum, snap_final
+                            err_miss = log_download_error(
+                                logger,
+                                "Part file missing before merge",
+                                FileNotFoundError("Incomplete part detected before merge"),
+                                url=active_url,
+                                task_id=task_id,
+                                code=ERR_FILE_REMOVED,
+                            )
+                            return False, err_miss, "network", saved_sum, snap_final
 
                     # Check disk space before merging, ignore Pause once atomic merge starts
                     emit_phase("merging")
@@ -2847,6 +2964,7 @@ class DownloadEngine:
                     tid_tag = re.sub(r"[^A-Za-z0-9_-]", "_", str(task_id or "direct"))
                     merge_tmp = os.path.join(dest_dir, f".{os.path.basename(abs_out)}.{tid_tag}.merging.tmp")
                     fs_merge = _fs_path(merge_tmp)
+                    _mp_in_replace = False
                     try:
                         hook = getattr(self, "_pre_open_hook", None)
                         if callable(hook):
@@ -2878,16 +2996,30 @@ class DownloadEngine:
                             return False, f"Merged size mismatch ({merged_sz} != {total_size})", "network", saved_sum, snap_final
 
                         verify_directory_not_reparse(dest_dir)
+                        _mp_in_replace = True
                         os.replace(fs_merge, _fs_path(abs_out))
+                        _mp_in_replace = False
                         verify_existing_file_in_dir(abs_out, trusted_dest_real, expected_dir_path=dest_dir)
                     except UnsafePathError as ex:
                         _safe_remove_file(merge_tmp)
-                        return False, str(ex), "unsafe_path", saved_sum, snap_final
+                        err_u = log_download_error(logger, "Merge unsafe path", ex, url=active_url, task_id=task_id, code=ERR_UNSAFE_PATH)
+                        if "toctou escape blocked" in str(ex).lower():
+                            err_u = "TOCTOU escape blocked: destination path is outside the allowed folder."
+                        return False, err_u, "unsafe_path", saved_sum, snap_final
                     except Exception as ex:
                         _safe_remove_file(merge_tmp)
                         if _is_disk_full_oserror(ex):
-                            return False, f"Disk full during merge: {ex}", "disk_full", saved_sum, snap_final
-                        return False, str(ex), "network", saved_sum, snap_final
+                            err_d = log_download_error(logger, "Merge disk full", ex, url=active_url, task_id=task_id, code=ERR_DISK_FULL)
+                            return False, err_d, "disk_full", saved_sum, snap_final
+                        err_m = log_download_error(
+                            logger,
+                            "Merge failed",
+                            ex,
+                            url=active_url,
+                            task_id=task_id,
+                            context="merge_replace" if _mp_in_replace else "file_transfer",
+                        )
+                        return False, err_m, "network", saved_sum, snap_final
 
                     if os.path.getsize(_fs_path(abs_out)) != total_size:
                         return False, "Final output size verification failed", "network", saved_sum, snap_final
@@ -2905,8 +3037,10 @@ class DownloadEngine:
                 except Exception as ex:
                     executor.shutdown(wait=True)
                     if _is_disk_full_oserror(ex):
-                        return False, f"Disk full: {ex}", "disk_full", sum(int(i["downloaded"]) for i in part_progress_data), part_progress_data
-                    return False, str(ex), "network", sum(int(i["downloaded"]) for i in part_progress_data), part_progress_data
+                        err_d = log_download_error(logger, "Multi-part disk full", ex, url=active_url, task_id=task_id, code=ERR_DISK_FULL)
+                        return False, err_d, "disk_full", sum(int(i["downloaded"]) for i in part_progress_data), part_progress_data
+                    err_o = log_download_error(logger, "Multi-part download failed", ex, url=active_url, task_id=task_id, context="file_transfer")
+                    return False, err_o, "network", sum(int(i["downloaded"]) for i in part_progress_data), part_progress_data
 
             # Attempt 1 (resuming saved ranges or starting fresh)
             ok, err, kind, saved_b, snap_r = _attempt_multi_part(
@@ -3216,21 +3350,23 @@ class DownloadEngine:
                 notice=notice_msg,
             )
         except UnsafePathError as ex:
+            err_u = log_download_error(logger, "Download unsafe path", ex, url=active_url, task_id=task_id, code=ERR_UNSAFE_PATH)
             return DownloadResult(
                 success=False,
                 bytes_downloaded=0,
                 num_parts=num_parts,
                 output_path=abs_out,
-                error=str(ex),
+                error=err_u,
                 resume_supported=False,
             )
         except (InsufficientDiskSpaceError, OSError) as ex:
+            err_os = log_download_error(logger, "Download OS/folder error", ex, url=active_url, task_id=task_id, context="folder")
             return DownloadResult(
                 success=False,
                 bytes_downloaded=int((resume_state or {}).get("bytes_downloaded", 0) or 0),
                 num_parts=num_parts,
                 output_path=abs_out,
-                error=str(ex),
+                error=err_os,
                 parts_dir=parts_dir,
             )
         finally:

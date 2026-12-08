@@ -17,6 +17,12 @@ from tkinter import ttk, messagebox, filedialog
 import tkinter.font as tkfont
 
 from jpd_core.engine import DownloadEngine, DownloadResult
+from jpd_core.error_messages import (
+    classify_user_error,
+    contains_sensitive_or_raw_details,
+    format_user_error,
+    log_download_error,
+)
 from jpd_core.security import (
     DANGEROUS_EXEC_EXTS,
     DOCUMENT_OR_MEDIA_DECOY_EXTS,
@@ -7572,9 +7578,27 @@ class JPDApp:
             return tr("resume_notice_not_supported", lang=cur_lang)
         if "restarts this download" in low:
             return tr("resume_notice_stream_restarts", lang=cur_lang)
-        if "disk full" in low or "insufficient disk space" in low:
-            return tr("resume_notice_disk_full", lang=cur_lang)
+        if "disk full" in low or "insufficient disk space" in low or "not enough disk space" in low:
+            return tr("err_user_disk_full", lang=cur_lang)
+        if classify_user_error(msg) is not None:
+            return format_user_error(msg, lang=cur_lang)
         return msg
+
+    @staticmethod
+    def _translate_user_error(raw_err: Optional[Any], lang: Optional[str] = None, *, context: Optional[str] = None) -> str:
+        """Converts any task error or exception into a localized, actionable, leak-free user message."""
+        if raw_err is None:
+            return ""
+        cur_lang = (lang or settings.get_language() or "id").lower()
+        if isinstance(raw_err, BaseException):
+            return format_user_error(raw_err, lang=cur_lang, context=context)
+        txt = str(raw_err).strip()
+        if not txt:
+            return ""
+        # Preserve dedicated non-generic resume/timeout/disconnect notices via _translate_resume_notice
+        if classify_user_error(txt, context=context) is None and not contains_sensitive_or_raw_details(txt):
+            return JPDApp._translate_resume_notice(txt, lang=cur_lang)
+        return format_user_error(txt, lang=cur_lang, context=context)
 
     @staticmethod
     def _end_ellipsis_px(text: str, max_px: int, font_spec: Any, widget: tk.Misc) -> str:
@@ -9087,7 +9111,7 @@ class JPDApp:
             q_notice = tr("tip_waiting_for_slot", lang=cur_lang) if self.is_waiting_for_slot(task_id) else None
             dlg.set_queued(q_notice)
         elif task.status == TaskStatus.FAILED:
-            dlg.set_failed(task.error)
+            dlg.set_failed(self._translate_user_error(task.error))
         elif task.status == TaskStatus.COMPLETED:
             dlg.set_complete(tot_b or curr_b, auto_close=False)
         elif task.status == TaskStatus.DOWNLOADING and tot_b <= 0 and curr_b <= 0:
@@ -10038,17 +10062,24 @@ class JPDApp:
                         self._persist_queue(force=True)
                         _release_active_worker()
                         return
-                    task.error = str(e)
+                    safe_stream_err = log_download_error(
+                        logger,
+                        "Stream download failed",
+                        e,
+                        url=task.url,
+                        task_id=task_id,
+                    )
+                    task.error = safe_stream_err
                     _free_my_slot(TaskStatus.FAILED)
                     self.task_speeds[task_id] = 0.0
                     self._persist_queue(force=True)
 
-                    def _finish_failed_stream(err=str(e)):
+                    def _finish_failed_stream(err=safe_stream_err):
                         self._advance_slot_scheduler()
                         d = _live_dlg()
                         if not _is_stale() and d is not None:
                             try:
-                                d.set_failed(err)
+                                d.set_failed(self._translate_user_error(err))
                             except Exception:
                                 pass
                         self._notify_task_state_changed()
@@ -10128,12 +10159,19 @@ class JPDApp:
                         temp_dir=active_temp_dir,
                     )
                 except Exception as unexpected_exc:
+                    safe_unexp = log_download_error(
+                        logger,
+                        "Unexpected download worker error",
+                        unexpected_exc,
+                        url=task.url,
+                        task_id=task_id,
+                    )
                     res = DownloadResult(
                         success=False,
                         output_path=task.output_path,
                         bytes_downloaded=int(task.bytes_downloaded or 0),
                         num_parts=int(active_parts),
-                        error=str(unexpected_exc),
+                        error=safe_unexp,
                     )
 
                 if self._task_gen.get(task_id) != my_gen:
@@ -10202,17 +10240,32 @@ class JPDApp:
                     _release_active_worker()
                     self._on_download_complete(task, _live_dlg())
                 else:
-                    task.error = res.error
+                    safe_http_err = (
+                        res.error
+                        if (res.error and not contains_sensitive_or_raw_details(res.error))
+                        else log_download_error(
+                            logger,
+                            "HTTP download failed",
+                            res.error or "Download failed",
+                            url=task.url,
+                            task_id=task_id,
+                        )
+                    )
+                    task.error = safe_http_err
                     if res.bytes_downloaded >= 0:
                         task.bytes_downloaded = res.bytes_downloaded
                     self.task_speeds[task_id] = 0.0
-                    if res.error and ("disk full" in res.error.lower() or "insufficient disk space" in res.error.lower()):
-                        _record_notice_state(res.error)
-                        pending_ui_notices.append(res.error)
+                    if safe_http_err and (
+                        "disk full" in safe_http_err.lower()
+                        or "insufficient disk space" in safe_http_err.lower()
+                        or "not enough disk space" in safe_http_err.lower()
+                    ):
+                        _record_notice_state(safe_http_err)
+                        pending_ui_notices.append(safe_http_err)
                     _free_my_slot(TaskStatus.FAILED)
                     self._persist_queue(force=True)
 
-                    def _finish_failed_http(err=str(res.error), notices=tuple(pending_ui_notices)):
+                    def _finish_failed_http(err=str(safe_http_err or ""), notices=tuple(pending_ui_notices)):
                         self._advance_slot_scheduler()
                         if not _is_stale():
                             d = _live_dlg()
@@ -10225,7 +10278,7 @@ class JPDApp:
                                         pass
                             if d is not None:
                                 try:
-                                    d.set_failed(err)
+                                    d.set_failed(self._translate_user_error(err))
                                 except Exception:
                                     pass
                         self._notify_task_state_changed()
@@ -10778,7 +10831,7 @@ class JPDApp:
                 "status_tag": status_tag,
                 "status_tip": waiting_tip,
                 "resume_notice": self._translate_resume_notice(getattr(task, "resume_notice", None), lang=cur_lang),
-                "error": getattr(task, "error", None) or "",
+                "error": self._translate_user_error(getattr(task, "error", None), lang=cur_lang),
             }
 
             if self.tree.exists(tid):
@@ -11295,7 +11348,9 @@ class JPDApp:
             try:
                 os.remove(p)
             except Exception as e:
-                messagebox.showerror(tr("delete_error_title"), tr("delete_error_msg", err=e), parent=self.root)
+                log_download_error(logger, "Delete file failed", e, task_id=tid, context="delete_file")
+                user_err = self._translate_user_error(e, context="delete_file")
+                messagebox.showerror(tr("delete_error_title"), tr("delete_error_msg", err=user_err), parent=self.root)
 
     def _on_sidebar_bottom_configure(self, width: int, height: Optional[int] = None):
         _apply_canvas_glass_backdrop(self.sidebar_bottom, tint_rgba=GLASS_FILL_RGBA)

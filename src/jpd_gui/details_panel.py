@@ -377,6 +377,14 @@ def build_details_snapshot(app: Any, tasks: list[Any], lang: str = "en") -> dict
         raw_ev = str(getattr(t, "resume_notice", None) or "").strip()
         if raw_ev and hasattr(app, "_translate_resume_notice"):
             last_event_txt = str(app._translate_resume_notice(raw_ev, lang=lang) or "").strip()
+        elif st == TaskStatus.FAILED and getattr(t, "error", None):
+            raw_err = str(getattr(t, "error", None) or "").strip()
+            if hasattr(app, "_translate_user_error"):
+                last_event_txt = str(app._translate_user_error(raw_err, lang=lang) or "").strip()
+            else:
+                from jpd_core.error_messages import format_user_error
+
+                last_event_txt = format_user_error(raw_err, lang=lang)
         else:
             last_event_txt = raw_ev
 

@@ -1376,8 +1376,10 @@ def _is_valid_http_url(url: str) -> bool:
     if not (u.startswith("http://") or u.startswith("https://")):
         return False
     try:
-        parsed = urllib.parse.urlparse(u)
-        return bool(parsed.netloc)
+        from jpd_core.security import validate_download_url
+
+        validate_download_url(u)
+        return True
     except Exception:
         return False
 
@@ -2669,7 +2671,14 @@ class DownloadProgressDialog:
             self.btn_pause.config(text=tr("prog_resume"), icon="resume")
             self._recolor_table_rows_for_state("paused")
         elif self._state_key == "failed":
-            self._last_error_text = error_text if error_text is not None else self._last_error_text
+            if error_text is not None:
+                from jpd_core.error_messages import contains_sensitive_or_raw_details, format_user_error
+
+                self._last_error_text = (
+                    format_user_error(error_text, lang="en")
+                    if contains_sensitive_or_raw_details(error_text)
+                    else str(error_text)
+                )
             self.progress_bar.set_progress(
                 self.progress_bar.fraction,
                 fill_start=THEME["danger"],
@@ -2679,10 +2688,19 @@ class DownloadProgressDialog:
             self._set_cached_label("eta", self.lbl_eta, "-")
             self.btn_pause.config(text=tr("prog_retry"), icon="resume")
             if self._last_error_text:
-                short_err = " ".join(str(self._last_error_text).split())
+                from jpd_core.error_messages import classify_user_error, format_user_error
+
+                cur_lang = settings.get_language() or "id"
+                raw_e = str(self._last_error_text)
+                disp_err = (
+                    format_user_error(raw_e, lang=cur_lang)
+                    if classify_user_error(raw_e) is not None
+                    else raw_e
+                )
+                short_err = " ".join(disp_err.split())
                 if len(short_err) > 160:
                     short_err = short_err[:157].rstrip() + "..."
-                self.set_notice(short_err, raw_message=str(self._last_error_text))
+                self.set_notice(short_err, raw_message=raw_e)
             self._recolor_table_rows_for_state("failed")
         elif self._state_key == "queued":
             self.progress_bar.set_progress(self.progress_bar.fraction)

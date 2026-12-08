@@ -1128,6 +1128,10 @@ _LOG_HEADER_SECRET_KV_RE = re.compile(
     r"\b(Cookie|Set-Cookie|Authorization|Proxy-Authorization)(\s*[:=]\s*)(?!<redacted>)([^\r\n|\"'}\]]+)",
     re.IGNORECASE,
 )
+_LOG_QUERY_SECRET_KV_RE = re.compile(
+    r"([?&](?:token|access_token|auth|sig|signature|key|api_key|apikey|secret|password|passwd|session|sid|cookie|jwt|x-amz-signature|x-amz-security-token|x-goog-signature)=)(?!<redacted>)([^&\s\"'<>)\],;]+)",
+    re.IGNORECASE,
+)
 _LOG_SCRUBBER_LOCK = threading.Lock() if "threading" in globals() else None
 _LOG_SCRUBBER_INSTALLED = False
 
@@ -1183,19 +1187,36 @@ def scrub_secrets_from_log_text(text: Any) -> str:
     s = _LOG_IPC_TOKEN_RE.sub("v1.<redacted-token>", s)
     s = _LOG_URL_RE.sub(_replace_url_match_in_log, s)
     s = _LOG_HTTP_REQ_TARGET_RE.sub(r"\1\2\3", s)
+    s = _LOG_QUERY_SECRET_KV_RE.sub(r"\1<redacted>", s)
     return s
+
+
+def _scrub_log_record_inplace(record: logging.LogRecord) -> None:
+    """Scrubs both formatted message and any attached exception traceback on a LogRecord."""
+    try:
+        rendered = record.getMessage()
+        record.msg = scrub_secrets_from_log_text(rendered)
+        record.args = None
+    except Exception:
+        pass
+    try:
+        if record.exc_info:
+            import traceback as _tb
+
+            exc_txt = "".join(_tb.format_exception(*record.exc_info)).rstrip()
+            record.exc_text = scrub_secrets_from_log_text(exc_txt)
+            record.exc_info = None
+        elif record.exc_text:
+            record.exc_text = scrub_secrets_from_log_text(record.exc_text)
+    except Exception:
+        pass
 
 
 class SecretScrubbingLogFilter(logging.Filter):
     """Logging filter that scrubs URL query secrets, userinfo, tokens, and cookies from LogRecords."""
 
     def filter(self, record: logging.LogRecord) -> bool:
-        try:
-            rendered = record.getMessage()
-            record.msg = scrub_secrets_from_log_text(rendered)
-            record.args = None
-        except Exception:
-            pass
+        _scrub_log_record_inplace(record)
         return True
 
 
@@ -1211,12 +1232,7 @@ def install_global_log_scrubber() -> None:
 
     def _scrubbing_record_factory(*args: Any, **kwargs: Any) -> logging.LogRecord:
         record = prev_factory(*args, **kwargs)
-        try:
-            rendered = record.getMessage()
-            record.msg = scrub_secrets_from_log_text(rendered)
-            record.args = None
-        except Exception:
-            pass
+        _scrub_log_record_inplace(record)
         return record
 
     setattr(_scrubbing_record_factory, "_jpd_log_scrubber", True)
