@@ -53,7 +53,7 @@ Untuk mencegah server palsu di `19900` mencuri `Cookie` maupun `X-JPD-Token`:
 
 - **Satu Sumber Kebenaran (`manifests/extension_allowlist.json`):**
   - ID Chromium tetap: `kajaphghkilckiohejdgmogjkhamomnb` (diturunkan secara deterministik dari kunci publik RSA 2048-bit `"key"` di `extension/manifest.json`).
-  - ID Add-on Firefox: `justpressdownload@extensions.org`.
+  - ID Add-on Firefox: `{da5f5b5d-c2c8-4bdb-b553-eaaf87f1608b}`.
   - Seluruh komponen (`scripts/register_extension.py`, `src/jpd_server/server.py`, dan `src/jpd_core/extension_allowlist.py`) membaca berkas tunggal ini; tidak ada duplikasi konstanta ID di kode.
 - **Identifikasi Rantai Proses Induk (`src/jpd_core/browser_ident.py`):**
   - Saat browser menjalankan `JustPressDownloadHost.exe` / `host_app.py`, host menelusuri pohon proses induk Windows (`CreateToolhelp32Snapshot` + `QueryFullProcessImageNameW`), melewati pembungkus konsol transparan (`cmd.exe`, `conhost.exe`), dan mengklasifikasikan biner browser pemanggil (`chrome`, `edge`, `brave`, `opera`, `firefox`, `other_chromium`, atau `unknown`).

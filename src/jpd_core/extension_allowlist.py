@@ -11,6 +11,10 @@ import sys
 from typing import Any
 
 _CHROMIUM_ID_RE = re.compile(r"^[a-p]{32}$")
+_FIREFOX_UUID_ID_RE = re.compile(
+    r"^\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}$",
+    re.IGNORECASE,
+)
 _MOZ_UUID_ORIGIN_RE = re.compile(
     r"^moz-extension://[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/?$",
     re.IGNORECASE,
@@ -82,8 +86,7 @@ def get_allowed_chromium_origins(*, trailing_slash: bool = True) -> list[str]:
 
 
 def get_allowed_firefox_extension_ids() -> frozenset[str]:
-    # TODO(firefox-id): ID Firefox ("justpressdownload@extensions.org") ditahan sementara di satu sumber
-    # (`manifests/extension_allowlist.json`). Ubah di berkas JSON tersebut saja saat finalisasi AMO.
+    # Single-source Firefox Gecko IDs managed in `manifests/extension_allowlist.json`.
     data = load_extension_allowlist()
     raw = data.get("firefox_gecko_ids") or []
     return frozenset(str(x).strip().lower() for x in raw if str(x).strip())
@@ -117,7 +120,11 @@ def verify_native_caller_args(argv: list[str]) -> tuple[bool, str, str]:
 
     for arg in args:
         low = arg.lower()
-        if "@" in low and not os.path.sep in low and not low.endswith(".json"):
+        is_moz_id = (
+            ("@" in low and os.path.sep not in low and not low.endswith(".json"))
+            or bool(_FIREFOX_UUID_ID_RE.match(low))
+        )
+        if is_moz_id:
             if low in allowed_moz:
                 return True, "firefox", low
             return False, "firefox", f"unallowlisted firefox extension id: {low}"

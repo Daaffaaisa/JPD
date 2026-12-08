@@ -140,7 +140,6 @@ def build_extension_package(
     if norm_target == "firefox":
         manifest.pop("key", None)
         manifest["background"] = {"scripts": ["compat.js", "background.js"]}
-        # TODO(firefox-id): ID Firefox ditahan sementara; ubah hanya di manifests/extension_allowlist.json
         gecko_ids = sorted(get_allowed_firefox_extension_ids())
         gecko_id = gecko_ids[0]
         manifest["browser_specific_settings"] = {

@@ -512,7 +512,7 @@ def test_s3d_extension_install_md_exists_and_keeps_honest_support_matrix():
 
     for marker in (
         "kajaphghkilckiohejdgmogjkhamomnb",
-        "justpressdownload@extensions.org",
+        "{da5f5b5d-c2c8-4bdb-b553-eaaf87f1608b}",
         "dist/extension-chromium",
         "dist/extension-firefox",
         "dist/extension-store-chromium",

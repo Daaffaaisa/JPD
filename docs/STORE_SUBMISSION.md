@@ -8,7 +8,7 @@
 >   - **Otomatis jalur positif (klik tautan → *New download* → selesai SHA-256):** Chrome for Testing (`chromium-1223`) dan Microsoft Edge (`158.0.4370.45`). *(Chrome bermerek ≥ 137 menolak `--load-extension`).*
 >   - **Otomatis tes serangan lintas-origin:** Google Chrome (`158.0.8127.108`), Brave (`158.1.100.62`), Microsoft Edge (`158.0.4370.45`), dan Chrome for Testing (`chromium-1223`).
 >   - **Manual oleh pemelihara (`2026-12-05`):** Chrome (`158.0.8127.108`), Brave (`158.1.100.62`), Edge (`158.0.4370.45`), Mozilla Firefox (`161.0.1`), dan Opera (`141.0.6089.55`) — termasuk jalur positif di Firefox & Opera. Vivaldi dan Arc belum terverifikasi.
->   - ID Firefox (`justpressdownload@extensions.org`) ditahan sementara di satu sumber `manifests/extension_allowlist.json` (**`TODO(firefox-id)`** sebelum publikasi AMO). Deklarasi `data_collection_permissions` Firefox ditetapkan jujur: `required: ["browsingActivity", "websiteContent"]`, `optional: ["authenticationInfo"]` dengan `strict_min_version: "142.0"` (ditetapkan agar `web-ext lint` 0 peringatan; konsekuensinya **Firefox ESR 140 tidak didukung**).
+>   - ID permanen Firefox (`{da5f5b5d-c2c8-4bdb-b553-eaaf87f1608b}`) dikelola di satu sumber `manifests/extension_allowlist.json`. Deklarasi `data_collection_permissions` Firefox ditetapkan jujur: `required: ["browsingActivity", "websiteContent"]`, `optional: ["authenticationInfo"]` dengan `strict_min_version: "142.0"` (ditetapkan agar `web-ext lint` 0 peringatan; konsekuensinya **Firefox ESR 140 tidak didukung**).
 
 ---
 
@@ -117,7 +117,7 @@ Jalankan langkah berikut setelah memasang **Mozilla Firefox** dan **Opera** di W
    ```
    Pastikan `HKCU\Software\Google\Chrome\NativeMessagingHosts\com.justpressdownload.host` (dibaca Opera) dan `HKCU\Software\Mozilla\NativeMessagingHosts\com.justpressdownload.host` (dibaca Firefox) mengarah ke berkas manifest yang ada dan valid.
 2. **Mozilla Firefox (`about:debugging#/runtime/this-firefox`):**
-   - Klik **Load Temporary Add-on...** dan pilih paket Firefox hasil build (di S3d: `dist/extension-firefox/manifest.json` dengan `browser_specific_settings.gecko.id = "justpressdownload@extensions.org"`).
+   - Klik **Load Temporary Add-on...** dan pilih paket Firefox hasil build (atau pasang berkas `.xpi` bertanda tangan Mozilla secara permanen; `browser_specific_settings.gecko.id = "{da5f5b5d-c2c8-4bdb-b553-eaaf87f1608b}"`).
    - Buka aplikasi desktop Just Press Download, pastikan chip **Mozilla Firefox** aktif di *Settings -> General*.
    - Buka popup ekstensi di Firefox -> pastikan status **Terhubung** dan `host_app` mengenali proses induk `firefox.exe`.
    - Matikan chip **Mozilla Firefox** di *Settings* lalu klik *Save* -> coba kirim tautan dari Firefox -> pastikan ditolak (`403` / dinonaktifkan) tanpa memengaruhi Chrome/Brave.

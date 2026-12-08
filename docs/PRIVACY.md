@@ -70,7 +70,7 @@ Mozilla Firefox (`140+`) treats data sent from an extension to a local `nativeMe
 {
   "browser_specific_settings": {
     "gecko": {
-      "id": "justpressdownload@extensions.org",
+      "id": "{da5f5b5d-c2c8-4bdb-b553-eaaf87f1608b}",
       "strict_min_version": "140.0",
       "data_collection_permissions": {
         "required": [

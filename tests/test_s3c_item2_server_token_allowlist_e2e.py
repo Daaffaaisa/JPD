@@ -35,7 +35,7 @@ from jpd_server.server import LocalDownloadServer
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXPECTED_CHROMIUM_EXT_ID = "kajaphghkilckiohejdgmogjkhamomnb"
-EXPECTED_FIREFOX_GECKO_ID = "justpressdownload@extensions.org"
+EXPECTED_FIREFOX_GECKO_ID = "{da5f5b5d-c2c8-4bdb-b553-eaaf87f1608b}"
 TONEC_CHROMIUM_ID = "ngpampappnmepgilojfohadhhmbhlaek"
 TONEC_FIREFOX_ID = "mozilla_cc3@internetdownloadmanager.com"
 
