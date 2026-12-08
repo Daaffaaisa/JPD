@@ -132,7 +132,24 @@ STRINGS = {
         "empty_btn": "+ Tambah unduhan baru",
         "empty_ext_note": "Ekstensi peramban dipasang terpisah · ",
         "empty_ext_link": "Panduan pemasangan",
-        "empty_ext_link_tip": "Buka panduan pemasangan ekstensi peramban (docs/EXTENSION_INSTALL.md)",
+        "empty_ext_link_tip": "Buka panduan pemasangan ekstensi peramban",
+        "ext_guide_title": "Pasang ekstensi peramban",
+        "ext_guide_subtitle": "Hubungkan Chrome, Edge, Brave, Opera, atau Firefox agar unduhan tertangkap otomatis.",
+        "ext_guide_chromium_hdr": "Chrome, Edge, Brave, dan Opera (Chromium)",
+        "ext_guide_chromium_steps": (
+            "1. Buka halaman ekstensi peramban (chrome://extensions, edge://extensions, brave://extensions, atau opera://extensions) lalu aktifkan Developer mode.\n"
+            "2. Klik Load unpacked dan pilih folder dist/extension-chromium.\n"
+            "3. Pastikan versi 1.4.0 aktif, lalu nyalakan peramban terkait di Pengaturan → Umum → Integrasi peramban."
+        ),
+        "ext_guide_firefox_hdr": "Mozilla Firefox",
+        "ext_guide_firefox_steps": (
+            "1. Buka about:debugging#/runtime/this-firefox, klik Load Temporary Add-on..., lalu pilih dist/extension-firefox/manifest.json (atau pasang paket .xpi bertanda tangan dari dist/extension-firefox.zip).\n"
+            "2. Aktifkan izin situs di about:addons, lalu nyalakan Firefox di Pengaturan → Umum → Integrasi peramban."
+        ),
+        "ext_guide_note": "Jika memperbarui dari versi lama dengan ID berbeda, hapus ekstensi lama terlebih dahulu lalu muat ulang folder ekstensi.",
+        "ext_guide_open_folder": "Buka folder ekstensi",
+        "ext_guide_open_md": "Panduan lengkap",
+        "ext_guide_close": "Tutup",
         # Menus
         "menu_tasks": "Tugas",
         "menu_add_url": "Tambah URL baru...",
@@ -619,7 +636,24 @@ STRINGS = {
         "empty_btn": "+ Add new download",
         "empty_ext_note": "Browser extension is installed separately · ",
         "empty_ext_link": "Installation guide",
-        "empty_ext_link_tip": "Open browser extension installation guide (docs/EXTENSION_INSTALL.md)",
+        "empty_ext_link_tip": "Open browser extension installation guide",
+        "ext_guide_title": "Install browser extension",
+        "ext_guide_subtitle": "Connect Chrome, Edge, Brave, Opera, or Firefox to capture downloads automatically.",
+        "ext_guide_chromium_hdr": "Chrome, Edge, Brave, and Opera (Chromium)",
+        "ext_guide_chromium_steps": (
+            "1. Open your browser's extensions page (chrome://extensions, edge://extensions, brave://extensions, or opera://extensions) and enable Developer mode.\n"
+            "2. Click Load unpacked and choose the dist/extension-chromium folder.\n"
+            "3. Confirm version 1.4.0 is active, then enable the browser under Settings → General → Browser integration."
+        ),
+        "ext_guide_firefox_hdr": "Mozilla Firefox",
+        "ext_guide_firefox_steps": (
+            "1. Open about:debugging#/runtime/this-firefox, click Load Temporary Add-on..., and pick dist/extension-firefox/manifest.json (or install a signed .xpi from dist/extension-firefox.zip).\n"
+            "2. Enable site permissions in about:addons, then turn on Firefox under Settings → General → Browser integration."
+        ),
+        "ext_guide_note": "If you are updating from an older version with a different ID, remove the old extension first and load the folder again.",
+        "ext_guide_open_folder": "Open extensions folder",
+        "ext_guide_open_md": "Full guide",
+        "ext_guide_close": "Close",
         # Menus
         "menu_tasks": "Tasks",
         "menu_add_url": "Add new URL...",

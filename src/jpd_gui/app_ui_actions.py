@@ -1762,17 +1762,74 @@ class _UiActionsMixin:
                 return cand
         return None
 
-    def open_extension_install_docs(self) -> bool:
-        """Opens `docs/EXTENSION_INSTALL.md` safely without throwing modal errors."""
-        doc_path = self.resolve_extension_install_docs_path()
-        if not doc_path:
-            return False
+    @staticmethod
+    def resolve_extensions_dir_path() -> Optional[str]:
+        """Resolves the packaged extensions directory across source checkout and frozen builds."""
+        candidates: list[str] = []
         try:
-            os.startfile(doc_path)
-            return True
-        except Exception as exc:
-            logger.warning("Could not open extension install docs %s: %s", doc_path, exc)
-            return False
+            repo_root = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+            candidates.append(os.path.join(repo_root, "dist", "extension-chromium"))
+            candidates.append(os.path.join(repo_root, "dist"))
+            candidates.append(os.path.join(repo_root, "extension"))
+        except Exception:
+            pass
+        if getattr(sys, "frozen", False):
+            exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+            candidates.append(os.path.join(exe_dir, "extension-chromium"))
+            candidates.append(os.path.join(exe_dir, "dist"))
+        for cand in candidates:
+            if os.path.isdir(cand):
+                return cand
+        return None
+
+    def open_extension_install_docs(self) -> bool:
+        """Opens the in-app Liquid Glass browser extension installation guide popup."""
+        existing = getattr(self, "_ext_guide_dialog", None)
+        if existing is not None:
+            try:
+                if existing.top.winfo_exists():
+                    existing.top.deiconify()
+                    existing.top.lift()
+                    existing.btn_close.focus_set()
+                    return True
+            except Exception:
+                self._ext_guide_dialog = None
+
+        from jpd_gui.dialogs import ExtensionInstallGuideDialog
+
+        doc_path = self.resolve_extension_install_docs_path()
+        ext_dir = self.resolve_extensions_dir_path()
+
+        def _open_md():
+            if not doc_path:
+                return
+            try:
+                os.startfile(doc_path)
+            except Exception as exc:
+                logger.warning("Could not open extension install docs %s: %s", doc_path, exc)
+
+        def _open_dir():
+            if not ext_dir:
+                return
+            try:
+                os.startfile(ext_dir)
+            except Exception as exc:
+                logger.warning("Could not open extensions folder %s: %s", ext_dir, exc)
+
+        def _on_closed():
+            if getattr(self, "_ext_guide_dialog", None) is dlg:
+                self._ext_guide_dialog = None
+
+        dlg = ExtensionInstallGuideDialog(
+            self.root,
+            extensions_dir=ext_dir,
+            docs_path=doc_path,
+            on_open_folder=_open_dir if ext_dir else None,
+            on_open_docs=_open_md if doc_path else None,
+            on_close=_on_closed,
+        )
+        self._ext_guide_dialog = dlg
+        return True
 
     def open_selected_folder(self):
         target_dir: Optional[str] = None
@@ -2089,6 +2146,9 @@ class _UiActionsMixin:
             comp_dlg = getattr(self, "_complete_dialog", None)
             if comp_dlg is not None and hasattr(comp_dlg, "refresh_language"):
                 comp_dlg.refresh_language()
+            ext_dlg = getattr(self, "_ext_guide_dialog", None)
+            if ext_dlg is not None and hasattr(ext_dlg, "refresh_language"):
+                ext_dlg.refresh_language()
             for pd in list(getattr(self, "progress_dialogs", {}).values()):
                 if pd is not None and hasattr(pd, "refresh_language"):
                     pd.refresh_language()

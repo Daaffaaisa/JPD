@@ -684,3 +684,73 @@ def test_details_reopen_same_size_renders_fg_and_uses_dock_sync(monkeypatch):
         assert "primary" in p.button_bounds and "secondary" in p.button_bounds and "copy" in p.button_bounds
     finally:
         _close_app(root, app)
+
+
+def test_click_selected_row_toggles_details_panel_closed(monkeypatch):
+    """Clicking the already-selected single row deselects it and hides the Details panel; switching rows or double-clicking still works."""
+    root, app, tmp_dir = _create_app("1280x800+30+30", reduced_motion=True)
+    try:
+        ids = _seed_tasks(app, tmp_dir)
+        p = app.details_panel
+        vp = app.tree.viewport
+        children = app.tree.get_children("")
+        t1 = ids["active"]
+        t2 = ids["completed"]
+        y1 = children.index(t1) * app.tree.row_height + app.tree.row_height // 2
+        y2 = children.index(t2) * app.tree.row_height + app.tree.row_height // 2
+
+        # 1. Click row 1 -> selects row 1 and opens Details panel
+        vp.event_generate("<Button-1>", x=120, y=y1, time=1000)
+        root.update()
+        assert app.tree.selection() == (t1,)
+        assert p.cur_width == DETAILS_PANEL_WIDTH
+
+        # 2. Click row 1 again (>500ms later, distinct single click) -> deselects and hides Details panel
+        vp.event_generate("<Button-1>", x=120, y=y1, time=2000)
+        root.update()
+        assert app.tree.selection() == ()
+        assert p.cur_width == 0
+
+        # 3. Click row 1 -> open -> click row 2 -> switches selection to row 2 (Details stays open) -> click row 2 again -> hides
+        vp.event_generate("<Button-1>", x=120, y=y1, time=3000)
+        root.update()
+        assert app.tree.selection() == (t1,)
+        assert p.cur_width == DETAILS_PANEL_WIDTH
+
+        vp.event_generate("<Button-1>", x=120, y=y2, time=4000)
+        root.update()
+        assert app.tree.selection() == (t2,)
+        assert p.cur_width == DETAILS_PANEL_WIDTH
+
+        vp.event_generate("<Button-1>", x=120, y=y2, time=5000)
+        root.update()
+        assert app.tree.selection() == ()
+        assert p.cur_width == 0
+
+        # 4. Multi-select {t1, t2} -> plain click on t1 narrows to (t1,) (keeps Details open) -> second click closes
+        app.tree.selection_set(t1, t2)
+        root.update()
+        vp.event_generate("<Button-1>", x=120, y=y1, time=6000)
+        root.update()
+        assert app.tree.selection() == (t1,)
+        assert p.cur_width == DETAILS_PANEL_WIDTH
+
+        vp.event_generate("<Button-1>", x=120, y=y1, time=7000)
+        root.update()
+        assert app.tree.selection() == ()
+        assert p.cur_width == 0
+
+        # 5. Double-click (two rapid <Button-1> clicks) on completed row still opens the file cleanly
+        comp_path = app.queue.get_task(t2).output_path
+        os.makedirs(os.path.dirname(comp_path), exist_ok=True)
+        with open(comp_path, "wb") as _f:
+            _f.write(b"ok")
+        opened: list[str] = []
+        monkeypatch.setattr(os, "startfile", lambda fp: opened.append(str(fp)))
+        vp.event_generate("<Button-1>", x=120, y=y2, time=8000)
+        vp.event_generate("<Button-1>", x=120, y=y2, time=8050)
+        root.update()
+        assert len(opened) == 1
+        assert os.path.normcase(opened[0]) == os.path.normcase(comp_path)
+    finally:
+        _close_app(root, app)

@@ -35,6 +35,7 @@ from jpd_gui.dialog_common import (
 from jpd_gui.dialog_add_url import AddUrlDialog
 from jpd_gui.dialog_consent import BrowserConflictConfirmDialog, ClipboardConsentDialog
 from jpd_gui.dialog_complete import DownloadCompleteDialog
+from jpd_gui.dialog_extension_guide import ExtensionInstallGuideDialog
 from jpd_gui.dialog_info import DownloadInfoDialog
 from jpd_gui.dialog_progress import DownloadProgressDialog
 from jpd_gui.dialog_options import OptionsDialog
@@ -48,6 +49,7 @@ __all__ = [
     "DownloadCompleteDialog",
     "DownloadInfoDialog",
     "DownloadProgressDialog",
+    "ExtensionInstallGuideDialog",
     "MAX_WINDOWS_PATH_LEN",
     "OptionsDialog",
     "WINDOWS_FORBIDDEN_NAME_CHARS",

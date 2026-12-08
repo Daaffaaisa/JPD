@@ -532,8 +532,12 @@ class GlassTableView(tk.Frame):
             return
 
         if row_id:
-            self._selected_ids = {row_id}
-            self._anchor_id = row_id
+            if self._selected_ids == {row_id}:
+                self._selected_ids.clear()
+                self._anchor_id = None
+            else:
+                self._selected_ids = {row_id}
+                self._anchor_id = row_id
         else:
             self._selected_ids.clear()
             self._anchor_id = None

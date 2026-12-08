@@ -120,18 +120,35 @@ def test_s5c_first_run_clean_localappdata_profile(tmp_path: Path, monkeypatch):
         assert ly1 > by2, f"Extension note ({ly1}) overlaps empty-state button ({by2})"
         assert ly2 <= vp.winfo_height()
 
-        # 3. Clicking the extension docs link opens docs/EXTENSION_INSTALL.md cleanly
+        # 3. Clicking the extension docs link opens the in-app Liquid Glass popup guide cleanly
         click_x = (lx1 + lx2) // 2
         click_y = (ly1 + ly2) // 2
         vp.event_generate("<Button-1>", x=click_x, y=click_y)
-        _pump(root, 3)
+        _pump(root, 4)
+        assert opened_paths == [], "Clicking link must open in-app popup, not external .md immediately"
+        guide_dlg = getattr(app, "_ext_guide_dialog", None)
+        assert guide_dlg is not None and guide_dlg.top.winfo_exists()
+        assert guide_dlg.lbl_title.cget("text") == tr("ext_guide_title", lang="id")
+        assert "1.4.0" in guide_dlg.lbl_chromium_steps.cget("text")
+        # Clicking link again reuses the existing popup (singleton)
+        vp.event_generate("<Button-1>", x=click_x, y=click_y)
+        _pump(root, 2)
+        assert getattr(app, "_ext_guide_dialog", None) is guide_dlg
+        # Optional 'Full guide' button inside popup opens docs/EXTENSION_INSTALL.md
+        guide_dlg._handle_open_docs()
         assert len(opened_paths) == 1
         assert opened_paths[0].endswith(os.path.join("docs", "EXTENSION_INSTALL.md"))
         assert os.path.isfile(opened_paths[0])
-
-        # 4. Switching language to EN updates empty state + extension note cleanly
+        # Switching language while popup is open updates popup text live, then Esc closes cleanly
         app.set_language("en")
-        _pump(root, 5)
+        _pump(root, 4)
+        assert guide_dlg.lbl_title.cget("text") == tr("ext_guide_title", lang="en")
+        guide_dlg.top.event_generate("<Escape>")
+        _pump(root, 3)
+        assert not guide_dlg.top.winfo_exists()
+        assert getattr(app, "_ext_guide_dialog", None) is None
+
+        # 4. Empty state + extension note also updated cleanly to EN
         empty_texts_en = [
             vp.itemcget(cid, "text")
             for cid in vp.find_withtag("empty_state")
