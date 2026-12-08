@@ -1337,6 +1337,11 @@ class DownloadInfoDialog:
         final_path = self.resolved_output_path()
         self.output_path = final_path
         final_cat = get_canonical_category_key(self.cat_var.get())
+        if target_dir:
+            try:
+                os.makedirs(target_dir, exist_ok=True)
+            except Exception:
+                pass
         if target_dir and self.remember_var.get():
             settings.set_category_path(final_cat, target_dir)
 

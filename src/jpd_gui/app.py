@@ -7279,6 +7279,7 @@ class JPDApp:
             row_height=60,
             on_add_url_click=self.open_add_url_dialog,
             on_retry_click=self.resume_task_by_id,
+            on_extension_docs_click=self.open_extension_install_docs,
         )
         self.tree.pack(fill=tk.BOTH, expand=True)
         self.tree.bind("<<TreeviewSelect>>", self._on_tree_select, add="+")
@@ -10892,6 +10893,39 @@ class JPDApp:
         for tid in tids:
             self.delete_task_by_id(tid)
         self._sync_contextual_toolbar()
+
+    @staticmethod
+    def resolve_extension_install_docs_path() -> Optional[str]:
+        """Resolves local `docs/EXTENSION_INSTALL.md` across source checkout and frozen builds."""
+        candidates: list[str] = []
+        try:
+            repo_root = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+            candidates.append(os.path.join(repo_root, "docs", "EXTENSION_INSTALL.md"))
+        except Exception:
+            pass
+        candidates.append(os.path.abspath(os.path.join("docs", "EXTENSION_INSTALL.md")))
+        if getattr(sys, "frozen", False):
+            exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+            candidates.append(os.path.join(exe_dir, "docs", "EXTENSION_INSTALL.md"))
+            meipass = getattr(sys, "_MEIPASS", None)
+            if meipass:
+                candidates.append(os.path.join(meipass, "docs", "EXTENSION_INSTALL.md"))
+        for cand in candidates:
+            if os.path.isfile(cand):
+                return cand
+        return None
+
+    def open_extension_install_docs(self) -> bool:
+        """Opens `docs/EXTENSION_INSTALL.md` safely without throwing modal errors."""
+        doc_path = self.resolve_extension_install_docs_path()
+        if not doc_path:
+            return False
+        try:
+            os.startfile(doc_path)
+            return True
+        except Exception as exc:
+            logger.warning("Could not open extension install docs %s: %s", doc_path, exc)
+            return False
 
     def open_selected_folder(self):
         target_dir: Optional[str] = None

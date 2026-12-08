@@ -94,6 +94,7 @@ class GlassTableView(tk.Frame):
         row_height: int = 60,
         on_add_url_click: Optional[Callable] = None,
         on_retry_click: Optional[Callable[[str], Any]] = None,
+        on_extension_docs_click: Optional[Callable[[], Any]] = None,
         **kwargs,
     ):
         bg = kwargs.pop("bg", THEME["tree_bg"])  # Match TactileTableContainer.inner_frame
@@ -103,6 +104,7 @@ class GlassTableView(tk.Frame):
         self.row_height = row_height
         self.on_add_url_click = on_add_url_click
         self.on_retry_click = on_retry_click
+        self.on_extension_docs_click = on_extension_docs_click
 
         # Column configuration: width, minwidth, anchor, title, command
         self._col_config: dict[str, dict[str, Any]] = {}
@@ -150,6 +152,7 @@ class GlassTableView(tk.Frame):
         self._empty_card_pil: Optional[Any] = None
         self._empty_card_key: Optional[tuple[Any, ...]] = None
         self._empty_btn_bounds: Optional[tuple[int, int, int, int]] = None
+        self._empty_ext_link_bounds: Optional[tuple[int, int, int, int]] = None
 
         # Zero-per-frame-PIL caches: extension tiles + bottom scroll fade + text measurement
         self._ext_tile_pils: dict[str, Any] = {}
@@ -499,6 +502,12 @@ class GlassTableView(tk.Frame):
             pass
         self.viewport.focus_set()
         if not self._items:
+            if self._empty_ext_link_bounds:
+                lx1, ly1, lx2, ly2 = self._empty_ext_link_bounds
+                if lx1 <= event.x <= lx2 and ly1 <= event.y <= ly2:
+                    if self.on_extension_docs_click:
+                        self.on_extension_docs_click()
+                    return
             if self._empty_btn_bounds:
                 bx1, by1, bx2, by2 = self._empty_btn_bounds
             else:
@@ -704,10 +713,22 @@ class GlassTableView(tk.Frame):
 
     def _on_mouse_move(self, event):
         if not self._items:
+            over_btn = False
+            over_link = False
             if self._empty_btn_bounds:
                 bx1, by1, bx2, by2 = self._empty_btn_bounds
                 over_btn = bx1 <= event.x <= bx2 and by1 <= event.y <= by2
-                self.viewport.configure(cursor="hand2" if over_btn else "")
+            if self._empty_ext_link_bounds:
+                lx1, ly1, lx2, ly2 = self._empty_ext_link_bounds
+                over_link = lx1 <= event.x <= lx2 and ly1 <= event.y <= ly2
+            self.viewport.configure(cursor="hand2" if (over_btn or over_link) else "")
+            if over_link:
+                if self._hover_tip_key != "empty_ext_link":
+                    self._hover_tip_key = "empty_ext_link"
+                    self._show_url_tooltip(event.x_root, event.y_root, tr("empty_ext_link_tip"))
+            elif self._hover_tip_key == "empty_ext_link":
+                self._hover_tip_key = None
+                self._hide_url_tooltip()
             return
 
         row_id = self._get_row_at_y(event.y)
@@ -1195,9 +1216,10 @@ class GlassTableView(tk.Frame):
             self._draw_focus_ring()
             return
 
-        if self._empty_btn_bounds is not None or self.viewport.find_withtag("empty_state"):
+        if self._empty_btn_bounds is not None or self._empty_ext_link_bounds is not None or self.viewport.find_withtag("empty_state"):
             self.viewport.delete("empty_state")
         self._empty_btn_bounds = None
+        self._empty_ext_link_bounds = None
 
         total_rows = len(self._items)
         start_idx = max(0, self._scroll_offset_y // self.row_height)
@@ -2065,7 +2087,7 @@ class GlassTableView(tk.Frame):
     ) -> list[int]:
         """Single source of truth for table empty state card rendering."""
         cx = ox + (vw // 2)
-        cy = oy + (vh // 2)
+        cy = oy + (vh // 2) - (10 if vh >= 230 else 0)
         card_w = min(420, max(280, vw - 60))
         card_h = 176
         x1 = cx - (card_w // 2)
@@ -2141,6 +2163,59 @@ class GlassTableView(tk.Frame):
         btn_tags = tags if for_overlay else ("empty_state", "empty_btn")
         created.append(draw_round_rectangle(canvas, bx1, by1, bx2, by2, r=15, fill=THEME["accent_primary"], outline=THEME["accent_glow"], tags=btn_tags))
         created.append(canvas.create_text(cx, by1 + (btn_h // 2), text=tr("empty_btn"), font=(FONT_DISPLAY, 8, "bold"), fill=THEME["accent_fg"], anchor=tk.CENTER, tags=btn_tags))
+
+        # Subtle, unobtrusive one-line browser extension note + clickable docs link below card
+        note_y = y2 + 18
+        if note_y + 10 <= oy + vh:
+            prefix_txt = tr("empty_ext_note")
+            link_txt = tr("empty_ext_link")
+            note_font = (FONT_FAMILY, 8)
+            link_font = (FONT_FAMILY, 8, "underline")
+            try:
+                f_note = self._font_obj_cache.get(note_font)
+                if f_note is None:
+                    f_note = tkfont.Font(root=canvas, font=note_font)
+                    self._font_obj_cache[note_font] = f_note
+                f_link = self._font_obj_cache.get(link_font)
+                if f_link is None:
+                    f_link = tkfont.Font(root=canvas, font=link_font)
+                    self._font_obj_cache[link_font] = f_link
+                pw = f_note.measure(prefix_txt)
+                lw = f_link.measure(link_txt)
+            except Exception:
+                pw = len(prefix_txt) * 5
+                lw = len(link_txt) * 5
+            total_w = pw + lw
+            start_x = cx - (total_w // 2)
+            link_x = start_x + pw
+            note_tags = tags if for_overlay else ("empty_state", "empty_ext_note")
+            link_tags = tags if for_overlay else ("empty_state", "empty_ext_link")
+            created.append(
+                canvas.create_text(
+                    start_x,
+                    note_y,
+                    text=prefix_txt,
+                    font=note_font,
+                    fill=THEME["text_muted"],
+                    anchor=tk.W,
+                    tags=note_tags,
+                )
+            )
+            created.append(
+                canvas.create_text(
+                    link_x,
+                    note_y,
+                    text=link_txt,
+                    font=link_font,
+                    fill=THEME["accent_primary"],
+                    anchor=tk.W,
+                    tags=link_tags,
+                )
+            )
+            if not for_overlay:
+                self._empty_ext_link_bounds = (link_x - 2, note_y - 9, link_x + lw + 2, note_y + 9)
+        elif not for_overlay:
+            self._empty_ext_link_bounds = None
         return created
 
     # =========================================================================

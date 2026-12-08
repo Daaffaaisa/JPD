@@ -130,6 +130,9 @@ STRINGS = {
         "empty_title": "Belum ada unduhan",
         "empty_desc": "Klik tombol di bawah untuk menambahkan tautan unduhan baru (atau aktifkan pemantauan clipboard di Pengaturan).",
         "empty_btn": "+ Tambah unduhan baru",
+        "empty_ext_note": "Ekstensi peramban dipasang terpisah · ",
+        "empty_ext_link": "Panduan pemasangan",
+        "empty_ext_link_tip": "Buka panduan pemasangan ekstensi peramban (docs/EXTENSION_INSTALL.md)",
         # Menus
         "menu_tasks": "Tugas",
         "menu_add_url": "Tambah URL baru...",
@@ -601,6 +604,9 @@ STRINGS = {
         "empty_title": "No downloads yet",
         "empty_desc": "Click the button below to add a new download link (or enable clipboard monitoring in Settings).",
         "empty_btn": "+ Add new download",
+        "empty_ext_note": "Browser extension is installed separately · ",
+        "empty_ext_link": "Installation guide",
+        "empty_ext_link_tip": "Open browser extension installation guide (docs/EXTENSION_INSTALL.md)",
         # Menus
         "menu_tasks": "Tasks",
         "menu_add_url": "Add new URL...",
