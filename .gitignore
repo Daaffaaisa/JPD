@@ -11,6 +11,7 @@ venv/
 
 # Executables & PyInstaller artifacts
 build/
+build_cache/
 dist/
 _internal/
 _app_cache/

@@ -23,10 +23,14 @@ if not exist "dist\JustPressDownload\JustPressDownload.exe" (
 echo [2/4] Building multi-browser extension packages...
 "%PY_CMD%" scripts\build_extensions.py --out-dir "dist" || exit /b 1
 
+echo [2.5/4] Ensuring official LGPL FFmpeg binary for HD video muxing...
+"%PY_CMD%" scripts\fetch_ffmpeg.py --out-dir "build_cache\ffmpeg" || exit /b 1
+
 echo [3/4] Staging installer files into dist\installer_stage...
 set "STAGE=dist\installer_stage"
 if exist "%STAGE%" rmdir /S /Q "%STAGE%"
 mkdir "%STAGE%" || exit /b 1
+mkdir "%STAGE%\bin" || exit /b 1
 mkdir "%STAGE%\docs" || exit /b 1
 mkdir "%STAGE%\extensions" || exit /b 1
 
@@ -35,6 +39,8 @@ if errorlevel 8 exit /b 1
 copy /Y "dist\JustPressDownloadHost\JustPressDownloadHost.exe" "%STAGE%\JustPressDownloadHost.exe" >nul || exit /b 1
 robocopy "dist\JustPressDownloadHost\_internal" "%STAGE%\_internal" /E /NFL /NDL /NJH /NJS /nc /ns /np >nul
 if errorlevel 8 exit /b 1
+copy /Y "build_cache\ffmpeg\ffmpeg.exe" "%STAGE%\bin\ffmpeg.exe" >nul || exit /b 1
+if exist "build_cache\ffmpeg\FFMPEG_LICENSE.txt" copy /Y "build_cache\ffmpeg\FFMPEG_LICENSE.txt" "%STAGE%\docs\FFMPEG_LICENSE.txt" >nul
 robocopy "dist\extension-chromium" "%STAGE%\extensions\extension-chromium" /E /NFL /NDL /NJH /NJS /nc /ns /np >nul
 if errorlevel 8 exit /b 1
 robocopy "dist\extension-firefox" "%STAGE%\extensions\extension-firefox" /E /NFL /NDL /NJH /NJS /nc /ns /np >nul

@@ -63,6 +63,7 @@ Filename: "{app}\JustPressDownload.exe"; Flags: nowait postinstall; Check: IsAut
 Filename: "{app}\JustPressDownloadHost.exe"; Parameters: "{code:GetInstallerUninstallParams}"; Flags: runhidden waituntilterminated; RunOnceId: "JPDUnregisterHost"
 
 [UninstallDelete]
+Type: filesandordirs; Name: "{app}\bin"
 Type: filesandordirs; Name: "{app}\manifests"
 Type: filesandordirs; Name: "{app}\_internal"
 Type: filesandordirs; Name: "{app}\extensions"
@@ -592,6 +593,8 @@ begin
     AppDir := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
     if DirExists(AppDir) then
     begin
+      if DirExists(AppDir + '\bin') then
+        DelTree(AppDir + '\bin', True, True, True);
       if DirExists(AppDir + '\manifests') then
         DelTree(AppDir + '\manifests', True, True, True);
       if DirExists(AppDir + '\_internal') then

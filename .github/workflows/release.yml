@@ -40,16 +40,26 @@ jobs:
           New-Item -ItemType Directory -Force -Path "release_artifacts" | Out-Null
           Copy-Item -Force "dist\extension-*.zip" "release_artifacts\"
 
-      - name: Package --onedir desktop zip with MIT + LGPLv3 compliance notices
+      - name: Fetch official LGPL FFmpeg for HD video muxing
+        shell: pwsh
+        run: |
+          python scripts/fetch_ffmpeg.py --out-dir "build_cache\ffmpeg"
+
+      - name: Package --onedir desktop zip with MIT + LGPL compliance notices
         shell: pwsh
         run: |
           $stage = Join-Path $env:RUNNER_TEMP "JustPressDownload-windows-x64"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          New-Item -ItemType Directory -Force -Path (Join-Path $stage "bin") | Out-Null
           New-Item -ItemType Directory -Force -Path (Join-Path $stage "docs") | Out-Null
           New-Item -ItemType Directory -Force -Path (Join-Path $stage "extensions") | Out-Null
           Copy-Item -Recurse -Force "dist\JustPressDownload\*" $stage
           Copy-Item -Force "JustPressDownloadHost.exe" $stage
           Copy-Item -Recurse -Force "dist\JustPressDownloadHost\_internal\*" (Join-Path $stage "_internal")
+          Copy-Item -Force "build_cache\ffmpeg\ffmpeg.exe" (Join-Path $stage "bin\ffmpeg.exe")
+          if (Test-Path "build_cache\ffmpeg\FFMPEG_LICENSE.txt") {
+            Copy-Item -Force "build_cache\ffmpeg\FFMPEG_LICENSE.txt" (Join-Path $stage "docs\FFMPEG_LICENSE.txt")
+          }
           Copy-Item -Recurse -Force "dist\extension-chromium" (Join-Path $stage "extensions\extension-chromium")
           Copy-Item -Recurse -Force "dist\extension-firefox" (Join-Path $stage "extensions\extension-firefox")
           Copy-Item -Force "dist\extension-firefox.zip" (Join-Path $stage "extensions\extension-firefox.zip")

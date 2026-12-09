@@ -103,20 +103,28 @@ LGPLv3 COMPLIANCE & RELINKING OBLIGATIONS:
 See `docs/python_license.txt` in the repository and https://docs.python.org/3/license.html.
 
 ================================================================================
-B. OPTIONAL EXTERNAL SUBPROCESS UTILITIES (NOT BUNDLED IN SOURCE REPO)
+B. EXTERNAL SUBPROCESS UTILITIES (BUNDLED IN PREBUILT WINDOWS RELEASES)
 ================================================================================
 
 --------------------------------------------------------------------------------
-9. FFmpeg / FFprobe (Optional — Required Only for Stream HD Muxing)
-   License     : GNU Lesser General Public License v2.1+ / v3.0+ (LGPL builds)
-                 or GNU GPL v2+/v3+ (if user installs a GPL build separately)
+9. FFmpeg (Bundled Standalone LGPL Binary for Stream HD Video+Audio Muxing)
+   License     : GNU Lesser General Public License v2.1 or later (LGPL-2.1-or-later)
    Project URL : https://ffmpeg.org/
+   Build Source: https://github.com/BtbN/FFmpeg-Builds
    Source Code : https://ffmpeg.org/download.html
 --------------------------------------------------------------------------------
 Just Press Download does NOT statically link FFmpeg and does NOT commit FFmpeg
-binaries to this repository. When available on `PATH` (or downloaded on demand
-by the user from an official build provider), `ffmpeg` and `ffprobe` are invoked
-strictly as separate external child processes (`subprocess`).
+binaries to this Git source repository. Prebuilt Windows installer and ZIP
+releases bundle the unmodified standalone LGPL `bin\ffmpeg.exe` binary from
+BtbN/FFmpeg-Builds alongside `docs\FFMPEG_LICENSE.txt`.
+
+LGPL COMPLIANCE:
+- `bin\ffmpeg.exe` is invoked strictly as a separate external child process
+  (`subprocess`) for remuxing high-definition video and audio streams.
+- Users may freely replace or remove `bin\ffmpeg.exe` at any time.
+- Full FFmpeg source code and build scripts are available at:
+  https://ffmpeg.org/download.html and https://github.com/BtbN/FFmpeg-Builds
+- LGPL v2.1 text: https://www.gnu.org/licenses/old-licenses/lgpl-2.1.txt
 
 DISTRIBUTION POLICY FOR FUTURE BINARY RELEASES:
 - If a future installer offers optional FFmpeg bundling or on-demand download,
