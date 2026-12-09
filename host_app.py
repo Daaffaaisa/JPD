@@ -9,6 +9,7 @@ Console subsystem executable connected to Chromium/Firefox stdio pipe:
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import struct
@@ -17,6 +18,36 @@ import sys
 import urllib.request
 
 MAX_NATIVE_MESSAGE_BYTES = 1_048_576
+
+
+def _ensure_native_stdio() -> None:
+    """Attaches inherited Win32 stdin/stdout pipes when built with --noconsole (SUBSYSTEM:WINDOWS)."""
+    if sys.platform != "win32":
+        return
+    if sys.stdin is not None and getattr(sys.stdin, "buffer", None) is not None and sys.stdout is not None and getattr(sys.stdout, "buffer", None) is not None:
+        return
+    try:
+        import ctypes
+        import msvcrt
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=False)
+        k32.GetStdHandle.argtypes = [ctypes.c_int]
+        k32.GetStdHandle.restype = ctypes.c_void_p
+        invalid_handle = ctypes.c_void_p(-1).value
+
+        if sys.stdin is None or getattr(sys.stdin, "buffer", None) is None:
+            h_in = k32.GetStdHandle(-10)  # STD_INPUT_HANDLE
+            if h_in and h_in != invalid_handle:
+                fd_in = msvcrt.open_osfhandle(h_in, os.O_RDONLY | os.O_BINARY)
+                sys.stdin = io.TextIOWrapper(os.fdopen(fd_in, "rb"), encoding="utf-8", errors="replace")
+
+        if sys.stdout is None or getattr(sys.stdout, "buffer", None) is None:
+            h_out = k32.GetStdHandle(-11)  # STD_OUTPUT_HANDLE
+            if h_out and h_out != invalid_handle:
+                fd_out = msvcrt.open_osfhandle(h_out, os.O_WRONLY | os.O_BINARY)
+                sys.stdout = io.TextIOWrapper(os.fdopen(fd_out, "wb"), encoding="utf-8", errors="replace")
+    except Exception:
+        pass
 
 
 def _write_native_reply(msg: dict) -> None:
@@ -30,6 +61,7 @@ def _write_native_reply(msg: dict) -> None:
 
 
 def main() -> None:
+    _ensure_native_stdio()
     if getattr(sys, "frozen", False):
         base_dir = os.path.dirname(os.path.abspath(sys.executable))
     else:
