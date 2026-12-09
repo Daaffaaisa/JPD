@@ -47,15 +47,12 @@ RestartApplications=no
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
-[Tasks]
-Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
-
 [Files]
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{autoprograms}\Just Press Download"; Filename: "{app}\JustPressDownload.exe"; IconFilename: "{app}\icon.ico"
-Name: "{autodesktop}\Just Press Download"; Filename: "{app}\JustPressDownload.exe"; IconFilename: "{app}\icon.ico"; Tasks: desktopicon
+Name: "{autodesktop}\Just Press Download"; Filename: "{app}\JustPressDownload.exe"; IconFilename: "{app}\icon.ico"; Check: ShouldCreateDesktopIcon
 
 [Run]
 Filename: "{app}\JustPressDownloadHost.exe"; Parameters: "{code:GetInstallerApplyParams}"; Flags: runhidden waituntilterminated; StatusMsg: "Applying initial settings and registering browser integration..."
@@ -71,10 +68,24 @@ Type: dirifempty; Name: "{app}\manifests"
 
 [Code]
 var
-  LangPage: TInputOptionWizardPage;
+  LangPage: TWizardPage;
+  LangRadioId: TNewRadioButton;
+  LangRadioEn: TNewRadioButton;
+
   DlDirPage: TInputDirWizardPage;
-  BrowserPage: TInputOptionWizardPage;
-  BehaviorPage: TInputOptionWizardPage;
+
+  BrowserPage: TWizardPage;
+  BrowserChecks: array[0..5] of TNewCheckBox;
+  BrowserKeys: array[0..5] of String;
+  BrowserLabels: array[0..5] of String;
+
+  BehaviorPage: TWizardPage;
+  BehaviorCloseToTray: TNewCheckBox;
+  BehaviorConfirmDelete: TNewCheckBox;
+  BehaviorAutostart: TNewCheckBox;
+  BehaviorStartMinimized: TNewCheckBox;
+  BehaviorRegisterProtocol: TNewCheckBox;
+  BehaviorDesktopIcon: TNewCheckBox;
 
 function GetDefaultDownloadsFolder(): String;
 var
@@ -87,20 +98,60 @@ begin
     Result := ExpandConstant('{userdocs}');
 end;
 
-procedure InitializeWizard();
+function CreatePageSubCaption(Page: TWizardPage; const Text: String): TNewStaticText;
 begin
-  { 1. App Language selection }
-  LangPage := CreateInputOptionPage(
+  Result := TNewStaticText.Create(Page);
+  Result.Parent := Page.Surface;
+  Result.Left := 0;
+  Result.Top := 0;
+  Result.Width := Page.SurfaceWidth;
+  Result.AutoSize := False;
+  Result.WordWrap := True;
+  Result.Caption := Text;
+  Result.Height := ScaleY(36);
+end;
+
+function CreateNativeRadio(Page: TWizardPage; const Caption: String; TopPos: Integer; Checked: Boolean): TNewRadioButton;
+begin
+  Result := TNewRadioButton.Create(Page);
+  Result.Parent := Page.Surface;
+  Result.Left := ScaleX(4);
+  Result.Top := TopPos;
+  Result.Width := Page.SurfaceWidth - ScaleX(8);
+  Result.Height := ScaleY(22);
+  Result.Caption := Caption;
+  Result.Checked := Checked;
+end;
+
+function CreateNativeCheck(Page: TWizardPage; const Caption: String; TopPos: Integer; Checked: Boolean): TNewCheckBox;
+begin
+  Result := TNewCheckBox.Create(Page);
+  Result.Parent := Page.Surface;
+  Result.Left := ScaleX(4);
+  Result.Top := TopPos;
+  Result.Width := Page.SurfaceWidth - ScaleX(8);
+  Result.Height := ScaleY(22);
+  Result.Caption := Caption;
+  Result.Checked := Checked;
+end;
+
+procedure InitializeWizard();
+var
+  I, RowTop, RowStep: Integer;
+  BrowserDefaults: array[0..5] of Boolean;
+begin
+  RowStep := ScaleY(26);
+
+  { 1. App Language selection (native Win32 radio buttons - DPI-safe) }
+  LangPage := CreateCustomPage(
     wpSelectDir,
     'App Language / Bahasa Aplikasi',
-    'Choose the display language for Just Press Download.',
-    'You can change this anytime later in Settings -> General.',
-    True,
-    False
+    'Choose the display language for Just Press Download.'
   );
-  LangPage.Add('Bahasa Indonesia');
-  LangPage.Add('English');
-  LangPage.SelectedValueIndex := 0;
+  CreatePageSubCaption(LangPage, 'You can change this anytime later in Settings -> General.');
+  RowTop := ScaleY(44);
+  LangRadioId := CreateNativeRadio(LangPage, 'Bahasa Indonesia', RowTop, True);
+  LangRadioEn := CreateNativeRadio(LangPage, 'English', RowTop + RowStep, False);
 
   { 2. Default Download Folder }
   DlDirPage := CreateInputDirPage(
@@ -114,47 +165,77 @@ begin
   DlDirPage.Add('Default folder:');
   DlDirPage.Values[0] := GetDefaultDownloadsFolder();
 
-  { 3. Browser Integration }
-  BrowserPage := CreateInputOptionPage(
+  { 3. Browser Integration (native Win32 checkboxes - DPI-safe) }
+  BrowserPage := CreateCustomPage(
     DlDirPage.ID,
     'Browser Integration',
-    'Select which browsers should connect to Just Press Download.',
-    'Registers per-user Native Messaging Hosts (no admin rights needed). You can toggle these anytime in Settings.',
-    False,
-    False
+    'Select which browsers should connect to Just Press Download.'
   );
-  BrowserPage.Add('Google Chrome');
-  BrowserPage.Add('Microsoft Edge');
-  BrowserPage.Add('Brave Browser');
-  BrowserPage.Add('Mozilla Firefox');
-  BrowserPage.Add('Opera Browser');
-  BrowserPage.Add('Other Chromium browsers (Vivaldi, Arc, etc.)');
-  BrowserPage.Values[0] := True;
-  BrowserPage.Values[1] := True;
-  BrowserPage.Values[2] := True;
-  BrowserPage.Values[3] := True;
-  BrowserPage.Values[4] := False;
-  BrowserPage.Values[5] := True;
+  CreatePageSubCaption(
+    BrowserPage,
+    'Registers per-user Native Messaging Hosts (no admin rights needed). You can toggle these anytime in Settings.'
+  );
 
-  { 4. Startup & Initial App Behavior }
-  BehaviorPage := CreateInputOptionPage(
+  BrowserKeys[0] := 'chrome';
+  BrowserKeys[1] := 'edge';
+  BrowserKeys[2] := 'brave';
+  BrowserKeys[3] := 'firefox';
+  BrowserKeys[4] := 'opera';
+  BrowserKeys[5] := 'other_chromium';
+
+  BrowserLabels[0] := 'Google Chrome';
+  BrowserLabels[1] := 'Microsoft Edge';
+  BrowserLabels[2] := 'Brave Browser';
+  BrowserLabels[3] := 'Mozilla Firefox';
+  BrowserLabels[4] := 'Opera Browser';
+  BrowserLabels[5] := 'Other Chromium browsers (Vivaldi, Arc, etc.)';
+
+  BrowserDefaults[0] := True;
+  BrowserDefaults[1] := True;
+  BrowserDefaults[2] := True;
+  BrowserDefaults[3] := True;
+  BrowserDefaults[4] := False;
+  BrowserDefaults[5] := True;
+
+  RowTop := ScaleY(44);
+  for I := 0 to 5 do
+    BrowserChecks[I] := CreateNativeCheck(BrowserPage, BrowserLabels[I], RowTop + (I * RowStep), BrowserDefaults[I]);
+
+  { 4. Startup & Initial App Behavior (native Win32 checkboxes - DPI-safe) }
+  BehaviorPage := CreateCustomPage(
     BrowserPage.ID,
     'Startup & Behavior',
-    'Configure initial desktop behavior for Just Press Download.',
-    'All options below can be changed anytime inside Settings -> General.',
-    False,
-    False
+    'Configure initial desktop behavior for Just Press Download.'
   );
-  BehaviorPage.Add('Minimize to system tray when closing the window');
-  BehaviorPage.Add('Ask for confirmation before removing downloads');
-  BehaviorPage.Add('Start Just Press Download automatically when Windows starts');
-  BehaviorPage.Add('Start minimized in system tray');
-  BehaviorPage.Add('Register justpressdownload:// protocol handler');
-  BehaviorPage.Values[0] := True;
-  BehaviorPage.Values[1] := True;
-  BehaviorPage.Values[2] := False;
-  BehaviorPage.Values[3] := False;
-  BehaviorPage.Values[4] := True;
+  CreatePageSubCaption(
+    BehaviorPage,
+    'All options below can be changed anytime inside Settings -> General.'
+  );
+
+  RowTop := ScaleY(44);
+  BehaviorCloseToTray := CreateNativeCheck(
+    BehaviorPage, 'Minimize to system tray when closing the window', RowTop, True
+  );
+  BehaviorConfirmDelete := CreateNativeCheck(
+    BehaviorPage, 'Ask for confirmation before removing downloads', RowTop + RowStep, True
+  );
+  BehaviorAutostart := CreateNativeCheck(
+    BehaviorPage, 'Start Just Press Download automatically when Windows starts', RowTop + (RowStep * 2), False
+  );
+  BehaviorStartMinimized := CreateNativeCheck(
+    BehaviorPage, 'Start minimized in system tray', RowTop + (RowStep * 3), False
+  );
+  BehaviorRegisterProtocol := CreateNativeCheck(
+    BehaviorPage, 'Register justpressdownload:// protocol handler', RowTop + (RowStep * 4), True
+  );
+  BehaviorDesktopIcon := CreateNativeCheck(
+    BehaviorPage, 'Create a desktop shortcut', RowTop + (RowStep * 5), True
+  );
+end;
+
+function ShouldCreateDesktopIcon(): Boolean;
+begin
+  Result := BehaviorDesktopIcon.Checked;
 end;
 
 function GetCleanAppDir(Param: String): String;
@@ -170,13 +251,56 @@ begin
     Result := '0';
 end;
 
+function GetSelectedBrowsersSummary(): String;
+var
+  I: Integer;
+begin
+  Result := '';
+  for I := 0 to 5 do
+  begin
+    if BrowserChecks[I].Checked then
+    begin
+      if Result <> '' then
+        Result := Result + ', ';
+      Result := Result + BrowserLabels[I];
+    end;
+  end;
+  if Result = '' then
+    Result := 'None';
+end;
+
+function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo,
+  MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String): String;
+var
+  S, LangLabel: String;
+begin
+  S := '';
+  if MemoDirInfo <> '' then
+    S := S + MemoDirInfo + NewLine + NewLine;
+
+  if LangRadioEn.Checked then
+    LangLabel := 'English'
+  else
+    LangLabel := 'Bahasa Indonesia';
+
+  S := S + 'Initial Configuration:' + NewLine;
+  S := S + Space + 'App language: ' + LangLabel + NewLine;
+  S := S + Space + 'Download folder: ' + RemoveBackslashUnlessRoot(Trim(DlDirPage.Values[0])) + NewLine;
+  S := S + Space + 'Browser integration: ' + GetSelectedBrowsersSummary() + NewLine;
+  if BehaviorDesktopIcon.Checked then
+    S := S + Space + 'Desktop shortcut: Yes' + NewLine
+  else
+    S := S + Space + 'Desktop shortcut: No' + NewLine;
+
+  Result := S;
+end;
+
 function GetInstallerApplyParams(Param: String): String;
 var
   LangCode, DlDir, Browsers, AppDir: String;
-  BrowserKeys: array[0..5] of String;
   I: Integer;
 begin
-  if LangPage.SelectedValueIndex = 1 then
+  if LangRadioEn.Checked then
     LangCode := 'en'
   else
     LangCode := 'id';
@@ -184,17 +308,10 @@ begin
   DlDir := RemoveBackslashUnlessRoot(Trim(DlDirPage.Values[0]));
   AppDir := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
 
-  BrowserKeys[0] := 'chrome';
-  BrowserKeys[1] := 'edge';
-  BrowserKeys[2] := 'brave';
-  BrowserKeys[3] := 'firefox';
-  BrowserKeys[4] := 'opera';
-  BrowserKeys[5] := 'other_chromium';
-
   Browsers := '';
   for I := 0 to 5 do
   begin
-    if BrowserPage.Values[I] then
+    if BrowserChecks[I].Checked then
     begin
       if Browsers <> '' then
         Browsers := Browsers + ',';
@@ -209,9 +326,9 @@ begin
     + ' --lang=' + LangCode
     + ' --download-dir="' + DlDir + '"'
     + ' --browsers=' + Browsers
-    + ' --close-to-tray=' + BoolToFlag(BehaviorPage.Values[0])
-    + ' --confirm-delete=' + BoolToFlag(BehaviorPage.Values[1])
-    + ' --autostart=' + BoolToFlag(BehaviorPage.Values[2])
-    + ' --start-minimized=' + BoolToFlag(BehaviorPage.Values[3])
-    + ' --register-protocol=' + BoolToFlag(BehaviorPage.Values[4]);
+    + ' --close-to-tray=' + BoolToFlag(BehaviorCloseToTray.Checked)
+    + ' --confirm-delete=' + BoolToFlag(BehaviorConfirmDelete.Checked)
+    + ' --autostart=' + BoolToFlag(BehaviorAutostart.Checked)
+    + ' --start-minimized=' + BoolToFlag(BehaviorStartMinimized.Checked)
+    + ' --register-protocol=' + BoolToFlag(BehaviorRegisterProtocol.Checked);
 end;
