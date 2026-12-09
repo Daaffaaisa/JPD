@@ -59,7 +59,7 @@ Filename: "{app}\JustPressDownloadHost.exe"; Parameters: "{code:GetInstallerAppl
 Filename: "{app}\JustPressDownload.exe"; Description: "{cm:LaunchProgram,Just Press Download}"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
-Filename: "{app}\JustPressDownloadHost.exe"; Parameters: "--installer-uninstall --install-dir=""{code:GetCleanAppDir}"""; Flags: runhidden waituntilterminated; RunOnceId: "JPDUnregisterHost"
+Filename: "{app}\JustPressDownloadHost.exe"; Parameters: "{code:GetInstallerUninstallParams}"; Flags: runhidden waituntilterminated; RunOnceId: "JPDUnregisterHost"
 
 [UninstallDelete]
 Type: files; Name: "{app}\manifests\com.justpressdownload.host.json"
@@ -86,6 +86,9 @@ var
   BehaviorStartMinimized: TNewCheckBox;
   BehaviorRegisterProtocol: TNewCheckBox;
   BehaviorDesktopIcon: TNewCheckBox;
+
+  UninstallRemoveUserData: Boolean;
+  UninstallWasVerySilent: Boolean;
 
 function GetDefaultDownloadsFolder(): String;
 var
@@ -331,4 +334,236 @@ begin
     + ' --autostart=' + BoolToFlag(BehaviorAutostart.Checked)
     + ' --start-minimized=' + BoolToFlag(BehaviorStartMinimized.Checked)
     + ' --register-protocol=' + BoolToFlag(BehaviorRegisterProtocol.Checked);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  UninsKey, UninsCmd: String;
+begin
+  { Append /SILENT to Windows Installed Apps UninstallString so clicking Uninstall
+    opens our custom Uninstaller Options window directly without Inno Setup's
+    duplicate legacy Yes/No confirmation prompt (while keeping the progress bar). }
+  if CurStep = ssPostInstall then
+  begin
+    UninsKey := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{8F4C7B2E-9D1A-4E63-B5C8-2F1E6A9D4C0B}_is1';
+    if RegQueryStringValue(HKEY_AUTO, UninsKey, 'UninstallString', UninsCmd) then
+    begin
+      if Pos('/SILENT', Uppercase(UninsCmd)) = 0 then
+        RegWriteStringValue(HKEY_AUTO, UninsKey, 'UninstallString', UninsCmd + ' /SILENT');
+    end;
+  end;
+end;
+
+function HasCmdLineSwitch(const SwitchName: String): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+  begin
+    if CompareText(ParamStr(I), SwitchName) = 0 then
+    begin
+      Result := True;
+      Exit;
+    end;
+  end;
+end;
+
+function ShowCustomUninstallDialog(var RemoveUserData: Boolean): Boolean;
+var
+  Form: TSetupForm;
+  HeaderPanel: TPanel;
+  TitleLabel, SubTitleLabel: TNewStaticText;
+  HeaderBevel, FooterBevel: TBevel;
+  RadioAppOnly, RadioCleanAll: TNewRadioButton;
+  DescAppOnly, DescCleanAll, NoteLabel: TNewStaticText;
+  UninstallBtn, CancelBtn: TNewButton;
+begin
+  Result := False;
+  RemoveUserData := False;
+
+  Form := CreateCustomForm(ScaleX(500), ScaleY(336), False, True);
+  try
+    Form.Caption := 'Uninstall Just Press Download {#AppVersion}';
+    Form.BorderStyle := bsDialog;
+    Form.Position := poScreenCenter;
+
+    { Top white header band (matches Setup wizard modern style) }
+    HeaderPanel := TPanel.Create(Form);
+    HeaderPanel.Parent := Form;
+    HeaderPanel.Left := 0;
+    HeaderPanel.Top := 0;
+    HeaderPanel.Width := Form.ClientWidth;
+    HeaderPanel.Height := ScaleY(66);
+    HeaderPanel.BevelOuter := bvNone;
+    HeaderPanel.ParentBackground := False;
+    HeaderPanel.Color := clWindow;
+
+    TitleLabel := TNewStaticText.Create(Form);
+    TitleLabel.Parent := HeaderPanel;
+    TitleLabel.Left := ScaleX(20);
+    TitleLabel.Top := ScaleY(12);
+    TitleLabel.Width := Form.ClientWidth - ScaleX(40);
+    TitleLabel.Color := clWindow;
+    TitleLabel.Font.Style := [fsBold];
+    TitleLabel.Font.Size := 10;
+    TitleLabel.Caption := 'Uninstall Just Press Download';
+
+    SubTitleLabel := TNewStaticText.Create(Form);
+    SubTitleLabel.Parent := HeaderPanel;
+    SubTitleLabel.Left := ScaleX(20);
+    SubTitleLabel.Top := ScaleY(34);
+    SubTitleLabel.Width := Form.ClientWidth - ScaleX(40);
+    SubTitleLabel.Color := clWindow;
+    SubTitleLabel.Caption := 'Choose how you want to remove Just Press Download from your computer.';
+
+    HeaderBevel := TBevel.Create(Form);
+    HeaderBevel.Parent := Form;
+    HeaderBevel.Left := 0;
+    HeaderBevel.Top := HeaderPanel.Height;
+    HeaderBevel.Width := Form.ClientWidth;
+    HeaderBevel.Height := ScaleY(2);
+    HeaderBevel.Shape := bsTopLine;
+
+    { Option 1: App only (default safe option) }
+    RadioAppOnly := TNewRadioButton.Create(Form);
+    RadioAppOnly.Parent := Form;
+    RadioAppOnly.Left := ScaleX(24);
+    RadioAppOnly.Top := ScaleY(84);
+    RadioAppOnly.Width := Form.ClientWidth - ScaleX(48);
+    RadioAppOnly.Height := ScaleY(22);
+    RadioAppOnly.Font.Style := [fsBold];
+    RadioAppOnly.Caption := 'Uninstall app only (Keep settings && download history)';
+    RadioAppOnly.Checked := True;
+
+    DescAppOnly := TNewStaticText.Create(Form);
+    DescAppOnly.Parent := Form;
+    DescAppOnly.Left := ScaleX(44);
+    DescAppOnly.Top := ScaleY(108);
+    DescAppOnly.Width := Form.ClientWidth - ScaleX(68);
+    DescAppOnly.AutoSize := False;
+    DescAppOnly.WordWrap := True;
+    DescAppOnly.Height := ScaleY(36);
+    DescAppOnly.Caption := 'Removes program files, shortcuts, and browser registrations. Keeps your settings and download list in case you reinstall later.';
+
+    { Option 2: Complete clean uninstall }
+    RadioCleanAll := TNewRadioButton.Create(Form);
+    RadioCleanAll.Parent := Form;
+    RadioCleanAll.Left := ScaleX(24);
+    RadioCleanAll.Top := ScaleY(154);
+    RadioCleanAll.Width := Form.ClientWidth - ScaleX(48);
+    RadioCleanAll.Height := ScaleY(22);
+    RadioCleanAll.Font.Style := [fsBold];
+    RadioCleanAll.Caption := 'Complete uninstall (Remove app, settings, and all app data)';
+    RadioCleanAll.Checked := False;
+
+    DescCleanAll := TNewStaticText.Create(Form);
+    DescCleanAll.Parent := Form;
+    DescCleanAll.Left := ScaleX(44);
+    DescCleanAll.Top := ScaleY(178);
+    DescCleanAll.Width := Form.ClientWidth - ScaleX(68);
+    DescCleanAll.AutoSize := False;
+    DescCleanAll.WordWrap := True;
+    DescCleanAll.Height := ScaleY(46);
+    DescCleanAll.Caption := 'Cleanly removes everything: program files, shortcuts, browser Native Messaging Hosts, protocol handler, startup entry, plus all settings, history, and %LOCALAPPDATA%\JustPressDownload.';
+
+    { Reassurance note }
+    NoteLabel := TNewStaticText.Create(Form);
+    NoteLabel.Parent := Form;
+    NoteLabel.Left := ScaleX(24);
+    NoteLabel.Top := ScaleY(236);
+    NoteLabel.Width := Form.ClientWidth - ScaleX(48);
+    NoteLabel.AutoSize := False;
+    NoteLabel.WordWrap := True;
+    NoteLabel.Height := ScaleY(32);
+    NoteLabel.Caption := 'Note: Your downloaded files (videos, documents, archives, etc.) in your Downloads folder will NOT be deleted.';
+
+    FooterBevel := TBevel.Create(Form);
+    FooterBevel.Parent := Form;
+    FooterBevel.Left := 0;
+    FooterBevel.Top := Form.ClientHeight - ScaleY(52);
+    FooterBevel.Width := Form.ClientWidth;
+    FooterBevel.Height := ScaleY(2);
+    FooterBevel.Shape := bsTopLine;
+
+    UninstallBtn := TNewButton.Create(Form);
+    UninstallBtn.Parent := Form;
+    UninstallBtn.Width := ScaleX(96);
+    UninstallBtn.Height := ScaleY(26);
+    UninstallBtn.Left := Form.ClientWidth - ScaleX(212);
+    UninstallBtn.Top := Form.ClientHeight - ScaleY(38);
+    UninstallBtn.Caption := '&Uninstall';
+    UninstallBtn.ModalResult := mrOk;
+    UninstallBtn.Default := True;
+
+    CancelBtn := TNewButton.Create(Form);
+    CancelBtn.Parent := Form;
+    CancelBtn.Width := ScaleX(96);
+    CancelBtn.Height := ScaleY(26);
+    CancelBtn.Left := Form.ClientWidth - ScaleX(108);
+    CancelBtn.Top := Form.ClientHeight - ScaleY(38);
+    CancelBtn.Caption := 'Cancel';
+    CancelBtn.ModalResult := mrCancel;
+    CancelBtn.Cancel := True;
+
+    if Form.ShowModal() = mrOk then
+    begin
+      RemoveUserData := RadioCleanAll.Checked;
+      Result := True;
+    end;
+  finally
+    Form.Free();
+  end;
+end;
+
+function InitializeUninstall(): Boolean;
+begin
+  UninstallRemoveUserData := False;
+  UninstallWasVerySilent := HasCmdLineSwitch('/VERYSILENT');
+  if UninstallWasVerySilent then
+  begin
+    UninstallRemoveUserData := HasCmdLineSwitch('/REMOVEUSERDATA');
+    Result := True;
+    Exit;
+  end;
+  Result := ShowCustomUninstallDialog(UninstallRemoveUserData);
+end;
+
+function GetInstallerUninstallParams(Param: String): String;
+begin
+  Result := '--installer-uninstall'
+    + ' --install-dir="' + RemoveBackslashUnlessRoot(ExpandConstant('{app}')) + '"'
+    + ' --remove-user-data=' + BoolToFlag(UninstallRemoveUserData);
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  DataDir: String;
+begin
+  if CurUninstallStep = usPostUninstall then
+  begin
+    if UninstallRemoveUserData then
+    begin
+      DataDir := ExpandConstant('{localappdata}\JustPressDownload');
+      if DirExists(DataDir) then
+        DelTree(DataDir, True, True, True);
+    end;
+    if not UninstallWasVerySilent then
+    begin
+      if UninstallRemoveUserData then
+        MsgBox(
+          'Just Press Download has been completely uninstalled, including all settings, download history, and app data.' + #13#10#13#10 +
+          'Your downloaded files in your Downloads folder were not modified.',
+          mbInformation,
+          MB_OK
+        )
+      else
+        MsgBox(
+          'Just Press Download has been uninstalled.' + #13#10#13#10 +
+          'Your settings and download history were kept in %LOCALAPPDATA%\JustPressDownload in case you reinstall later.',
+          mbInformation,
+          MB_OK
+        );
+    end;
+  end;
 end;

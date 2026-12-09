@@ -185,6 +185,8 @@ def test_inno_setup_script_and_release_workflow_contracts():
     assert "PrivilegesRequired=lowest" in iss
     assert "--installer-apply" in iss
     assert "--installer-uninstall" in iss
+    assert "--remove-user-data=" in iss
+    assert "ShowCustomUninstallDialog" in iss
     assert "JustPressDownload-Setup-{#AppVersion}" in iss
     assert "LangPage" in iss and "DlDirPage" in iss and "BrowserPage" in iss and "BehaviorPage" in iss
 
