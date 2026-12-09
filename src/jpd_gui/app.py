@@ -1381,17 +1381,9 @@ def main():
     if sys.platform == "win32":
         try:
             import ctypes
-            ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+            ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-5))
         except Exception:
-            try:
-                import ctypes
-                ctypes.windll.shcore.SetProcessDpiAwareness(2)
-            except Exception:
-                try:
-                    import ctypes
-                    ctypes.windll.user32.SetProcessDPIAware()
-                except Exception:
-                    pass
+            pass
 
     root = tk.Tk()
     app = JPDApp(root)

@@ -193,3 +193,9 @@ def test_inno_setup_script_and_release_workflow_contracts():
     rel_yml = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
     assert "packaging\\windows\\installer.iss" in rel_yml
     assert "release_artifacts/*.exe" in rel_yml
+
+    # High-DPI manifest must use Windows 10/11 Enhanced GDI Scaling (prevents 150%/200% font-only blowup on 2K/4K)
+    manifest = (REPO_ROOT / "packaging" / "windows" / "app.manifest").read_text(encoding="utf-8")
+    assert "<dpiAware xmlns=\"http://schemas.microsoft.com/SMI/2005/WindowsSettings\">false</dpiAware>" in manifest
+    assert "<gdiScaling xmlns=\"http://schemas.microsoft.com/SMI/2017/WindowsSettings\">true</gdiScaling>" in manifest
+    assert "PerMonitorV2" not in manifest

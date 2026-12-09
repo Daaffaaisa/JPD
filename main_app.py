@@ -25,20 +25,15 @@ src_dir = os.path.join(app_dir, "src")
 if os.path.exists(src_dir) and src_dir not in sys.path:
     sys.path.insert(0, src_dir)
 
-# Enable Per-Monitor V2 High-DPI Awareness on Windows
+# Enable Windows 10/11 Enhanced GDI Scaling (DPI_AWARENESS_CONTEXT_UNAWARE_GDISCALED = -5)
+# so Canvas layouts stay 100% proportional at 125%/150%/175%/200% DPI (2K/4K) with crisp GDI text.
 if sys.platform == "win32":
     import ctypes
 
     try:
-        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-5))
     except Exception:
-        try:
-            ctypes.windll.shcore.SetProcessDpiAwareness(2)
-        except Exception:
-            try:
-                ctypes.windll.user32.SetProcessDPIAware()
-            except Exception:
-                pass
+        pass
 
 from jpd_core.browser_ident import (
     check_local_server_ownership,
