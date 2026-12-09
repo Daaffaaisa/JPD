@@ -26,8 +26,11 @@ from jpd_gui.layout_metrics import (
     compute_details_layout_metrics,
     compute_transfer_strip_height,
     format_bytes,
+    get_sidebar_width_expanded,
+    scale_dim,
 )
 from jpd_gui.settings import settings
+import jpd_gui.theme as _theme_mod
 from jpd_gui.theme import (
     AmbientMeshEngine,
     FONT_BODY,
@@ -186,15 +189,18 @@ class GlassButtonCanvas(tk.Canvas):
         if w > 2 * r + 4 and (a is None or a > 0.15):
             self.create_line(r + 2, 2, w - r - 2, 2, fill=glint_col, width=1, tags="btn_fg")
         icon_photo = None
+        s = max(1.0, float(_theme_mod.get_dpi_scale(self)))
+        sp = lambda v: scale_dim(v, s)
+        icon_px = sp(14)
         if self.icon:
-            icon_photo = self._icon_photos.get((self.icon, 14))
+            icon_photo = self._icon_photos.get((self.icon, icon_px))
             if icon_photo is None:
                 try:
                     from PIL import ImageTk
-                    pil_im = get_hd_icon_image(self.icon, size=14)
+                    pil_im = get_hd_icon_image(self.icon, size=icon_px)
                     if pil_im:
                         icon_photo = ImageTk.PhotoImage(pil_im, master=self)
-                        self._icon_photos[(self.icon, 14)] = icon_photo
+                        self._icon_photos[(self.icon, icon_px)] = icon_photo
                 except Exception:
                     icon_photo = None
             self._icon_photo = icon_photo
@@ -207,12 +213,13 @@ class GlassButtonCanvas(tk.Canvas):
                         self._btn_font_obj = tkfont.Font(root=self, font=self.font)
                     tw = self._btn_font_obj.measure(self._text)
                 except Exception:
-                    tw = len(self._text) * 7
+                    tw = len(self._text) * sp(7)
                 self._meas_cache[mkey] = tw
-            total_w = 14 + 6 + tw
-            sx = max(8, (w - total_w) // 2)
-            self.create_image(sx + 7, h // 2, image=icon_photo, tags="btn_fg")
-            self.create_text(sx + 20, h // 2, text=self._text, fill=text_col, font=self.font, anchor=tk.W, tags="btn_fg")
+            gap_px = sp(6)
+            total_w = icon_px + gap_px + tw
+            sx = max(sp(8), (w - total_w) // 2)
+            self.create_image(sx + (icon_px // 2), h // 2, image=icon_photo, tags="btn_fg")
+            self.create_text(sx + icon_px + gap_px, h // 2, text=self._text, fill=text_col, font=self.font, anchor=tk.W, tags="btn_fg")
         elif icon_photo:
             self.create_image(w // 2, h // 2, image=icon_photo, tags="btn_fg")
         else:
@@ -671,14 +678,16 @@ class TransferStripPanel(tk.Canvas):
         return val
 
     def _compute_layout(self, w: int, h: int) -> dict[str, Any]:
-        compact = h <= 64
-        stitle_w = self._measure_cached("title", self._speed_title, self._f_title, 7)
+        s = max(1.0, float(_theme_mod.get_dpi_scale(self)))
+        sp = lambda v: scale_dim(v, s)
+        compact = h <= sp(64)
+        stitle_w = self._measure_cached("title", self._speed_title, self._f_title, sp(7))
         if compact:
-            pad_x = 18
-            col_gap = 16
-            cnum_w = self._measure_cached("num_cmp", self._speed_num, self._f_num_cmp, 11)
-            cunit_w = self._measure_cached("unit_cmp", self._speed_unit, self._f_unit_cmp, 7)
-            left_w = stitle_w + 8 + cnum_w + 4 + cunit_w
+            pad_x = sp(18)
+            col_gap = sp(16)
+            cnum_w = self._measure_cached("num_cmp", self._speed_num, self._f_num_cmp, sp(11))
+            cunit_w = self._measure_cached("unit_cmp", self._speed_unit, self._f_unit_cmp, sp(7))
+            left_w = stitle_w + sp(8) + cnum_w + sp(4) + cunit_w
 
             c_specs = [
                 (self._lbl_run_title, str(self._running_count)),
@@ -687,22 +696,22 @@ class TransferStripPanel(tk.Canvas):
             ]
             c_pairs: list[tuple[str, str, int, int, int]] = []
             for t_str, v_str in c_specs:
-                tw = self._measure_cached("title", t_str, self._f_title, 7)
-                vw = self._measure_cached("mval_cmp", v_str, self._f_m_val_cmp, 8)
-                c_pairs.append((t_str, v_str, tw, vw, tw + 6 + vw))
+                tw = self._measure_cached("title", t_str, self._f_title, sp(7))
+                vw = self._measure_cached("mval_cmp", v_str, self._f_m_val_cmp, sp(8))
+                c_pairs.append((t_str, v_str, tw, vw, tw + sp(6) + vw))
 
             right_w = sum(p[4] for p in c_pairs) + col_gap * 2
-            if (w - (2 * pad_x)) - left_w - right_w < 24:
-                pad_x = 12
-                col_gap = 10
+            if (w - (2 * pad_x)) - left_w - right_w < sp(24):
+                pad_x = sp(12)
+                col_gap = sp(10)
                 right_w = sum(p[4] for p in c_pairs) + col_gap * 2
 
-            rx1 = max(pad_x + left_w + 10, w - pad_x - right_w)
+            rx1 = max(pad_x + left_w + sp(10), w - pad_x - right_w)
             metric_rows = []
             cols_compat = []
             cur_x = rx1
             for t_str, v_str, tw, _vw, cw_i in c_pairs:
-                metric_rows.append((cur_x, 0, t_str, cur_x + tw + 6, 0, v_str))
+                metric_rows.append((cur_x, 0, t_str, cur_x + tw + sp(6), 0, v_str))
                 cols_compat.append((cur_x, t_str, v_str))
                 cur_x += cw_i + col_gap
 
@@ -716,8 +725,8 @@ class TransferStripPanel(tk.Canvas):
                 "spark_x1": 0,
                 "spark_w": 0,
                 "speed_title_pos": (pad_x, 0),
-                "speed_num_pos": (pad_x + stitle_w + 8, 0),
-                "speed_unit_pos": (pad_x + stitle_w + 8 + cnum_w + 4, 2),
+                "speed_num_pos": (pad_x + stitle_w + sp(8), 0),
+                "speed_unit_pos": (pad_x + stitle_w + sp(8) + cnum_w + sp(4), sp(2)),
                 "font_num": (FONT_DISPLAY, 14, "bold"),
                 "font_unit": (FONT_DISPLAY, 9, "bold"),
                 "font_mval": (FONT_DISPLAY, 11, "bold"),
@@ -725,50 +734,50 @@ class TransferStripPanel(tk.Canvas):
                 "cols": cols_compat,
             }
 
-        pad_x = 22
-        col_gap = 24
-        num_w = self._measure_cached("num", self._speed_num, self._f_num, 14)
-        unit_w = self._measure_cached("unit", self._speed_unit, self._f_unit, 8)
-        left_w = max(stitle_w, num_w + 6 + unit_w)
-        c1_w = max(self._measure_cached("title", self._lbl_run_title, self._f_title, 7),
-                   self._measure_cached("mval", str(self._running_count), self._f_m_val, 10))
-        c2_w = max(self._measure_cached("title", self._lbl_q_title, self._f_title, 7),
-                   self._measure_cached("mval", str(self._queued_count), self._f_m_val, 10))
-        c3_w = max(self._measure_cached("title", self._lbl_files_title, self._f_title, 7),
-                   self._measure_cached("mval", str(self._files_count), self._f_m_val, 10))
+        pad_x = sp(22)
+        col_gap = sp(24)
+        num_w = self._measure_cached("num", self._speed_num, self._f_num, sp(14))
+        unit_w = self._measure_cached("unit", self._speed_unit, self._f_unit, sp(8))
+        left_w = max(stitle_w, num_w + sp(6) + unit_w)
+        c1_w = max(self._measure_cached("title", self._lbl_run_title, self._f_title, sp(7)),
+                   self._measure_cached("mval", str(self._running_count), self._f_m_val, sp(10)))
+        c2_w = max(self._measure_cached("title", self._lbl_q_title, self._f_title, sp(7)),
+                   self._measure_cached("mval", str(self._queued_count), self._f_m_val, sp(10)))
+        c3_w = max(self._measure_cached("title", self._lbl_files_title, self._f_title, sp(7)),
+                   self._measure_cached("mval", str(self._files_count), self._f_m_val, sp(10)))
 
         right_w = c1_w + col_gap + c2_w + col_gap + c3_w
-        center_gap = (w - (2 * pad_x)) - left_w - right_w - 48
-        show_spark = center_gap >= 210 and w >= 640
-        if not show_spark and ((w - (2 * pad_x)) - left_w - right_w) < 36:
-            pad_x = 14
-            col_gap = 14
+        center_gap = (w - (2 * pad_x)) - left_w - right_w - sp(48)
+        show_spark = center_gap >= sp(210) and w >= sp(640)
+        if not show_spark and ((w - (2 * pad_x)) - left_w - right_w) < sp(36):
+            pad_x = sp(14)
+            col_gap = sp(14)
             right_w = c1_w + col_gap + c2_w + col_gap + c3_w
 
-        rx1 = max(pad_x + left_w + 14, w - pad_x - right_w)
+        rx1 = max(pad_x + left_w + sp(14), w - pad_x - right_w)
         c1_x = rx1
         c2_x = c1_x + c1_w + col_gap
         c3_x = c2_x + c2_w + col_gap
-        spark_x1 = pad_x + left_w + 26
-        spark_x2 = rx1 - 28
+        spark_x1 = pad_x + left_w + sp(26)
+        spark_x2 = rx1 - sp(28)
         cols_compat = [
             (c1_x, self._lbl_run_title, str(self._running_count)),
             (c2_x, self._lbl_q_title, str(self._queued_count)),
             (c3_x, self._lbl_files_title, str(self._files_count)),
         ]
-        metric_rows = [(cx, -13, ct, cx, 10, cv) for (cx, ct, cv) in cols_compat]
+        metric_rows = [(cx, sp(-13), ct, cx, sp(10), cv) for (cx, ct, cv) in cols_compat]
         return {
             "compact": False,
             "pad_x": pad_x,
             "num_w": num_w,
             "left_w": left_w,
             "right_w": right_w,
-            "show_spark": show_spark and (spark_x2 - spark_x1 >= 180),
+            "show_spark": show_spark and (spark_x2 - spark_x1 >= sp(180)),
             "spark_x1": spark_x1,
             "spark_w": max(0, spark_x2 - spark_x1),
-            "speed_title_pos": (pad_x, -17),
-            "speed_num_pos": (pad_x, 10),
-            "speed_unit_pos": (pad_x + num_w + 5, 15),
+            "speed_title_pos": (pad_x, sp(-17)),
+            "speed_num_pos": (pad_x, sp(10)),
+            "speed_unit_pos": (pad_x + num_w + sp(5), sp(15)),
             "font_num": (FONT_DISPLAY, 20, "bold"),
             "font_unit": (FONT_DISPLAY, 10, "bold"),
             "font_mval": (FONT_DISPLAY, 13, "bold"),
@@ -819,11 +828,13 @@ class TransferStripPanel(tk.Canvas):
 
         spark_id = self._fg_items.get("spark_img")
         sline_id = self._fg_items.get("spark_line")
-        if lay["show_spark"] and lay["spark_w"] >= 180:
-            spark_h = max(36, h - 32)
+        s = max(1.0, float(_theme_mod.get_dpi_scale(self)))
+        sp = lambda v: scale_dim(v, s)
+        if lay["show_spark"] and lay["spark_w"] >= sp(180):
+            spark_h = max(sp(36), h - sp(32))
             sx = lay["spark_x1"]
             sw_cur = lay["spark_w"]
-            sy = (h - spark_h) // 2 + 2
+            sy = (h - spark_h) // 2 + sp(2)
             if resizing:
                 if spark_id is not None:
                     self.itemconfigure(spark_id, state="hidden")
@@ -929,7 +940,9 @@ class TactileStorageCard(tk.Canvas):
 
     def __init__(self, parent: tk.Widget, on_open_folder: Any, r: int = RADIUS_SM):
         bg_col = parent.cget("bg") if hasattr(parent, "cget") else THEME["tree_bg"]
-        super().__init__(parent, height=82, bg=bg_col, highlightthickness=0, bd=0)
+        self._scale = max(1.0, float(_theme_mod.get_dpi_scale(parent)))
+        sp = lambda v: scale_dim(v, self._scale)
+        super().__init__(parent, height=sp(82), bg=bg_col, highlightthickness=0, bd=0)
         self.r = r
         self.on_open_folder = on_open_folder
         self._card_photo: Optional[Any] = None
@@ -937,8 +950,8 @@ class TactileStorageCard(tk.Canvas):
         self._display_path = self._resolve_default_path()
 
         self.item_title = self.create_text(
-            12,
-            15,
+            sp(12),
+            sp(15),
             text=tr("sec_saving_to"),
             fill=THEME["text_muted"],
             font=(FONT_FAMILY, 8),
@@ -946,8 +959,8 @@ class TactileStorageCard(tk.Canvas):
             tags="card_fg",
         )
         self.item_path = self.create_text(
-            12,
-            32,
+            sp(12),
+            sp(32),
             text=self._display_path,
             fill=THEME["text_primary"],
             font=(FONT_DISPLAY, 9, "bold"),
@@ -961,9 +974,9 @@ class TactileStorageCard(tk.Canvas):
             self,
             text=tr("sb_open_folder"),
             command=on_open_folder,
-            width=184,
-            height=28,
-            radius=RADIUS_BTN,
+            width=sp(184),
+            height=sp(28),
+            radius=sp(RADIUS_BTN),
             font=(FONT_FAMILY, 8, "bold"),
             tooltip=tr("tip_folder"),
             tint_rgba=GLASS_FILL_RGBA,
@@ -973,7 +986,7 @@ class TactileStorageCard(tk.Canvas):
             icon="folder",
         )
         self.tooltip_open = self.btn_open.tooltip_obj
-        self.btn_win_id = self.create_window(10, 48, window=self.btn_open, anchor=tk.NW, width=184, height=28)
+        self.btn_win_id = self.create_window(sp(10), sp(48), window=self.btn_open, anchor=tk.NW, width=sp(184), height=sp(28))
         self._fade_alpha: Optional[float] = None
 
         self.bind("<Configure>", self._schedule_redraw, add="+")
@@ -1031,9 +1044,11 @@ class TactileStorageCard(tk.Canvas):
         h = self.winfo_height()
         if w < 40 or h < 36:
             return
+        s = getattr(self, "_scale", 1.0)
+        sp = lambda v: scale_dim(v, s)
         resizing = _is_window_resizing(self)
         opaque = is_opaque_mode()
-        compact_bar = h < 70
+        compact_bar = h < sp(70)
         title_raw = self.lbl_title.cget("text")
         rx, ry, _, _ = get_widget_root_coords(self)
         qrx = (rx // 16) * 16
@@ -1053,24 +1068,24 @@ class TactileStorageCard(tk.Canvas):
 
         _apply_canvas_glass_backdrop(self, tint_rgba=GLASS_FILL_RGBA)
         old_bg = self.find_withtag("card_bg")
-        lx2 = max(14, w - 12)
+        lx2 = max(sp(14), w - sp(12))
         if len(old_bg) == 1 and self.type(old_bg[0]) == "line":
-            self.coords(old_bg[0], 12, 1, lx2, 1)
+            self.coords(old_bg[0], sp(12), 1, lx2, 1)
             self.itemconfigure(old_bg[0], fill=THEME["glass_border"])
         else:
             if old_bg:
                 self.delete(*old_bg)
-            self.create_line(12, 1, lx2, 1, fill=THEME["glass_border"], width=1, tags="card_bg")
+            self.create_line(sp(12), 1, lx2, 1, fill=THEME["glass_border"], width=1, tags="card_bg")
         self.tag_lower("bg_mesh")
         self.tag_raise("card_bg", "bg_mesh")
         self.tag_raise("card_fg")
 
-        btn_h = 26 if compact_bar else 28
-        btn_y = max(22, h - btn_h - 4) if compact_bar else 48
-        btn_w = max(40, w - 20)
+        btn_h = sp(26) if compact_bar else sp(28)
+        btn_y = max(sp(22), h - btn_h - sp(4)) if compact_bar else sp(48)
+        btn_w = max(sp(40), w - sp(20))
         if compact_bar:
             title_txt = f"{title_raw}:"
-            self.coords(self.item_title, 12, 12)
+            self.coords(self.item_title, sp(12), sp(12))
             try:
                 f_ct = getattr(self, "_compact_title_font", None)
                 if f_ct is None:
@@ -1078,16 +1093,16 @@ class TactileStorageCard(tk.Canvas):
                     self._compact_title_font = f_ct
                 title_w = f_ct.measure(title_txt + " ")
             except Exception:
-                title_w = len(title_txt) * 6 + 6
+                title_w = len(title_txt) * sp(6) + sp(6)
             self.itemconfigure(self.item_title, text=title_txt)
-            self.coords(self.item_path, 12 + title_w, 12)
+            self.coords(self.item_path, sp(12) + title_w, sp(12))
         else:
-            self.coords(self.item_title, 12, 15)
+            self.coords(self.item_title, sp(12), sp(15))
             self.itemconfigure(self.item_title, text=title_raw)
-            self.coords(self.item_path, 12, 32)
+            self.coords(self.item_path, sp(12), sp(32))
         self.itemconfigure(self.item_path, text=self._display_path)
 
-        self.coords(self.btn_win_id, 10, btn_y)
+        self.coords(self.btn_win_id, sp(10), btn_y)
         self.itemconfigure(self.btn_win_id, width=btn_w, height=btn_h)
         if getattr(self, "_last_btn_dims", None) != (btn_w, btn_h):
             self._last_btn_dims = (btn_w, btn_h)
@@ -1127,9 +1142,10 @@ class SidebarGlassContainer(tk.Canvas):
         _bind_redraw_cleanup(self, "_redraw_debounce_id")
 
     def _calc_pads(self, w: int) -> tuple[int, int]:
-        if w < 100:
-            return 5, 11
-        return 8, 10
+        s = max(1.0, float(_theme_mod.get_dpi_scale(self)))
+        if w < scale_dim(100, s):
+            return scale_dim(5, s), scale_dim(11, s)
+        return scale_dim(8, s), scale_dim(10, s)
 
     def set_animating(self, animating: bool):
         self._animating = animating
@@ -1190,8 +1206,9 @@ class SidebarGlassContainer(tk.Canvas):
                 key = (w, h, r, qrx, qry, fast, is_opaque_mode())
                 if not force and key == self._panel_cache_key and self._panel_photo is not None and self.find_withtag("card_bg"):
                     return
+                s = max(1.0, float(_theme_mod.get_dpi_scale(self)))
                 self._panel_photo = AmbientMeshEngine.get_shared().create_sliced_panel_photo(
-                    base_w=max(w, SIDEBAR_WIDTH_EXPANDED),
+                    base_w=max(w, get_sidebar_width_expanded(s)),
                     w=w,
                     h=h,
                     r=r,
@@ -1253,12 +1270,14 @@ class SidebarSectionCanvas(tk.Canvas):
     """Seamless glass section header inside the sidebar navigation scroller."""
 
     def __init__(self, parent: tk.Widget, text: str, height: int = 22, show_divider: bool = False):
+        self._scale = max(1.0, float(_theme_mod.get_dpi_scale(parent)))
+        sp = lambda v: scale_dim(v, self._scale)
         super().__init__(parent, height=height, bg=THEME["tree_bg"], highlightthickness=0, bd=0)
         self.show_divider = show_divider
         self._fade_alpha: Optional[float] = None
-        text_y = 12 if show_divider else 3
+        text_y = sp(12) if show_divider else sp(3)
         self.item_text = self.create_text(
-            10,
+            sp(10),
             text_y,
             text=text,
             fill=THEME["text_tertiary"],
@@ -1319,14 +1338,15 @@ class SidebarSectionCanvas(tk.Canvas):
         self._sec_cache_key = skey
 
         _apply_canvas_glass_backdrop(self, tint_rgba=GLASS_FILL_RGBA)
+        sp = lambda v: scale_dim(v, getattr(self, "_scale", 1.0))
         old_div = self.find_withtag("sec_div")
-        if self.show_divider and w > 24:
+        if self.show_divider and w > sp(24):
             if len(old_div) == 1:
-                self.coords(old_div[0], 10, 5, w - 10, 5)
+                self.coords(old_div[0], sp(10), sp(5), w - sp(10), sp(5))
             else:
                 if old_div:
                     self.delete(*old_div)
-                self.create_line(10, 5, w - 10, 5, fill=THEME["glass_border"], width=1, tags="sec_div")
+                self.create_line(sp(10), sp(5), w - sp(10), sp(5), fill=THEME["glass_border"], width=1, tags="sec_div")
         elif old_div:
             self.delete(*old_div)
         self.tag_raise("sec_div")
@@ -1662,7 +1682,8 @@ class SidebarNavItem(tk.Canvas):
         on_click: Optional[Any] = None,
         on_double_click: Optional[Any] = None,
     ):
-        super().__init__(parent, bg=THEME["tree_bg"], highlightthickness=0, bd=0, cursor="hand2", height=32, takefocus=True)
+        self._scale = max(1.0, float(_theme_mod.get_dpi_scale(parent)))
+        super().__init__(parent, bg=THEME["tree_bg"], highlightthickness=0, bd=0, cursor="hand2", height=scale_dim(32, self._scale), takefocus=True)
         self.key = key
         self.icon_glyph = icon.replace("\ufe0f", "")
         self.raw_text = text
@@ -1710,8 +1731,10 @@ class SidebarNavItem(tk.Canvas):
         if w < 16 or h < 16:
             return
 
+        s = getattr(self, "_scale", 1.0)
+        sp = lambda v: scale_dim(v, s)
         mid_y = h // 2
-        compact_layout = self.is_compact or w < 100
+        compact_layout = self.is_compact or w < sp(100)
         a = self._fade_alpha
         fade_base = THEME["surface_alt"]
 
@@ -1747,44 +1770,45 @@ class SidebarNavItem(tk.Canvas):
 
         # 1. Translucent rounded glass pill for active or hovered state
         if compact_layout:
-            cx = (w // 2) if w <= 54 else 23
-            px1, py1, px2, py2 = max(4, cx - 17), 2, min(w - 4, cx + 17), h - 2
+            cx = (w // 2) if w <= sp(54) else sp(23)
+            px1, py1, px2, py2 = max(sp(4), cx - sp(17)), sp(2), min(w - sp(4), cx + sp(17)), h - sp(2)
         else:
-            px1, py1, px2, py2 = 4, 2, w - 4, h - 2
+            px1, py1, px2, py2 = sp(4), sp(2), w - sp(4), h - sp(2)
+        rad_btn = sp(RADIUS_BTN)
         if self.is_active and (a is None or a > 0.03):
             pill_fill = interpolate_color(fade_base, THEME["nav_active_fill"], a) if a is not None else THEME["nav_active_fill"]
             pill_outline = THEME["focus_ring"] if show_focus else (
                 interpolate_color(fade_base, THEME["nav_active_border"], a) if a is not None else THEME["nav_active_border"]
             )
-            draw_round_rectangle(self, px1, py1, px2, py2, r=RADIUS_BTN, fill=pill_fill, outline=pill_outline, width=2 if show_focus else 1, tags="nav_fg")
+            draw_round_rectangle(self, px1, py1, px2, py2, r=rad_btn, fill=pill_fill, outline=pill_outline, width=2 if show_focus else 1, tags="nav_fg")
         elif self.is_hovered and (a is None or a > 0.05):
             hov_fill = interpolate_color(fade_base, "#171e2b", a) if a is not None else "#171e2b"
             hov_outline = THEME["focus_ring"] if show_focus else (
                 interpolate_color(fade_base, THEME["border"], a) if a is not None else THEME["border"]
             )
-            draw_round_rectangle(self, px1, py1, px2, py2, r=RADIUS_BTN, fill=hov_fill, outline=hov_outline, width=2 if show_focus else 1, tags="nav_fg")
+            draw_round_rectangle(self, px1, py1, px2, py2, r=rad_btn, fill=hov_fill, outline=hov_outline, width=2 if show_focus else 1, tags="nav_fg")
         elif show_focus and (a is None or a > 0.05):
-            draw_round_rectangle(self, px1, py1, px2, py2, r=RADIUS_BTN, fill="", outline=THEME["focus_ring"], width=2, tags="nav_fg")
+            draw_round_rectangle(self, px1, py1, px2, py2, r=rad_btn, fill="", outline=THEME["focus_ring"], width=2, tags="nav_fg")
 
-        # 2. Compact icon-only mode (for collapsed 56px sidebar rail)
+        # 2. Compact icon-only mode (for collapsed 56*s px sidebar rail)
         if compact_layout:
-            icon_x = (w // 2) if w <= 54 else 23
+            icon_x = (w // 2) if w <= sp(54) else sp(23)
             icon_fg = THEME["accent_glow"] if self.is_active else THEME["text_secondary"]
             if a is not None and self.is_active:
                 icon_fg = interpolate_color(THEME["text_secondary"], THEME["accent_glow"], a)
             self.create_text(icon_x, mid_y, text=self.icon_glyph, fill=icon_fg, font=(FONT_DISPLAY, 10), anchor=tk.CENTER, tags="nav_fg")
             if self.count > 0 and (a is None or a > 0.04):
                 pip_fill = interpolate_color(fade_base, THEME["danger"], a) if a is not None else THEME["danger"]
-                dx = icon_x + 7
-                self.create_oval(dx, 5, dx + 7, 12, fill=pip_fill, outline=THEME["tree_bg"], width=1, tags="nav_fg")
+                dx = icon_x + sp(7)
+                self.create_oval(dx, sp(5), dx + sp(7), sp(12), fill=pip_fill, outline=THEME["tree_bg"], width=1, tags="nav_fg")
             return
 
         # 3. Expanded clean label + right-aligned tabular count numeral (per approved mockup)
         if a is not None and a <= 0.03:
             return
         badge_str = str(self.count)
-        badge_x = w - 14
-        badge_w = max(18, len(badge_str) * 7 + 8)
+        badge_x = w - sp(14)
+        badge_w = max(sp(18), len(badge_str) * sp(7) + sp(8))
         badge_fg = self._fade_badge_fg_override or (THEME["accent_glow"] if self.is_active else THEME["text_muted"])
         if a is not None:
             badge_fg = self._fade_badge_fg_override or interpolate_color(fade_base, badge_fg, a)
@@ -1799,8 +1823,8 @@ class SidebarNavItem(tk.Canvas):
             tags="nav_fg",
         )
 
-        text_x = 14
-        avail_w = max(20, (badge_x - badge_w) - text_x - 6)
+        text_x = sp(14)
+        avail_w = max(sp(20), (badge_x - badge_w) - text_x - sp(6))
         txt_font = (FONT_DISPLAY if self.is_active else FONT_FAMILY, 9, "bold" if self.is_active else "normal")
         disp_text = self._fit_label(self.raw_text, avail_w, txt_font)
         text_fg = self._fade_fg_override or (THEME["text_primary"] if self.is_active else THEME["text_secondary"])
@@ -1945,8 +1969,9 @@ class ModernMainPaned:
 
     def __init__(self, parent: tk.Misc, bg: str):
         self.container = tk.Frame(parent, bg=bg)
+        self._scale = max(1.0, float(_theme_mod.get_dpi_scale(parent)))
         self._panes: list[tk.Widget] = []
-        self._sidebar_width: int = SIDEBAR_WIDTH_EXPANDED
+        self._sidebar_width: int = get_sidebar_width_expanded(self._scale)
         self._sidebar_visible: bool = True
         self._manual_layout: bool = False
         self._details_widget: Optional[tk.Widget] = None
@@ -1991,9 +2016,10 @@ class ModernMainPaned:
             elif sidebar.winfo_manager() == "place":
                 sidebar.place_forget()
 
+        s = getattr(self, "_scale", 1.0)
         top_win = self.container.winfo_toplevel()
-        win_w = top_win.winfo_width() if top_win.winfo_width() > 100 else (cw + 32)
-        win_h = top_win.winfo_height() if top_win.winfo_height() > 100 else (ch + 57)
+        win_w = top_win.winfo_width() if top_win.winfo_width() > 100 else (cw + scale_dim(32, s))
+        win_h = top_win.winfo_height() if top_win.winfo_height() > 100 else (ch + scale_dim(57, s))
         dm = compute_details_layout_metrics(
             win_w=win_w,
             win_h=win_h,
@@ -2002,6 +2028,7 @@ class ModernMainPaned:
             sb_vis=self._sidebar_visible,
             sb_w=self._sidebar_width,
             details_w=self._details_width if self._details_widget is not None else 0,
+            scale=s,
         )
         self._details_overlay = bool(dm["overlay"])
         if right is not None:

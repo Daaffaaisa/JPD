@@ -20,6 +20,8 @@ from typing import Any, Callable, Optional, Sequence
 import tkinter as tk
 import tkinter.font as tkfont
 
+from jpd_gui.layout_metrics import scale_dim
+import jpd_gui.theme as _theme_mod
 from jpd_gui.theme import (
     THEME,
     GLASS_FILL_RGBA,
@@ -101,6 +103,10 @@ class GlassTableView(tk.Frame):
         super().__init__(parent, bg=bg, **kwargs)
 
         self.columns_keys = list(columns)
+        self._scale = max(1.0, float(_theme_mod.get_dpi_scale(parent)))
+        sp = lambda v: scale_dim(v, self._scale)
+        self.HEADER_HEIGHT = sp(34)
+        self._tile_size = sp(38)
         self.row_height = row_height
         self.on_add_url_click = on_add_url_click
         self.on_retry_click = on_retry_click
@@ -109,13 +115,13 @@ class GlassTableView(tk.Frame):
         # Column configuration: width, minwidth, anchor, title, command
         self._col_config: dict[str, dict[str, Any]] = {}
         defaults = {
-            "name": {"width": 260, "minwidth": 150, "anchor": tk.W, "title": "Name"},
-            "status": {"width": 112, "minwidth": 104, "anchor": tk.W, "title": "Status"},
-            "size": {"width": 84, "minwidth": 76, "anchor": tk.E, "title": "Size"},
-            "speed": {"width": 104, "minwidth": 96, "anchor": tk.E, "title": "Speed"},
+            "name": {"width": sp(260), "minwidth": sp(150), "anchor": tk.W, "title": "Name"},
+            "status": {"width": sp(112), "minwidth": sp(104), "anchor": tk.W, "title": "Status"},
+            "size": {"width": sp(84), "minwidth": sp(76), "anchor": tk.E, "title": "Size"},
+            "speed": {"width": sp(104), "minwidth": sp(96), "anchor": tk.E, "title": "Speed"},
             # Fallback definitions if instantiated manually with legacy columns
-            "progress": {"width": 135, "minwidth": 110, "anchor": tk.W, "title": "Progress"},
-            "url": {"width": 240, "minwidth": 120, "anchor": tk.W, "title": "Download URL"},
+            "progress": {"width": sp(135), "minwidth": sp(110), "anchor": tk.W, "title": "Progress"},
+            "url": {"width": sp(240), "minwidth": sp(120), "anchor": tk.W, "title": "Download URL"},
         }
         for k in self.columns_keys:
             cfg = dict(defaults.get(k, {"width": 120, "minwidth": 80, "anchor": tk.W, "title": k.title()}))
@@ -874,7 +880,8 @@ class GlassTableView(tk.Frame):
         try:
             from PIL import Image, ImageDraw, ImageTk
 
-            size = 38
+            size = getattr(self, "_tile_size", 38)
+            dpi_s = getattr(self, "_scale", 1.0)
             scale = 2
             s = size * scale
             im = Image.new("RGBA", (s, s), (0, 0, 0, 0))
@@ -882,12 +889,12 @@ class GlassTableView(tk.Frame):
             # Neutral tile fill rgba(255,255,255,.07) + border rgba(255,255,255,.09)
             d.rounded_rectangle(
                 [0, 0, s - 1, s - 1],
-                radius=RADIUS_TILE * scale,
+                radius=scale_dim(RADIUS_TILE, dpi_s) * scale,
                 fill=(255, 255, 255, 18),
                 outline=(255, 255, 255, 23),
                 width=scale,
             )
-            f_px = 19 if len(label) <= 3 else 15
+            f_px = scale_dim(19 if len(label) <= 3 else 15, dpi_s)
             pil_font = self._get_pil_font(f_px)
             txt_col = (170, 181, 199, 255)  # THEME["text_secondary"] #aab5c7
             try:
@@ -910,7 +917,8 @@ class GlassTableView(tk.Frame):
     def _get_clipped_ext_tile_photo(self, ext_label: str, vis_h: int) -> Optional[Any]:
         """Returns cached cropped top vis_h slice of extension tile for partially-clipped bottom rows."""
         label = (ext_label or "FILE").upper()[:4]
-        if vis_h >= 38:
+        tile_sz = getattr(self, "_tile_size", 38)
+        if vis_h >= tile_sz:
             return self._get_ext_tile_photo(label)
         if vis_h <= 0:
             return None
@@ -925,7 +933,7 @@ class GlassTableView(tk.Frame):
         try:
             from PIL import ImageTk
 
-            cropped = pil_full.crop((0, 0, 38, vis_h))
+            cropped = pil_full.crop((0, 0, tile_sz, vis_h))
             ph = ImageTk.PhotoImage(cropped, master=self.winfo_toplevel())
             if len(self._ext_tile_clip_photos) > 256:
                 self._ext_tile_clip_photos.clear()
@@ -1126,15 +1134,17 @@ class GlassTableView(tk.Frame):
         clip_right: Optional[int] = None,
     ):
         """Single source of truth for 34px table header border and column titles."""
+        s = getattr(self, "_scale", 1.0)
+        sp = lambda v: scale_dim(v, s)
         hh = self.HEADER_HEIGHT
         bot_id = item_map.get("bot")
         if bot_id is None:
             item_map["bot"] = canvas.create_line(
-                ox + 6, oy + hh - 1, max(ox + 6, ox + hw - 6), oy + hh - 1,
+                ox + sp(6), oy + hh - 1, max(ox + sp(6), ox + hw - sp(6)), oy + hh - 1,
                 fill=THEME["row_divider"], width=1, tags=tags,
             )
         else:
-            canvas.coords(bot_id, ox + 6, oy + hh - 1, max(ox + 6, ox + hw - 6), oy + hh - 1)
+            canvas.coords(bot_id, ox + sp(6), oy + hh - 1, max(ox + sp(6), ox + hw - sp(6)), oy + hh - 1)
             canvas.itemconfigure(bot_id, fill=THEME["row_divider"], state="normal")
 
         cur_x = ox
@@ -1144,8 +1154,8 @@ class GlassTableView(tk.Frame):
             cw = int(col_widths[k])
             title = conf.get("title", k.title()).upper()
             anchor = conf.get("anchor", tk.W)
-            pad_l = 16 if k == "name" else 12
-            pad_r = 12 if k == "size" else 14
+            pad_l = sp(16) if k == "name" else sp(12)
+            pad_r = sp(12) if k == "size" else sp(14)
 
             txt_key = f"txt_{k}"
             txt_id = item_map.get(txt_key)
@@ -1485,71 +1495,75 @@ class GlassTableView(tk.Frame):
         info = self._extract_row_info(item_id)
         is_selected = item_id in self._selected_ids
         is_hovered = item_id == self._hover_id
+        s = getattr(self, "_scale", 1.0)
+        sp = lambda v: scale_dim(v, s)
+        tile_sz = getattr(self, "_tile_size", sp(38))
+        rad_row = sp(RADIUS_ROW)
         rh = self.row_height
         mid_y = y + (rh // 2)
         is_live_vp = (ox == 0 and clip_right is None)
         limit_r = clip_right if clip_right is not None else (ox + vw)
 
         if rw is None:
-            rx1, rx2 = ox + 8, max(ox + 20, min(limit_r - 8, ox + vw - 8))
+            rx1, rx2 = ox + sp(8), max(ox + sp(20), min(limit_r - sp(8), ox + vw - sp(8)))
             bg_rect = canvas.create_polygon(
-                round_rectangle_points(rx1, y + 3, rx2, y + rh - 3, RADIUS_ROW),
+                round_rectangle_points(rx1, y + sp(3), rx2, y + rh - sp(3), rad_row),
                 fill="", outline="", width=1, smooth=True, state="hidden", tags=tags,
             )
             sep_line = canvas.create_line(
-                ox + 16, y + rh - 1, max(ox + 16, limit_r - 16), y + rh - 1,
+                ox + sp(16), y + rh - 1, max(ox + sp(16), limit_r - sp(16)), y + rh - 1,
                 fill=THEME["row_divider"], tags=tags,
             )
-            ext_tile = canvas.create_image(ox + 16, y + (rh - 38) // 2, anchor=tk.NW, tags=tags)
+            ext_tile = canvas.create_image(ox + sp(16), y + (rh - tile_sz) // 2, anchor=tk.NW, tags=tags)
             name_txt = canvas.create_text(
-                ox + 68, y + 20, text="", font=(FONT_DISPLAY, 9, "bold"),
+                ox + sp(68), y + sp(20), text="", font=(FONT_DISPLAY, 9, "bold"),
                 fill=THEME["text_primary"], anchor=tk.W, tags=tags,
             )
             sub_txt = canvas.create_text(
-                ox + 68, y + 40, text="", font=(FONT_DISPLAY, 8),
+                ox + sp(68), y + sp(40), text="", font=(FONT_DISPLAY, 8),
                 fill=THEME["text_muted"], anchor=tk.W, state="hidden", tags=tags,
             )
             prog_trough = draw_round_rectangle(
-                canvas, ox + 68, y + 38, ox + 160, y + 43, r=2,
+                canvas, ox + sp(68), y + sp(38), ox + sp(160), y + sp(43), r=sp(2),
                 fill="#1e2534", outline="", width=0, state="hidden", tags=tags,
             )
             prog_fill = draw_round_rectangle(
-                canvas, ox + 68, y + 38, ox + 76, y + 43, r=2,
+                canvas, ox + sp(68), y + sp(38), ox + sp(76), y + sp(43), r=sp(2),
                 fill=THEME["accent_glow"], outline="", width=0, state="hidden", tags=tags,
             )
             prog_shim = canvas.create_rectangle(
-                ox + 68, y + 39, ox + 80, y + 42, fill="#a8ecff", outline="", state="hidden", tags=tags,
+                ox + sp(68), y + sp(39), ox + sp(80), y + sp(42), fill="#a8ecff", outline="", state="hidden", tags=tags,
             )
             prog_pct = canvas.create_text(
-                ox + 170, y + 40, text="", font=(FONT_DISPLAY, 8),
+                ox + sp(170), y + sp(40), text="", font=(FONT_DISPLAY, 8),
                 fill=THEME["text_muted"], anchor=tk.W, state="hidden", tags=tags,
             )
             status_dot = canvas.create_text(
-                ox + col_x.get("status", 260) + 12, mid_y, text="●", font=(FONT_DISPLAY, 8),
+                ox + col_x.get("status", sp(260)) + sp(12), mid_y, text="●", font=(FONT_DISPLAY, 8),
                 fill=THEME["text_secondary"], anchor=tk.W, tags=tags,
             )
             status_txt = canvas.create_text(
-                ox + col_x.get("status", 260) + 24, mid_y, text="", font=(FONT_DISPLAY, 9),
+                ox + col_x.get("status", sp(260)) + sp(24), mid_y, text="", font=(FONT_DISPLAY, 9),
                 fill=THEME["text_secondary"], anchor=tk.W, tags=tags,
             )
             size_txt = canvas.create_text(
-                ox + col_x.get("size", 372) + col_widths.get("size", 84) - 12, mid_y,
+                ox + col_x.get("size", sp(372)) + col_widths.get("size", sp(84)) - sp(12), mid_y,
                 text="", font=(FONT_DISPLAY, 9), fill=THEME["text_secondary"], anchor=tk.E, tags=tags,
             )
             speed_txt = canvas.create_text(
-                ox + col_x.get("speed", 456) + col_widths.get("speed", 104) - 14, mid_y,
+                ox + col_x.get("speed", sp(456)) + col_widths.get("speed", sp(104)) - sp(14), mid_y,
                 text="", font=(FONT_DISPLAY, 9, "bold"), fill=THEME["text_primary"], anchor=tk.E, tags=tags,
             )
             eta_txt = canvas.create_text(
-                ox + col_x.get("speed", 456) + col_widths.get("speed", 104) - 14, y + 39,
+                ox + col_x.get("speed", sp(456)) + col_widths.get("speed", sp(104)) - sp(14), y + sp(39),
                 text="", font=(FONT_DISPLAY, 8), fill=THEME["text_muted"], anchor=tk.E, state="hidden", tags=tags,
             )
             retry_bg = draw_round_rectangle(
-                canvas, ox + vw - 70, mid_y - 13, ox + vw - 14, mid_y + 13, r=12,
+                canvas, ox + vw - sp(70), mid_y - sp(13), ox + vw - sp(14), mid_y + sp(13), r=sp(12),
                 fill="#161d2b", outline="#364154", width=1, state="hidden", tags=tags,
             )
             retry_txt = canvas.create_text(
-                ox + vw - 42, mid_y, text=tr("btn_retry"), font=(FONT_DISPLAY, 8, "bold"),
+                ox + vw - sp(42), mid_y, text=tr("btn_retry"), font=(FONT_DISPLAY, 8, "bold"),
                 fill=THEME["text_primary"], anchor=tk.CENTER, state="hidden", tags=tags,
             )
             rw = {
@@ -1584,11 +1598,11 @@ class GlassTableView(tk.Frame):
         bg_key = (is_selected, is_hovered, hide_bottom_sep, sep_clipped, ox, y, vw, rh, limit_r, bot_lim)
         if rsig.get("bg") != bg_key:
             rsig["bg"] = bg_key
-            rx1 = ox + 8
-            rx2 = max(rx1 + 12, min(limit_r - 8, ox + vw - 8))
-            ry2 = min(y + rh - 3, bot_lim)
-            if is_selected and ry2 > y + 8:
-                canvas.coords(rw["bg_rect"], *round_rectangle_points(rx1, y + 3, rx2, ry2, min(RADIUS_ROW, max(2, (ry2 - (y + 3)) // 2))))
+            rx1 = ox + sp(8)
+            rx2 = max(rx1 + sp(12), min(limit_r - sp(8), ox + vw - sp(8)))
+            ry2 = min(y + rh - sp(3), bot_lim)
+            if is_selected and ry2 > y + sp(8):
+                canvas.coords(rw["bg_rect"], *round_rectangle_points(rx1, y + sp(3), rx2, ry2, min(rad_row, max(2, (ry2 - (y + sp(3))) // 2))))
                 canvas.itemconfigure(
                     rw["bg_rect"], state="normal", fill=THEME["selected_fill"], outline=THEME["selected_border"], width=1,
                 )
@@ -1598,10 +1612,10 @@ class GlassTableView(tk.Frame):
                 if hide_bottom_sep or sep_clipped:
                     canvas.itemconfigure(rw["sep_line"], state="hidden")
                 else:
-                    canvas.coords(rw["sep_line"], ox + 16, y + rh - 1, max(ox + 16, limit_r - 16), y + rh - 1)
+                    canvas.coords(rw["sep_line"], ox + sp(16), y + rh - 1, max(ox + sp(16), limit_r - sp(16)), y + rh - 1)
                     canvas.itemconfigure(rw["sep_line"], state="normal", fill=THEME["row_divider"])
-            elif is_hovered and ry2 > y + 8:
-                canvas.coords(rw["bg_rect"], *round_rectangle_points(rx1, y + 3, rx2, ry2, min(RADIUS_ROW, max(2, (ry2 - (y + 3)) // 2))))
+            elif is_hovered and ry2 > y + sp(8):
+                canvas.coords(rw["bg_rect"], *round_rectangle_points(rx1, y + sp(3), rx2, ry2, min(rad_row, max(2, (ry2 - (y + sp(3))) // 2))))
                 canvas.itemconfigure(
                     rw["bg_rect"], state="normal", fill=THEME["row_hover_fill"], outline="", width=0,
                 )
@@ -1611,7 +1625,7 @@ class GlassTableView(tk.Frame):
                 if hide_bottom_sep or sep_clipped:
                     canvas.itemconfigure(rw["sep_line"], state="hidden")
                 else:
-                    canvas.coords(rw["sep_line"], ox + 16, y + rh - 1, max(ox + 16, limit_r - 16), y + rh - 1)
+                    canvas.coords(rw["sep_line"], ox + sp(16), y + rh - 1, max(ox + sp(16), limit_r - sp(16)), y + rh - 1)
                     canvas.itemconfigure(rw["sep_line"], state="normal", fill=THEME["row_divider"])
 
         # Determine semantic status dot/progress color
@@ -1627,17 +1641,17 @@ class GlassTableView(tk.Frame):
         else:
             st_color = THEME["status_queued"]
 
-        # 2. Col 0: NAME (38x38 Extension Tile + Bold Name + Progress Pill / Waiting / Source Host)
+        # 2. Col 0: NAME (38*s Extension Tile + Bold Name + Progress Pill / Waiting / Source Host)
         name_col_x = ox + col_x.get("name", 0)
-        name_col_w = int(col_widths.get("name", 260))
-        tile_x = name_col_x + 16
-        tile_y = y + (rh - 38) // 2
-        text_x = tile_x + 38 + 14
-        name_right = min(name_col_x + name_col_w - 10, limit_r - 6)
+        name_col_w = int(col_widths.get("name", sp(260)))
+        tile_x = name_col_x + sp(16)
+        tile_y = y + (rh - tile_sz) // 2
+        text_x = tile_x + tile_sz + sp(14)
+        name_right = min(name_col_x + name_col_w - sp(10), limit_r - sp(6))
         avail_text_w = max(0, name_right - text_x)
 
-        tile_vis_h = (bot_lim - tile_y) if (clip_bottom is not None and tile_y + 38 > bot_lim) else 38
-        hide_tile = (clip_right is not None and (tile_x + 38 > limit_r - 2)) or (tile_vis_h <= 0)
+        tile_vis_h = (bot_lim - tile_y) if (clip_bottom is not None and tile_y + tile_sz > bot_lim) else tile_sz
+        hide_tile = (clip_right is not None and (tile_x + tile_sz > limit_r - 2)) or (tile_vis_h <= 0)
         tile_ph = None if hide_tile else self._get_clipped_ext_tile_photo(info["ext_label"], tile_vis_h)
         if rsig.get("tile_pos") != (tile_x, tile_y, hide_tile, tile_ph):
             rsig["tile_pos"] = (tile_x, tile_y, hide_tile, tile_ph)
@@ -1648,11 +1662,11 @@ class GlassTableView(tk.Frame):
                 canvas.itemconfigure(rw["ext_tile"], image=tile_ph, state="normal")
 
         eff_name_w = (avail_text_w // 16) * 16 if (resizing and avail_text_w > 64) else avail_text_w
-        line1_y = y + 20
-        line2_y = y + 40
-        hide_line1 = (clip_bottom is not None) and (line1_y - 8 >= clip_bottom)
-        hide_line2 = (clip_bottom is not None) and (line2_y - 8 >= clip_bottom)
-        hide_mid = (clip_bottom is not None) and (mid_y - 13 >= clip_bottom)
+        line1_y = y + sp(20)
+        line2_y = y + sp(40)
+        hide_line1 = (clip_bottom is not None) and (line1_y - sp(8) >= clip_bottom)
+        hide_line2 = (clip_bottom is not None) and (line2_y - sp(8) >= clip_bottom)
+        hide_mid = (clip_bottom is not None) and (mid_y - sp(13) >= clip_bottom)
         fn_clean = info["fn_clean"]
         disp_name = (
             self._fit_text_with_ellipsis(fn_clean, max(20, avail_text_w), (FONT_DISPLAY, 9, "bold"))
@@ -1723,13 +1737,13 @@ class GlassTableView(tk.Frame):
             canvas.itemconfigure(rw["sub_txt"], state="hidden")
             sub_label = tr("status_waiting") if kind == "queued" else f"{info['pct_val']:.1f}%"
             pct_w = self._measure_text_raw(sub_label, (FONT_DISPLAY, 8))
-            bar_h = 5
+            bar_h = sp(5)
             bx = text_x
-            by = line2_y - 2
-            show_pct = avail_text_w >= (pct_w + 48)
-            bar_max = max(0, avail_text_w - (pct_w + 10 if show_pct else 2))
-            bar_w = min(200, bar_max) if avail_text_w >= 28 else 0
-            hide_bar = bar_w < 20
+            by = line2_y - (bar_h // 2)
+            show_pct = avail_text_w >= (pct_w + sp(48))
+            bar_max = max(0, avail_text_w - (pct_w + sp(10) if show_pct else 2))
+            bar_w = min(sp(200), bar_max) if avail_text_w >= sp(28) else 0
+            hide_bar = bar_w < sp(20)
 
             if rsig.get("trough_xy") != (bx, by, bar_w, hide_bar, show_pct, line2_y):
                 rsig["trough_xy"] = (bx, by, bar_w, hide_bar, show_pct, line2_y)
@@ -1739,11 +1753,11 @@ class GlassTableView(tk.Frame):
                 else:
                     canvas.coords(
                         rw["prog_trough"],
-                        *round_rectangle_points(bx, by, bx + bar_w, by + bar_h, 2),
+                        *round_rectangle_points(bx, by, bx + bar_w, by + bar_h, max(2, bar_h // 2)),
                     )
                     canvas.itemconfigure(rw["prog_trough"], state="normal", fill="#202634")
                     if show_pct:
-                        canvas.coords(rw["prog_pct"], bx + bar_w + 10, line2_y)
+                        canvas.coords(rw["prog_pct"], bx + bar_w + sp(10), line2_y)
                         canvas.itemconfigure(rw["prog_pct"], state="normal")
                     else:
                         canvas.itemconfigure(rw["prog_pct"], state="hidden")
@@ -1809,13 +1823,14 @@ class GlassTableView(tk.Frame):
                     }
                 else:
                     self._status_hover_bounds.pop(item_id, None)
-            st_x = st_col_x + 12
-            avail_st_w = min(st_col_x + st_col_w - 4, limit_r - 4) - (st_x + 12)
-            hide_dot = clip_right is not None and (st_x >= limit_r - 8)
+            st_x = st_col_x + sp(12)
+            dot_gap = sp(12)
+            avail_st_w = min(st_col_x + st_col_w - sp(4), limit_r - sp(4)) - (st_x + dot_gap)
+            hide_dot = clip_right is not None and (st_x >= limit_r - sp(8))
             if rsig.get("status_xy") != (st_x, mid_y, hide_dot, avail_st_w):
                 rsig["status_xy"] = (st_x, mid_y, hide_dot, avail_st_w)
                 canvas.coords(rw["status_dot"], st_x, mid_y)
-                canvas.coords(rw["status_txt"], st_x + 12, mid_y)
+                canvas.coords(rw["status_txt"], st_x + dot_gap, mid_y)
                 canvas.itemconfigure(rw["status_dot"], state="hidden" if hide_dot else "normal")
             if rsig.get("status_val") != (info["status_clean"], st_color, avail_st_w, hide_dot):
                 rsig["status_val"] = (info["status_clean"], st_color, avail_st_w, hide_dot)
@@ -1832,8 +1847,8 @@ class GlassTableView(tk.Frame):
         # 4. Col 2: SIZE (Right-aligned)
         if "size" in col_x and not hide_mid:
             size_col_x = ox + col_x["size"]
-            size_right_x = size_col_x + int(col_widths["size"]) - 12
-            size_hide = clip_right is not None and (size_right_x > limit_r - 4 or size_col_x >= limit_r - 20)
+            size_right_x = size_col_x + int(col_widths["size"]) - sp(12)
+            size_hide = clip_right is not None and (size_right_x > limit_r - sp(4) or size_col_x >= limit_r - sp(20))
             if rsig.get("size_xy") != (size_right_x, mid_y, size_hide):
                 rsig["size_xy"] = (size_right_x, mid_y, size_hide)
                 canvas.coords(rw["size_txt"], size_right_x, mid_y)
@@ -1848,8 +1863,8 @@ class GlassTableView(tk.Frame):
         if "speed" in col_x and not hide_mid:
             sp_col_x = ox + col_x["speed"]
             sp_col_w = int(col_widths["speed"])
-            sp_right_x = sp_col_x + sp_col_w - 14
-            sp_hide = clip_right is not None and (sp_col_x >= limit_r - 20 or sp_right_x > limit_r - 2)
+            sp_right_x = sp_col_x + sp_col_w - sp(14)
+            sp_hide = clip_right is not None and (sp_col_x >= limit_r - sp(20) or sp_right_x > limit_r - 2)
             if sp_hide:
                 rsig["speed_cell_key"] = None
                 canvas.itemconfigure(rw["speed_txt"], state="hidden")
@@ -1863,8 +1878,8 @@ class GlassTableView(tk.Frame):
                 canvas.itemconfigure(rw["eta_txt"], state="hidden")
                 retry_lbl = tr("btn_retry")
                 lbl_w = self._measure_text_raw(retry_lbl, (FONT_DISPLAY, 8, "bold"))
-                btn_w = max(54, min(sp_col_w - 18, lbl_w + 24))
-                btn_h = 26
+                btn_w = max(sp(54), min(sp_col_w - sp(18), lbl_w + sp(24)))
+                btn_h = sp(26)
                 bx2 = sp_right_x
                 bx1 = bx2 - btn_w
                 by1 = mid_y - (btn_h // 2)
@@ -1875,7 +1890,7 @@ class GlassTableView(tk.Frame):
                 sc_key = ("failed", bx1, by1, bx2, by2, retry_lbl, retry_hovered)
                 if rsig.get("speed_cell_key") != sc_key:
                     rsig["speed_cell_key"] = sc_key
-                    canvas.coords(rw["retry_bg"], *round_rectangle_points(bx1, by1, bx2, by2, 12))
+                    canvas.coords(rw["retry_bg"], *round_rectangle_points(bx1, by1, bx2, by2, sp(12)))
                     canvas.itemconfigure(
                         rw["retry_bg"],
                         state="normal",
@@ -1890,9 +1905,10 @@ class GlassTableView(tk.Frame):
                 canvas.itemconfigure(rw["retry_bg"], state="hidden")
                 canvas.itemconfigure(rw["retry_txt"], state="hidden", text="")
                 eta_s = info["eta_text"]
-                top_y = y + 21 if eta_s else mid_y
+                top_y = y + sp(21) if eta_s else mid_y
+                eta_y = y + sp(39)
                 sp_text = info["speed_str"] if info["speed_str"] and info["speed_str"] != "--" else "0 B/s"
-                sc_key = ("downloading", sp_right_x, top_y, y + 39, sp_text, eta_s)
+                sc_key = ("downloading", sp_right_x, top_y, eta_y, sp_text, eta_s)
                 if rsig.get("speed_cell_key") != sc_key:
                     rsig["speed_cell_key"] = sc_key
                     canvas.coords(rw["speed_txt"], sp_right_x, top_y)
@@ -1901,7 +1917,7 @@ class GlassTableView(tk.Frame):
                         fill=THEME["text_primary"], font=(FONT_DISPLAY, 9, "bold"),
                     )
                     if eta_s:
-                        canvas.coords(rw["eta_txt"], sp_right_x, y + 39)
+                        canvas.coords(rw["eta_txt"], sp_right_x, eta_y)
                         canvas.itemconfigure(rw["eta_txt"], state="normal", text=eta_s, fill=THEME["text_muted"])
                     else:
                         canvas.itemconfigure(rw["eta_txt"], state="hidden")
@@ -2093,10 +2109,13 @@ class GlassTableView(tk.Frame):
         for_overlay: bool = False,
     ) -> list[int]:
         """Single source of truth for table empty state card rendering."""
+        s = getattr(self, "_scale", 1.0)
+        sp = lambda v: scale_dim(v, s)
+        rad_lg = sp(RADIUS_LG)
         cx = ox + (vw // 2)
-        cy = oy + (vh // 2) - (10 if vh >= 230 else 0)
-        card_w = min(420, max(280, vw - 60))
-        card_h = 176
+        cy = oy + (vh // 2) - (sp(10) if vh >= sp(230) else 0)
+        card_w = min(sp(420), max(sp(280), vw - sp(60)))
+        card_h = sp(176)
         x1 = cx - (card_w // 2)
         y1 = cy - (card_h // 2)
         x2 = x1 + card_w
@@ -2110,7 +2129,7 @@ class GlassTableView(tk.Frame):
                 resizing = for_overlay or getattr(self, "_resizing", False)
                 if resizing and self._empty_card_pil is not None:
                     self._empty_card_photo = engine.create_9slice_panel_photo(
-                        self._empty_card_pil, card_w, card_h, RADIUS_LG, master=canvas
+                        self._empty_card_pil, card_w, card_h, rad_lg, master=canvas
                     )
                     self._empty_card_key = None
                 else:
@@ -2123,7 +2142,7 @@ class GlassTableView(tk.Frame):
                         pil_im = engine.create_glass_panel_pil(
                             w=card_w,
                             h=card_h,
-                            r=RADIUS_LG,
+                            r=rad_lg,
                             root_x=qrx,
                             root_y=qry,
                             tint_rgba=GLASS_FILL_RGBA,
@@ -2145,7 +2164,7 @@ class GlassTableView(tk.Frame):
                 draw_liquid_glass_panel(
                     canvas,
                     x1, y1, x2, y2,
-                    r=RADIUS_LG,
+                    r=rad_lg,
                     fill=THEME["tree_bg"],
                     border=THEME["glass_border"],
                     rim_highlight=THEME["glass_rim"],
@@ -2155,25 +2174,25 @@ class GlassTableView(tk.Frame):
                 )
             )
 
-        created.append(canvas.create_text(cx, cy - 44, text="📥", font=(FONT_DISPLAY, 24), fill=THEME["accent_glow"], anchor=tk.CENTER, tags=tags))
-        created.append(canvas.create_text(cx, cy - 10, text=tr("empty_title"), font=(FONT_DISPLAY, 11, "bold"), fill=THEME["text_primary"], anchor=tk.CENTER, tags=tags))
-        created.append(canvas.create_text(cx, cy + 15, text=tr("empty_desc"), font=(FONT_DISPLAY, 8), fill=THEME["text_tertiary"], anchor=tk.CENTER, width=card_w - 48, justify=tk.CENTER, tags=tags))
+        created.append(canvas.create_text(cx, cy - sp(44), text="📥", font=(FONT_DISPLAY, 24), fill=THEME["accent_glow"], anchor=tk.CENTER, tags=tags))
+        created.append(canvas.create_text(cx, cy - sp(10), text=tr("empty_title"), font=(FONT_DISPLAY, 11, "bold"), fill=THEME["text_primary"], anchor=tk.CENTER, tags=tags))
+        created.append(canvas.create_text(cx, cy + sp(15), text=tr("empty_desc"), font=(FONT_DISPLAY, 8), fill=THEME["text_tertiary"], anchor=tk.CENTER, width=card_w - sp(48), justify=tk.CENTER, tags=tags))
 
-        btn_w = 180
-        btn_h = 30
+        btn_w = sp(180)
+        btn_h = sp(30)
         bx1 = cx - (btn_w // 2)
-        by1 = cy + 42
+        by1 = cy + sp(42)
         bx2 = bx1 + btn_w
         by2 = by1 + btn_h
         if not for_overlay:
             self._empty_btn_bounds = (bx1, by1, bx2, by2)
         btn_tags = tags if for_overlay else ("empty_state", "empty_btn")
-        created.append(draw_round_rectangle(canvas, bx1, by1, bx2, by2, r=15, fill=THEME["accent_primary"], outline=THEME["accent_glow"], tags=btn_tags))
+        created.append(draw_round_rectangle(canvas, bx1, by1, bx2, by2, r=sp(15), fill=THEME["accent_primary"], outline=THEME["accent_glow"], tags=btn_tags))
         created.append(canvas.create_text(cx, by1 + (btn_h // 2), text=tr("empty_btn"), font=(FONT_DISPLAY, 8, "bold"), fill=THEME["accent_fg"], anchor=tk.CENTER, tags=btn_tags))
 
         # Subtle, unobtrusive one-line browser extension note + clickable docs link below card
-        note_y = y2 + 18
-        if note_y + 10 <= oy + vh:
+        note_y = y2 + sp(18)
+        if note_y + sp(10) <= oy + vh:
             prefix_txt = tr("empty_ext_note")
             link_txt = tr("empty_ext_link")
             note_font = (FONT_FAMILY, 8)
@@ -2190,8 +2209,8 @@ class GlassTableView(tk.Frame):
                 pw = f_note.measure(prefix_txt)
                 lw = f_link.measure(link_txt)
             except Exception:
-                pw = len(prefix_txt) * 5
-                lw = len(link_txt) * 5
+                pw = len(prefix_txt) * sp(5)
+                lw = len(link_txt) * sp(5)
             total_w = pw + lw
             start_x = cx - (total_w // 2)
             link_x = start_x + pw
@@ -2220,7 +2239,7 @@ class GlassTableView(tk.Frame):
                 )
             )
             if not for_overlay:
-                self._empty_ext_link_bounds = (link_x - 2, note_y - 9, link_x + lw + 2, note_y + 9)
+                self._empty_ext_link_bounds = (link_x - sp(2), note_y - sp(9), link_x + lw + sp(2), note_y + sp(9))
         elif not for_overlay:
             self._empty_ext_link_bounds = None
         return created

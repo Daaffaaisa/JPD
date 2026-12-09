@@ -1447,7 +1447,7 @@ class RoundedButton(tk.Canvas):
         self.custom_width = width
         self.custom_height = height
         self.icon = icon
-        self.icon_size = max(10, int(icon_size)) if icon_size else 15
+        self.icon_size = max(10, int(icon_size)) if icon_size else scale_px(15, parent)
         self.icon_side = "right" if icon_side == "right" else "left"
         self._icon_ref: Optional[Any] = None
         self._bg_photo: Optional[Any] = None
@@ -1544,7 +1544,7 @@ class RoundedButton(tk.Canvas):
             self.text_w = max(40, len(self.text) * 8) if self.text else 0
             self.text_h = 18
 
-        icon_gap = scale_px(7, scale=get_dpi_scale(parent)) if self._modal_ssaa else 7
+        icon_gap = scale_px(7, scale=get_dpi_scale(parent))
         icon_space = (self.icon_size + icon_gap) if self.icon else 0
         self.total_w = self.custom_width if self.custom_width else (self.text_w + icon_space + (self.padx * 2))
         self.total_h = self.custom_height if self.custom_height else max(28, self.text_h + (self.pady * 2))
@@ -2280,11 +2280,14 @@ class GlassSearchEntry(tk.Canvas):
 
         self._draw_bg()
 
+        self._scale = max(1.0, float(get_dpi_scale(parent)))
+        sp = lambda v: max(1, int(round(v * self._scale))) if abs(self._scale - 1.0) >= 0.01 else int(v)
+
         # Inset vector search magnifying-glass icon (avoids Windows tofu glyph)
         self._search_icon_photo = None
         try:
             from PIL import ImageTk
-            s_im = get_hd_icon_image("search", size=14)
+            s_im = get_hd_icon_image("search", size=sp(14))
             if s_im is not None:
                 self._search_icon_photo = ImageTk.PhotoImage(s_im, master=self)
         except Exception:
@@ -2293,7 +2296,7 @@ class GlassSearchEntry(tk.Canvas):
             self.lbl_icon = tk.Label(self, image=self._search_icon_photo, bg=THEME["input_bg"], bd=0)
         else:
             self.lbl_icon = tk.Label(self, text="Q", font=(FONT_DISPLAY, 9, "bold"), bg=THEME["input_bg"], fg=THEME["text_muted"])
-        self.create_window(17, height // 2, window=self.lbl_icon)
+        self.create_window(sp(17), height // 2, window=self.lbl_icon)
 
         # Embedded text entry
         self.entry_var = tk.StringVar(self)
@@ -2308,11 +2311,11 @@ class GlassSearchEntry(tk.Canvas):
             bd=0,
         )
         self.entry.insert(0, placeholder)
-        self.entry_win = self.create_window(110, height // 2, window=self.entry, width=width - 60)
+        self.entry_win = self.create_window(sp(110), height // 2, window=self.entry, width=max(sp(24), width - sp(60)))
 
         # Clear button '✕'
         self.btn_clear = tk.Label(self, text="✕", font=(FONT_DISPLAY, 8), bg=THEME["input_bg"], fg=THEME["text_tertiary"], cursor="hand2")
-        self.clear_win = self.create_window(width - 16, height // 2, window=self.btn_clear, state="hidden")
+        self.clear_win = self.create_window(width - sp(16), height // 2, window=self.btn_clear, state="hidden")
 
         self.btn_clear.bind("<Button-1>", lambda e: self.clear(), add="+")
         self.entry.bind("<FocusIn>", self._on_focus_in, add="+")
@@ -2397,16 +2400,18 @@ class GlassSearchEntry(tk.Canvas):
         self._last_resize_ph = self._full_placeholder
         self.entry_width = new_width
         self.config(width=new_width)
-        # Hardcoded char-width mapping to prevent overflow at small sizes
+        s = getattr(self, "_scale", 1.0)
+        sp = lambda v: max(1, int(round(v * s))) if abs(s - 1.0) >= 0.01 else int(v)
+        # Hardcoded char-width mapping to prevent overflow at small sizes (scaled by DPI)
         from jpd_gui.i18n import tr as _tr
         short_ph = _tr("tb_search_placeholder_short")
-        if new_width <= 120:
+        if new_width <= sp(120):
             char_width = 8
             short_placeholder = short_ph
-        elif new_width <= 140:
+        elif new_width <= sp(140):
             char_width = 10
             short_placeholder = short_ph
-        elif new_width <= 175:
+        elif new_width <= sp(175):
             char_width = 14
             short_placeholder = self._full_placeholder
         else:
@@ -2430,14 +2435,14 @@ class GlassSearchEntry(tk.Canvas):
         if not self.is_focused and is_showing_ph and cur_txt != short_placeholder:
             self.entry.delete(0, tk.END)
             self.entry.insert(0, short_placeholder)
-        # Re-anchor the entry window: reserve icon zone (left 32px) and clear zone (right 32px)
-        entry_left = 32
-        entry_right = new_width - 32
-        entry_w = max(24, entry_right - entry_left)
+        # Re-anchor the entry window: reserve icon zone (left 32*s px) and clear zone (right 32*s px)
+        entry_left = sp(32)
+        entry_right = new_width - sp(32)
+        entry_w = max(sp(24), entry_right - entry_left)
         entry_center = (entry_left + entry_right) // 2
         self.itemconfigure(self.entry_win, width=entry_w)
         self.coords(self.entry_win, entry_center, self.entry_height // 2)
-        self.coords(self.clear_win, new_width - 16, self.entry_height // 2)
+        self.coords(self.clear_win, new_width - sp(16), self.entry_height // 2)
         self._draw_bg()
 
 

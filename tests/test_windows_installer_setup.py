@@ -194,8 +194,25 @@ def test_inno_setup_script_and_release_workflow_contracts():
     assert "packaging\\windows\\installer.iss" in rel_yml
     assert "release_artifacts/*.exe" in rel_yml
 
-    # High-DPI manifest must use Windows 10/11 Enhanced GDI Scaling (prevents 150%/200% font-only blowup on 2K/4K)
+    # High-DPI manifest must enable true PerMonitorV2 native scaling for razor-sharp 2K/4K HD rendering
     manifest = (REPO_ROOT / "packaging" / "windows" / "app.manifest").read_text(encoding="utf-8")
-    assert "<dpiAware xmlns=\"http://schemas.microsoft.com/SMI/2005/WindowsSettings\">false</dpiAware>" in manifest
-    assert "<gdiScaling xmlns=\"http://schemas.microsoft.com/SMI/2017/WindowsSettings\">true</gdiScaling>" in manifest
-    assert "PerMonitorV2" not in manifest
+    assert "<dpiAware xmlns=\"http://schemas.microsoft.com/SMI/2005/WindowsSettings\">true/pm</dpiAware>" in manifest
+    assert "<dpiAwareness xmlns=\"http://schemas.microsoft.com/SMI/2016/WindowsSettings\">PerMonitorV2, PerMonitor</dpiAwareness>" in manifest
+    assert "gdiScaling" not in manifest
+
+    from jpd_gui.layout_metrics import (
+        DETAILS_PANEL_WIDTH,
+        SIDEBAR_WIDTH_COMPACT,
+        SIDEBAR_WIDTH_EXPANDED,
+        get_details_panel_width,
+        get_sidebar_width_compact,
+        get_sidebar_width_expanded,
+        scale_dim,
+    )
+
+    assert scale_dim(100, 1.0) == 100
+    assert scale_dim(100, 1.5) == 150
+    assert get_sidebar_width_expanded(1.0) == SIDEBAR_WIDTH_EXPANDED
+    assert get_sidebar_width_expanded(1.5) == int(round(SIDEBAR_WIDTH_EXPANDED * 1.5))
+    assert get_sidebar_width_compact(1.5) == int(round(SIDEBAR_WIDTH_COMPACT * 1.5))
+    assert get_details_panel_width(1.5) == int(round(DETAILS_PANEL_WIDTH * 1.5))

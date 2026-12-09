@@ -11,6 +11,12 @@ from typing import Any, Callable, Optional
 
 from jpd_gui.glass_table import _ICON_PREFIX_RE, _STATUS_PREFIX_RE, extract_ext_label
 from jpd_gui.i18n import tr
+from jpd_gui.layout_metrics import (
+    DETAILS_CENTER_MIN_W,
+    DETAILS_DOCK_MIN_WIN_W,
+    DETAILS_PANEL_WIDTH,
+    scale_dim,
+)
 from jpd_gui.theme import (
     FONT_CODE,
     FONT_DISPLAY,
@@ -32,10 +38,6 @@ from jpd_gui.theme import (
     round_rectangle_points,
 )
 from jpd_scheduler.queue import TaskStatus
-
-DETAILS_PANEL_WIDTH = 296
-DETAILS_DOCK_MIN_WIN_W = 900
-DETAILS_CENTER_MIN_W = 420
 
 _TILE_PIL_CACHE: dict[tuple[str, int, Optional[int]], Any] = {}
 _BTN_PIL_CACHE: dict[tuple[Any, ...], Any] = {}
@@ -697,19 +699,21 @@ def paint_details_surface(
         return bounds
 
     a = max(0.0, min(1.0, float(content_alpha)))
-    ultra_v = ph < 315
-    compact_v = ph < 360
-    pad_x = 14 if ultra_v else (16 if compact_v else 18)
-    top_y = oy + (10 if ultra_v else (12 if compact_v else 18))
-    bot_pad = 10 if ultra_v else (12 if compact_v else 18)
+    s = max(1.0, float(dpi) / 96.0)
+    sp = lambda v: int(v) if abs(s - 1.0) < 0.01 else max(1, int(round(v * s)))
+    ultra_v = ph < sp(315)
+    compact_v = ph < sp(360)
+    pad_x = sp(14) if ultra_v else (sp(16) if compact_v else sp(18))
+    top_y = oy + (sp(10) if ultra_v else (sp(12) if compact_v else sp(18)))
+    bot_pad = sp(10) if ultra_v else (sp(12) if compact_v else sp(18))
     in_x = ox + pad_x
-    in_w = max(40, pw - (pad_x * 2))
+    in_w = max(sp(40), pw - (pad_x * 2))
 
     # Bottom button dimensions (pinned cleanly at footer bottom)
-    btn_h = 28 if ultra_v else (30 if compact_v else 34)
+    btn_h = sp(28) if ultra_v else (sp(30) if compact_v else sp(34))
     btn_y = (oy + ph) - bot_pad - btn_h
-    prog_btn_h = 24 if ultra_v else (26 if compact_v else 30)
-    prog_gap = 6 if ultra_v else 8
+    prog_btn_h = sp(24) if ultra_v else (sp(26) if compact_v else sp(30))
+    prog_gap = sp(6) if ultra_v else sp(8)
     prog_btn_y = btn_y - prog_btn_h - prog_gap
 
     static_sig = (
@@ -739,22 +743,22 @@ def paint_details_surface(
                 canvas.move(it["btn_progress"], 0, btn_dy)
         if mode == "single":
             url_y = oy + state["url_rel_y"]
-            box_max_bot = prog_btn_y - (6 if ultra_v else (8 if compact_v else 10))
-            avail_box_h = max(24 if ultra_v else 30, box_max_bot - url_y)
-            code_line_h = 13 if compact_v else 15
-            pad_box_v = 10 if ultra_v else 14
+            box_max_bot = prog_btn_y - (sp(6) if ultra_v else (sp(8) if compact_v else sp(10)))
+            avail_box_h = max(sp(24) if ultra_v else sp(30), box_max_bot - url_y)
+            code_line_h = sp(13) if compact_v else sp(15)
+            pad_box_v = sp(10) if ultra_v else sp(14)
             max_url_lines = max(1, min(3 if ultra_v else 5, (avail_box_h - pad_box_v) // code_line_h))
             if max_url_lines != state["prev_max_url_lines"]:
                 f_code = _get_font(canvas, state, FONT_CODE, dpi=dpi)
-                url_lines = wrap_lines_to_width(snap["source_url"], max(40, in_w - 20), f_code, max_lines=max_url_lines)
+                url_lines = wrap_lines_to_width(snap["source_url"], max(sp(40), in_w - sp(20)), f_code, max_lines=max_url_lines)
                 state["prev_max_url_lines"] = max_url_lines
                 state["prev_url_lines"] = url_lines
                 canvas.itemconfigure(it["src_txt"], text="\n".join(url_lines))
             else:
                 url_lines = state["prev_url_lines"]
-            box_h = max(24 if ultra_v else 30, min(avail_box_h, len(url_lines) * code_line_h + (10 if ultra_v else 16)))
+            box_h = max(sp(24) if ultra_v else sp(30), min(avail_box_h, len(url_lines) * code_line_h + (sp(10) if ultra_v else sp(16))))
             if box_h != state["prev_box_h"]:
-                box_pts = round_rectangle_points(in_x, url_y, in_x + in_w, url_y + box_h, RADIUS_SM)
+                box_pts = round_rectangle_points(in_x, url_y, in_x + in_w, url_y + box_h, sp(RADIUS_SM))
                 canvas.coords(it["src_box"], *box_pts)
                 state["prev_box_h"] = box_h
         for k, (rx0, ry0, rx1, ry1) in state["rel_bounds_top"].items():
@@ -781,11 +785,11 @@ def paint_details_surface(
         state="normal",
     )
     if overlay_mode:
-        cb_sz = 22 if ultra_v else 24
+        cb_sz = sp(22) if ultra_v else sp(24)
         cx1 = ox + pw - pad_x - cb_sz
-        cy1 = top_y - 4
+        cy1 = top_y - sp(4)
         c_ph = _get_faded_btn_photo(
-            canvas, photos, cb_sz, cb_sz, 7, "secondary_card", "", "close", "normal", dpi, hover_btn == "close", a
+            canvas, photos, cb_sz, cb_sz, sp(7), "secondary_card", "", "close", "normal", dpi, hover_btn == "close", a
         )
         canvas.coords(it["btn_close"], cx1, cy1)
         canvas.itemconfigure(it["btn_close"], image=c_ph, state="normal")
@@ -794,16 +798,16 @@ def paint_details_surface(
     else:
         canvas.itemconfigure(it["btn_close"], state="hidden")
 
-    cur_y = top_y + (18 if ultra_v else (20 if compact_v else 28))
+    cur_y = top_y + (sp(18) if ultra_v else (sp(20) if compact_v else sp(28)))
 
     if mode == "single":
-        tile_sz = 36 if ultra_v else (40 if compact_v else 52)
+        tile_sz = sp(36) if ultra_v else (sp(40) if compact_v else sp(52))
         t_ph = _get_faded_tile_photo(canvas, photos, snap["ext_label"], tile_sz, a, badge_count=None)
         canvas.coords(it["hero_tile"], in_x, cur_y)
         canvas.itemconfigure(it["hero_tile"], image=t_ph, state="normal")
 
-        tx = in_x + tile_sz + (10 if ultra_v else 12)
-        t_avail_w = max(40, (in_x + in_w) - tx)
+        tx = in_x + tile_sz + (sp(10) if ultra_v else sp(12))
+        t_avail_w = max(sp(40), (in_x + in_w) - tx)
         f_name_spec = (FONT_DISPLAY, 10 if compact_v else 11, "bold")
         f_name = _get_font(canvas, state, f_name_spec, dpi=dpi)
         name_lines = wrap_lines_to_width(snap["filename"], t_avail_w, f_name, max_lines=2 if compact_v else 3)
@@ -816,33 +820,34 @@ def paint_details_surface(
             fill=_fade_hex(THEME["text_primary"], a),
             state="normal",
         )
-        line_h = 15 if ultra_v else (16 if compact_v else 19)
-        st_y = cur_y + 2 + len(name_lines) * line_h + (7 if ultra_v else 8)
+        line_h = sp(15) if ultra_v else (sp(16) if compact_v else sp(19))
+        st_y = cur_y + sp(2) + len(name_lines) * line_h + (sp(7) if ultra_v else sp(8))
         st_col = _fade_hex(snap["status_color"], a)
-        canvas.coords(it["hero_dot"], tx, st_y - 3, tx + 6, st_y + 3)
+        dot_r = sp(3)
+        canvas.coords(it["hero_dot"], tx, st_y - dot_r, tx + (dot_r * 2), st_y + dot_r)
         canvas.itemconfigure(it["hero_dot"], fill=st_col, state="normal")
-        canvas.coords(it["hero_status"], tx + 11, st_y)
+        canvas.coords(it["hero_status"], tx + sp(11), st_y)
         canvas.itemconfigure(it["hero_status"], text=snap["status_text"], fill=st_col, state="normal")
 
-        hero_bot = max(cur_y + tile_sz, st_y + (6 if ultra_v else 8))
-        cur_y = hero_bot + (6 if ultra_v else (9 if compact_v else 15))
+        hero_bot = max(cur_y + tile_sz, st_y + (sp(6) if ultra_v else sp(8)))
+        cur_y = hero_bot + (sp(6) if ultra_v else (sp(9) if compact_v else sp(15)))
 
-        # Progress bar 7px + "105.0 MB of 200.0 MB"
-        bar_h = 6 if ultra_v else 7
-        trough_pts = round_rectangle_points(in_x, cur_y, in_x + in_w, cur_y + bar_h, 3)
+        # Progress bar 7*s px + "105.0 MB of 200.0 MB"
+        bar_h = sp(6) if ultra_v else sp(7)
+        trough_pts = round_rectangle_points(in_x, cur_y, in_x + in_w, cur_y + bar_h, max(2, bar_h // 2))
         canvas.coords(it["prog_trough"], *trough_pts)
         canvas.itemconfigure(it["prog_trough"], fill=_fade_hex(THEME["progress_bg"], a), state="normal")
 
         pct = max(0.0, min(1.0, float(snap.get("pct_frac", 0.0))))
         if pct > 0.005:
-            fw = max(6, int(round(in_w * pct)))
-            fill_pts = round_rectangle_points(in_x, cur_y, min(in_x + in_w, in_x + fw), cur_y + bar_h, 3)
+            fw = max(sp(6), int(round(in_w * pct)))
+            fill_pts = round_rectangle_points(in_x, cur_y, min(in_x + in_w, in_x + fw), cur_y + bar_h, max(2, bar_h // 2))
             canvas.coords(it["prog_fill"], *fill_pts)
             canvas.itemconfigure(it["prog_fill"], fill=st_col, state="normal")
         else:
             canvas.itemconfigure(it["prog_fill"], state="hidden")
 
-        cur_y += bar_h + (4 if ultra_v else (5 if compact_v else 8))
+        cur_y += bar_h + (sp(4) if ultra_v else (sp(5) if compact_v else sp(8)))
         canvas.coords(it["prog_sub"], in_x, cur_y)
         canvas.itemconfigure(
             it["prog_sub"],
@@ -850,12 +855,12 @@ def paint_details_surface(
             fill=_fade_hex(THEME["text_secondary"], a),
             state="normal",
         )
-        cur_y += (14 if ultra_v else (17 if compact_v else 24))
+        cur_y += (sp(14) if ultra_v else (sp(17) if compact_v else sp(24)))
 
         # Hairline divider
         canvas.coords(it["div_line"], in_x, cur_y, in_x + in_w, cur_y)
         canvas.itemconfigure(it["div_line"], fill=_fade_hex(THEME["glass_border"], a), state="normal")
-        cur_y += (6 if ultra_v else (8 if compact_v else 14))
+        cur_y += (sp(6) if ultra_v else (sp(8) if compact_v else sp(14)))
 
         # Key-value rows (Speed, Time left, Size, Save to, and optional Last event)
         f_lbl = _get_font(canvas, state, (FONT_FAMILY, 9), dpi=dpi)
@@ -870,9 +875,9 @@ def paint_details_surface(
         if snap.get("has_last_event") and snap.get("last_event_text"):
             kv_rows.append((snap.get("lbl_last_event", "Last event"), snap["last_event_text"]))
         kv_step = (
-            (13 if ultra_v else (16 if compact_v else 20))
+            (sp(13) if ultra_v else (sp(16) if compact_v else sp(20)))
             if len(kv_rows) >= 5
-            else (15 if ultra_v else (18 if compact_v else 24))
+            else (sp(15) if ultra_v else (sp(18) if compact_v else sp(24)))
         )
         for idx in range(5):
             if idx < len(kv_rows):
@@ -880,7 +885,7 @@ def paint_details_surface(
                 canvas.coords(it["kv_lbls"][idx], in_x, cur_y)
                 canvas.itemconfigure(it["kv_lbls"][idx], text=kl, fill=_fade_hex(THEME["text_muted"], a), state="normal")
                 kl_w = _measure_text_cached(kl, f_lbl_key, f_lbl)
-                val_max_w = max(40, in_w - kl_w - 12)
+                val_max_w = max(sp(40), in_w - kl_w - sp(12))
                 disp_v = wrap_lines_to_width(kv, val_max_w, f_val, max_lines=1)[0]
                 canvas.coords(it["kv_vals"][idx], in_x + in_w, cur_y)
                 canvas.itemconfigure(it["kv_vals"][idx], text=disp_v, fill=_fade_hex(THEME["text_primary"], a), state="normal")
@@ -892,7 +897,7 @@ def paint_details_surface(
                 canvas.itemconfigure(it["kv_lbls"][idx], state="hidden", text="")
                 canvas.itemconfigure(it["kv_vals"][idx], state="hidden", text="")
 
-        cur_y += (2 if ultra_v else (4 if compact_v else 8))
+        cur_y += (sp(2) if ultra_v else (sp(4) if compact_v else sp(8)))
         canvas.itemconfigure(it["multi_hint"], state="hidden", text="")
 
         # SOURCE label + Copied badge + Sunken box with wrapped monospace URL
@@ -914,20 +919,20 @@ def paint_details_surface(
         else:
             canvas.itemconfigure(it["copied_badge"], state="hidden")
 
-        cur_y += (12 if ultra_v else (14 if compact_v else 18))
+        cur_y += (sp(12) if ultra_v else (sp(14) if compact_v else sp(18)))
         state["url_rel_y"] = cur_y - oy
-        box_max_bot = prog_btn_y - (6 if ultra_v else (8 if compact_v else 10))
-        avail_box_h = max(24 if ultra_v else 30, box_max_bot - cur_y)
+        box_max_bot = prog_btn_y - (sp(6) if ultra_v else (sp(8) if compact_v else sp(10)))
+        avail_box_h = max(sp(24) if ultra_v else sp(30), box_max_bot - cur_y)
         f_code = _get_font(canvas, state, FONT_CODE, dpi=dpi)
-        code_line_h = 13 if compact_v else 15
-        pad_box_v = 10 if ultra_v else 14
+        code_line_h = sp(13) if compact_v else sp(15)
+        pad_box_v = sp(10) if ultra_v else sp(14)
         max_url_lines = max(1, min(3 if ultra_v else 5, (avail_box_h - pad_box_v) // code_line_h))
-        url_lines = wrap_lines_to_width(snap["source_url"], max(40, in_w - 20), f_code, max_lines=max_url_lines)
-        box_h = max(24 if ultra_v else 30, min(avail_box_h, len(url_lines) * code_line_h + (10 if ultra_v else 16)))
+        url_lines = wrap_lines_to_width(snap["source_url"], max(sp(40), in_w - sp(20)), f_code, max_lines=max_url_lines)
+        box_h = max(sp(24) if ultra_v else sp(30), min(avail_box_h, len(url_lines) * code_line_h + (sp(10) if ultra_v else sp(16))))
         state["prev_max_url_lines"] = max_url_lines
         state["prev_url_lines"] = url_lines
         state["prev_box_h"] = box_h
-        box_pts = round_rectangle_points(in_x, cur_y, in_x + in_w, cur_y + box_h, RADIUS_SM)
+        box_pts = round_rectangle_points(in_x, cur_y, in_x + in_w, cur_y + box_h, sp(RADIUS_SM))
         canvas.coords(it["src_box"], *box_pts)
         canvas.itemconfigure(
             it["src_box"],
@@ -935,7 +940,7 @@ def paint_details_surface(
             outline=_fade_hex(THEME["glass_border"], a),
             state="normal",
         )
-        canvas.coords(it["src_txt"], in_x + 10, cur_y + (5 if ultra_v else 8))
+        canvas.coords(it["src_txt"], in_x + sp(10), cur_y + (sp(5) if ultra_v else sp(8)))
         canvas.itemconfigure(
             it["src_txt"],
             text="\n".join(url_lines),
@@ -945,25 +950,26 @@ def paint_details_surface(
 
         # Show progress full-width action row above footer buttons
         prog_lbl = snap.get("lbl_show_progress") or tr("det_show_progress", lang=snap.get("lang"))
+        rad_btn = sp(RADIUS_BTN)
         pg_ph = _get_faded_btn_photo(
-            canvas, photos, in_w, prog_btn_h, RADIUS_BTN, "secondary_card", prog_lbl, None, "normal", dpi, hover_btn == "progress", a
+            canvas, photos, in_w, prog_btn_h, rad_btn, "secondary_card", prog_lbl, None, "normal", dpi, hover_btn == "progress", a
         )
         canvas.coords(it["btn_progress"], in_x, prog_btn_y)
         canvas.itemconfigure(it["btn_progress"], image=pg_ph, state="normal")
         bounds["progress"] = (in_x, prog_btn_y, in_x + in_w, prog_btn_y + prog_btn_h)
         rel_bounds_bot["progress"] = (in_x - ox, in_x - ox + in_w)
 
-        # Footer action buttons: Pause/Resume | Folder | Copy icon (34x34)
+        # Footer action buttons: Pause/Resume | Folder | Copy icon (34*s)
         copy_w = btn_h
-        gap = 8
-        rem_w = max(80, in_w - copy_w - (gap * 2))
+        gap = sp(8)
+        rem_w = max(sp(80), in_w - copy_w - (gap * 2))
         prim_w = rem_w // 2
         sec_w = rem_w - prim_w
 
         p_txt, p_icon, p_state = _primary_btn_spec(snap)
 
         p_ph = _get_faded_btn_photo(
-            canvas, photos, prim_w, btn_h, RADIUS_BTN, "secondary_card", p_txt, p_icon, p_state, dpi, hover_btn == "primary", a
+            canvas, photos, prim_w, btn_h, rad_btn, "secondary_card", p_txt, p_icon, p_state, dpi, hover_btn == "primary", a
         )
         canvas.coords(it["btn_primary"], in_x, btn_y)
         canvas.itemconfigure(it["btn_primary"], image=p_ph, state="normal")
@@ -973,7 +979,7 @@ def paint_details_surface(
 
         sec_x = in_x + prim_w + gap
         s_ph = _get_faded_btn_photo(
-            canvas, photos, sec_w, btn_h, RADIUS_BTN, "secondary_card", snap["lbl_folder"], "folder", "normal", dpi, hover_btn == "secondary", a
+            canvas, photos, sec_w, btn_h, rad_btn, "secondary_card", snap["lbl_folder"], "folder", "normal", dpi, hover_btn == "secondary", a
         )
         canvas.coords(it["btn_secondary"], sec_x, btn_y)
         canvas.itemconfigure(it["btn_secondary"], image=s_ph, state="normal")
@@ -983,7 +989,7 @@ def paint_details_surface(
         copy_x = sec_x + sec_w + gap
         copy_icon = "clear" if copied_active else "copy"
         cp_ph = _get_faded_btn_photo(
-            canvas, photos, copy_w, btn_h, RADIUS_BTN, "secondary_card", "", copy_icon, "normal", dpi, hover_btn == "copy", a
+            canvas, photos, copy_w, btn_h, rad_btn, "secondary_card", "", copy_icon, "normal", dpi, hover_btn == "copy", a
         )
         canvas.coords(it["btn_copy"], copy_x, btn_y)
         canvas.itemconfigure(it["btn_copy"], image=cp_ph, state="normal")
@@ -992,13 +998,13 @@ def paint_details_surface(
 
     else:
         # Multi-select summary view
-        tile_sz = 40 if compact_v else 52
+        tile_sz = sp(40) if compact_v else sp(52)
         t_ph = _get_faded_tile_photo(canvas, photos, "", tile_sz, a, badge_count=snap["count"])
         canvas.coords(it["hero_tile"], in_x, cur_y)
         canvas.itemconfigure(it["hero_tile"], image=t_ph, state="normal")
 
-        tx = in_x + tile_sz + 12
-        canvas.coords(it["hero_title"], tx, cur_y + 4)
+        tx = in_x + tile_sz + sp(12)
+        canvas.coords(it["hero_title"], tx, cur_y + sp(4))
         canvas.itemconfigure(
             it["hero_title"],
             text=snap["title_text"],
@@ -1010,8 +1016,8 @@ def paint_details_surface(
         sub_txt = snap.get("subtitle_text", "")
         if sub_txt:
             f_stat = _get_font(canvas, state, (FONT_DISPLAY, 9), dpi=dpi)
-            sub_fit = wrap_lines_to_width(sub_txt, max(40, (in_x + in_w) - tx), f_stat, max_lines=2)
-            canvas.coords(it["hero_status"], tx, cur_y + 30)
+            sub_fit = wrap_lines_to_width(sub_txt, max(sp(40), (in_x + in_w) - tx), f_stat, max_lines=2)
+            canvas.coords(it["hero_status"], tx, cur_y + sp(30))
             canvas.itemconfigure(
                 it["hero_status"],
                 text="\n".join(sub_fit),
@@ -1026,10 +1032,10 @@ def paint_details_surface(
         for k_hide_txt in ("prog_sub", "src_hdr", "copied_badge", "src_txt"):
             canvas.itemconfigure(it[k_hide_txt], state="hidden", text="")
 
-        cur_y += tile_sz + (8 if ultra_v else (12 if compact_v else 18))
+        cur_y += tile_sz + (sp(8) if ultra_v else (sp(12) if compact_v else sp(18)))
         canvas.coords(it["div_line"], in_x, cur_y, in_x + in_w, cur_y)
         canvas.itemconfigure(it["div_line"], fill=_fade_hex(THEME["glass_border"], a), state="normal")
-        cur_y += (8 if ultra_v else (10 if compact_v else 14))
+        cur_y += (sp(8) if ultra_v else (sp(10) if compact_v else sp(14)))
 
         multi_kvs = [
             (snap["lbl_total_size"], snap["total_size_text"]),
@@ -1042,12 +1048,12 @@ def paint_details_surface(
                 canvas.itemconfigure(it["kv_lbls"][idx], text=kl, fill=_fade_hex(THEME["text_muted"], a), state="normal")
                 canvas.coords(it["kv_vals"][idx], in_x + in_w, cur_y)
                 canvas.itemconfigure(it["kv_vals"][idx], text=kv, fill=_fade_hex(THEME["text_primary"], a), state="normal")
-                cur_y += (17 if ultra_v else (20 if compact_v else 26))
+                cur_y += (sp(17) if ultra_v else (sp(20) if compact_v else sp(26)))
             else:
                 canvas.itemconfigure(it["kv_lbls"][idx], state="hidden", text="")
                 canvas.itemconfigure(it["kv_vals"][idx], state="hidden", text="")
 
-        cur_y += (4 if ultra_v else 6)
+        cur_y += (sp(4) if ultra_v else sp(6))
         f_hint = _get_font(canvas, state, (FONT_FAMILY, 9), dpi=dpi)
         hint_lines = wrap_lines_to_width(snap["lbl_hint"], in_w, f_hint, max_lines=2 if ultra_v else 3)
         canvas.coords(it["multi_hint"], in_x, cur_y)
@@ -1059,14 +1065,15 @@ def paint_details_surface(
         )
 
         # Footer: Pause/Resume | Remove (danger)
-        gap = 8
-        rem_w = max(80, in_w - gap)
+        gap = sp(8)
+        rad_btn = sp(RADIUS_BTN)
+        rem_w = max(sp(80), in_w - gap)
         prim_w = rem_w // 2
         sec_w = rem_w - prim_w
         p_txt, p_icon, p_state = _primary_btn_spec(snap)
 
         p_ph = _get_faded_btn_photo(
-            canvas, photos, prim_w, btn_h, RADIUS_BTN, "secondary_card", p_txt, p_icon, p_state, dpi, hover_btn == "primary", a
+            canvas, photos, prim_w, btn_h, rad_btn, "secondary_card", p_txt, p_icon, p_state, dpi, hover_btn == "primary", a
         )
         canvas.coords(it["btn_primary"], in_x, btn_y)
         canvas.itemconfigure(it["btn_primary"], image=p_ph, state="normal")
@@ -1076,7 +1083,7 @@ def paint_details_surface(
 
         sec_x = in_x + prim_w + gap
         r_ph = _get_faded_btn_photo(
-            canvas, photos, sec_w, btn_h, RADIUS_BTN, "danger", snap["lbl_remove"], "delete", "normal", dpi, hover_btn == "secondary", a
+            canvas, photos, sec_w, btn_h, rad_btn, "danger", snap["lbl_remove"], "delete", "normal", dpi, hover_btn == "secondary", a
         )
         canvas.coords(it["btn_secondary"], sec_x, btn_y)
         canvas.itemconfigure(it["btn_secondary"], image=r_ph, state="normal")
@@ -1157,13 +1164,15 @@ def render_details_bitmaps(
     fg = Image.new("RGBA", (pw, ph), (0, 0, 0, 0))
     d = ImageDraw.Draw(fg)
 
-    ultra_v = ph < 315
-    compact_v = ph < 360
-    pad_x = 14 if ultra_v else (16 if compact_v else 18)
-    top_y = 10 if ultra_v else (12 if compact_v else 18)
-    bot_pad = 10 if ultra_v else (12 if compact_v else 18)
+    s = max(1.0, float(dpi) / 96.0)
+    sp = lambda v: int(v) if abs(s - 1.0) < 0.01 else max(1, int(round(v * s)))
+    ultra_v = ph < sp(315)
+    compact_v = ph < sp(360)
+    pad_x = sp(14) if ultra_v else (sp(16) if compact_v else sp(18))
+    top_y = sp(10) if ultra_v else (sp(12) if compact_v else sp(18))
+    bot_pad = sp(10) if ultra_v else (sp(12) if compact_v else sp(18))
     in_x = pad_x
-    in_w = max(40, pw - (pad_x * 2))
+    in_w = max(sp(40), pw - (pad_x * 2))
 
     f_hdr = _get_pil_font(FONT_DISPLAY, 7, "bold", dpi)
     f_stat = _get_pil_font(FONT_DISPLAY, 9, "normal", dpi)
@@ -1174,50 +1183,52 @@ def render_details_bitmaps(
     # 1. Header ("DETAILS" + optional close X when overlay_mode)
     d.text((in_x, top_y), snap.get("hdr_title", "DETAILS"), fill=_hex_rgba(THEME["text_tertiary"]), font=f_hdr, anchor="lt")
     if overlay_mode:
-        cb_sz = 22 if ultra_v else 24
+        cb_sz = sp(22) if ultra_v else sp(24)
         cx1 = pw - pad_x - cb_sz
-        cy1 = top_y - 4
-        c_im = render_button_rgba(cb_sz, cb_sz, 7, "secondary_card", "", "close", state="normal", dpi=dpi)
+        cy1 = top_y - sp(4)
+        c_im = render_button_rgba(cb_sz, cb_sz, sp(7), "secondary_card", "", "close", state="normal", dpi=dpi)
         fg.alpha_composite(c_im, (cx1, cy1))
 
-    cur_y = top_y + (18 if ultra_v else (20 if compact_v else 28))
-    btn_h = 28 if ultra_v else (30 if compact_v else 34)
+    cur_y = top_y + (sp(18) if ultra_v else (sp(20) if compact_v else sp(28)))
+    btn_h = sp(28) if ultra_v else (sp(30) if compact_v else sp(34))
     btn_y = ph - bot_pad - btn_h
+    rad_btn = sp(RADIUS_BTN)
 
     if mode == "single":
-        tile_sz = 36 if ultra_v else (40 if compact_v else 52)
+        tile_sz = sp(36) if ultra_v else (sp(40) if compact_v else sp(52))
         t_im = get_large_ext_tile_pil(snap["ext_label"], size=tile_sz, badge_count=None)
         fg.alpha_composite(t_im, (in_x, cur_y))
 
-        tx = in_x + tile_sz + (10 if ultra_v else 12)
-        t_avail_w = max(40, (in_x + in_w) - tx)
+        tx = in_x + tile_sz + (sp(10) if ultra_v else sp(12))
+        t_avail_w = max(sp(40), (in_x + in_w) - tx)
         f_name = _get_pil_font(FONT_DISPLAY, 10 if compact_v else 11, "bold", dpi)
         name_lines = wrap_lines_to_width(snap["filename"], t_avail_w, _PilFontMeas(f_name), max_lines=2 if compact_v else 3)
-        line_h = 15 if ultra_v else (16 if compact_v else 19)
+        line_h = sp(15) if ultra_v else (sp(16) if compact_v else sp(19))
         for idx_nl, nline in enumerate(name_lines):
             d.text((tx, cur_y + 1 + idx_nl * line_h), nline, fill=_hex_rgba(THEME["text_primary"]), font=f_name, anchor="lt")
 
-        st_y = cur_y + 2 + len(name_lines) * line_h + (7 if ultra_v else 8)
+        st_y = cur_y + sp(2) + len(name_lines) * line_h + (sp(7) if ultra_v else sp(8))
         st_col = _hex_rgba(snap["status_color"])
-        d.ellipse([tx, st_y - 3, tx + 6, st_y + 3], fill=st_col)
-        d.text((tx + 11, st_y), snap["status_text"], fill=st_col, font=f_stat, anchor="lm")
+        dot_r = sp(3)
+        d.ellipse([tx, st_y - dot_r, tx + (dot_r * 2), st_y + dot_r], fill=st_col)
+        d.text((tx + sp(11), st_y), snap["status_text"], fill=st_col, font=f_stat, anchor="lm")
 
-        hero_bot = max(cur_y + tile_sz, st_y + (6 if ultra_v else 8))
-        cur_y = hero_bot + (6 if ultra_v else (9 if compact_v else 15))
+        hero_bot = max(cur_y + tile_sz, st_y + (sp(6) if ultra_v else sp(8)))
+        cur_y = hero_bot + (sp(6) if ultra_v else (sp(9) if compact_v else sp(15)))
 
-        bar_h = 6 if ultra_v else 7
-        d.rounded_rectangle([in_x, cur_y, in_x + in_w, cur_y + bar_h], radius=3, fill=_hex_rgba(THEME["progress_bg"]))
+        bar_h = sp(6) if ultra_v else sp(7)
+        d.rounded_rectangle([in_x, cur_y, in_x + in_w, cur_y + bar_h], radius=max(2, bar_h // 2), fill=_hex_rgba(THEME["progress_bg"]))
         pct = max(0.0, min(1.0, float(snap.get("pct_frac", 0.0))))
         if pct > 0.005:
-            fw = max(6, int(round(in_w * pct)))
-            d.rounded_rectangle([in_x, cur_y, min(in_x + in_w, in_x + fw), cur_y + bar_h], radius=3, fill=st_col)
+            fw = max(sp(6), int(round(in_w * pct)))
+            d.rounded_rectangle([in_x, cur_y, min(in_x + in_w, in_x + fw), cur_y + bar_h], radius=max(2, bar_h // 2), fill=st_col)
 
-        cur_y += bar_h + (4 if ultra_v else (5 if compact_v else 8))
+        cur_y += bar_h + (sp(4) if ultra_v else (sp(5) if compact_v else sp(8)))
         d.text((in_x, cur_y), snap["progress_sub"], fill=_hex_rgba(THEME["text_secondary"]), font=f_sub, anchor="lt")
-        cur_y += 14 if ultra_v else (17 if compact_v else 24)
+        cur_y += sp(14) if ultra_v else (sp(17) if compact_v else sp(24))
 
         d.line([(in_x, cur_y), (in_x + in_w, cur_y)], fill=_hex_rgba(THEME["glass_border"]), width=1)
-        cur_y += 6 if ultra_v else (8 if compact_v else 14)
+        cur_y += sp(6) if ultra_v else (sp(8) if compact_v else sp(14))
 
         m_lbl = _PilFontMeas(f_sub)
         m_val = _PilFontMeas(f_kv_v)
@@ -1230,98 +1241,98 @@ def render_details_bitmaps(
         if snap.get("has_last_event") and snap.get("last_event_text"):
             kv_rows.append((snap.get("lbl_last_event", "Last event"), snap["last_event_text"]))
         kv_step = (
-            (13 if ultra_v else (16 if compact_v else 20))
+            (sp(13) if ultra_v else (sp(16) if compact_v else sp(20)))
             if len(kv_rows) >= 5
-            else (15 if ultra_v else (18 if compact_v else 24))
+            else (sp(15) if ultra_v else (sp(18) if compact_v else sp(24)))
         )
         for kl, kv in kv_rows:
             d.text((in_x, cur_y), kl, fill=_hex_rgba(THEME["text_muted"]), font=f_sub, anchor="lt")
-            val_max_w = max(40, in_w - m_lbl.measure(kl) - 12)
+            val_max_w = max(sp(40), in_w - m_lbl.measure(kl) - sp(12))
             disp_v = wrap_lines_to_width(kv, val_max_w, m_val, max_lines=1)[0]
             d.text((in_x + in_w, cur_y), disp_v, fill=_hex_rgba(THEME["text_primary"]), font=f_kv_v, anchor="rt")
             cur_y += kv_step
 
-        cur_y += 2 if ultra_v else (4 if compact_v else 8)
+        cur_y += sp(2) if ultra_v else (sp(4) if compact_v else sp(8))
         d.text((in_x, cur_y), snap["lbl_source"], fill=_hex_rgba(THEME["text_tertiary"]), font=f_hdr, anchor="lt")
         if copied_active:
             f_cop = _get_pil_font(FONT_DISPLAY, 8, "bold", dpi)
             d.text((in_x + in_w, cur_y - 1), f"✓ {snap['lbl_copied']}", fill=_hex_rgba(THEME["accent_primary"]), font=f_cop, anchor="rt")
 
-        cur_y += 12 if ultra_v else (14 if compact_v else 18)
-        prog_btn_h = 24 if ultra_v else (26 if compact_v else 30)
-        prog_gap = 6 if ultra_v else 8
+        cur_y += sp(12) if ultra_v else (sp(14) if compact_v else sp(18))
+        prog_btn_h = sp(24) if ultra_v else (sp(26) if compact_v else sp(30))
+        prog_gap = sp(6) if ultra_v else sp(8)
         prog_btn_y = btn_y - prog_btn_h - prog_gap
-        box_max_bot = prog_btn_y - (6 if ultra_v else (8 if compact_v else 10))
-        avail_box_h = max(24 if ultra_v else 30, box_max_bot - cur_y)
-        code_line_h = 13 if compact_v else 15
-        pad_box_v = 10 if ultra_v else 14
+        box_max_bot = prog_btn_y - (sp(6) if ultra_v else (sp(8) if compact_v else sp(10)))
+        avail_box_h = max(sp(24) if ultra_v else sp(30), box_max_bot - cur_y)
+        code_line_h = sp(13) if compact_v else sp(15)
+        pad_box_v = sp(10) if ultra_v else sp(14)
         max_url_lines = max(1, min(3 if ultra_v else 5, (avail_box_h - pad_box_v) // code_line_h))
-        url_lines = wrap_lines_to_width(snap["source_url"], max(40, in_w - 20), _PilFontMeas(f_code), max_lines=max_url_lines)
-        box_h = max(24 if ultra_v else 30, min(avail_box_h, len(url_lines) * code_line_h + (10 if ultra_v else 16)))
+        url_lines = wrap_lines_to_width(snap["source_url"], max(sp(40), in_w - sp(20)), _PilFontMeas(f_code), max_lines=max_url_lines)
+        box_h = max(sp(24) if ultra_v else sp(30), min(avail_box_h, len(url_lines) * code_line_h + (sp(10) if ultra_v else sp(16))))
         d.rounded_rectangle(
             [in_x, cur_y, in_x + in_w, cur_y + box_h],
-            radius=RADIUS_SM,
+            radius=sp(RADIUS_SM),
             fill=_hex_rgba(THEME["input_bg"]),
             outline=_hex_rgba(THEME["glass_border"]),
             width=1,
         )
-        url_pad_y = 5 if ultra_v else 8
+        url_pad_y = sp(5) if ultra_v else sp(8)
         for idx_ul, uline in enumerate(url_lines):
-            d.text((in_x + 10, cur_y + url_pad_y + idx_ul * code_line_h), uline, fill=_hex_rgba(THEME["text_secondary"]), font=f_code, anchor="lt")
+            d.text((in_x + sp(10), cur_y + url_pad_y + idx_ul * code_line_h), uline, fill=_hex_rgba(THEME["text_secondary"]), font=f_code, anchor="lt")
 
         prog_lbl = snap.get("lbl_show_progress") or tr("det_show_progress", lang=snap.get("lang"))
-        pg_im = render_button_rgba(in_w, prog_btn_h, RADIUS_BTN, "secondary_card", prog_lbl, None, state="normal", dpi=dpi)
+        pg_im = render_button_rgba(in_w, prog_btn_h, rad_btn, "secondary_card", prog_lbl, None, state="normal", dpi=dpi)
         fg.alpha_composite(pg_im, (in_x, prog_btn_y))
 
         copy_w = btn_h
-        gap = 8
-        rem_w = max(80, in_w - copy_w - (gap * 2))
+        gap = sp(8)
+        rem_w = max(sp(80), in_w - copy_w - (gap * 2))
         prim_w = rem_w // 2
         sec_w = rem_w - prim_w
         p_txt, p_icon, p_state = _primary_btn_spec(snap)
 
-        p_im = render_button_rgba(prim_w, btn_h, RADIUS_BTN, "secondary_card", p_txt, p_icon, state=p_state, dpi=dpi)
+        p_im = render_button_rgba(prim_w, btn_h, rad_btn, "secondary_card", p_txt, p_icon, state=p_state, dpi=dpi)
         fg.alpha_composite(p_im, (in_x, btn_y))
-        s_im = render_button_rgba(sec_w, btn_h, RADIUS_BTN, "secondary_card", snap["lbl_folder"], "folder", state="normal", dpi=dpi)
+        s_im = render_button_rgba(sec_w, btn_h, rad_btn, "secondary_card", snap["lbl_folder"], "folder", state="normal", dpi=dpi)
         fg.alpha_composite(s_im, (in_x + prim_w + gap, btn_y))
         copy_icon = "clear" if copied_active else "copy"
-        cp_im = render_button_rgba(copy_w, btn_h, RADIUS_BTN, "secondary_card", "", copy_icon, state="normal", dpi=dpi)
+        cp_im = render_button_rgba(copy_w, btn_h, rad_btn, "secondary_card", "", copy_icon, state="normal", dpi=dpi)
         fg.alpha_composite(cp_im, (in_x + prim_w + gap + sec_w + gap, btn_y))
     else:
-        tile_sz = 36 if ultra_v else (40 if compact_v else 52)
+        tile_sz = sp(36) if ultra_v else (sp(40) if compact_v else sp(52))
         t_im = get_large_ext_tile_pil("", size=tile_sz, badge_count=snap["count"])
         fg.alpha_composite(t_im, (in_x, cur_y))
-        tx = in_x + tile_sz + 12
+        tx = in_x + tile_sz + sp(12)
         f_title = _get_pil_font(FONT_DISPLAY, 11, "bold", dpi)
-        d.text((tx, cur_y + 4), snap["title_text"], fill=_hex_rgba(THEME["text_primary"]), font=f_title, anchor="lt")
+        d.text((tx, cur_y + sp(4)), snap["title_text"], fill=_hex_rgba(THEME["text_primary"]), font=f_title, anchor="lt")
         sub_txt = snap.get("subtitle_text", "")
         if sub_txt:
-            sub_fit = wrap_lines_to_width(sub_txt, max(40, (in_x + in_w) - tx), _PilFontMeas(f_stat), max_lines=2)
+            sub_fit = wrap_lines_to_width(sub_txt, max(sp(40), (in_x + in_w) - tx), _PilFontMeas(f_stat), max_lines=2)
             for idx_sl, sline in enumerate(sub_fit):
-                d.text((tx, cur_y + 30 + idx_sl * 16), sline, fill=_hex_rgba(THEME["text_secondary"]), font=f_stat, anchor="lt")
+                d.text((tx, cur_y + sp(30) + idx_sl * sp(16)), sline, fill=_hex_rgba(THEME["text_secondary"]), font=f_stat, anchor="lt")
 
-        cur_y += tile_sz + (8 if ultra_v else (12 if compact_v else 18))
+        cur_y += tile_sz + (sp(8) if ultra_v else (sp(12) if compact_v else sp(18)))
         d.line([(in_x, cur_y), (in_x + in_w, cur_y)], fill=_hex_rgba(THEME["glass_border"]), width=1)
-        cur_y += 8 if ultra_v else (10 if compact_v else 14)
+        cur_y += sp(8) if ultra_v else (sp(10) if compact_v else sp(14))
 
         for kl, kv in ((snap["lbl_total_size"], snap["total_size_text"]), (snap["lbl_downloaded"], snap["downloaded_text"])):
             d.text((in_x, cur_y), kl, fill=_hex_rgba(THEME["text_muted"]), font=f_sub, anchor="lt")
             d.text((in_x + in_w, cur_y), kv, fill=_hex_rgba(THEME["text_primary"]), font=f_kv_v, anchor="rt")
-            cur_y += 17 if ultra_v else (20 if compact_v else 26)
+            cur_y += sp(17) if ultra_v else (sp(20) if compact_v else sp(26))
 
-        cur_y += 4 if ultra_v else 6
+        cur_y += sp(4) if ultra_v else sp(6)
         hint_lines = wrap_lines_to_width(snap["lbl_hint"], in_w, _PilFontMeas(f_sub), max_lines=2 if ultra_v else 3)
         for idx_hl, hline in enumerate(hint_lines):
-            d.text((in_x, cur_y + idx_hl * 15), hline, fill=_hex_rgba(THEME["text_muted"]), font=f_sub, anchor="lt")
+            d.text((in_x, cur_y + idx_hl * sp(15)), hline, fill=_hex_rgba(THEME["text_muted"]), font=f_sub, anchor="lt")
 
-        gap = 8
-        rem_w = max(80, in_w - gap)
+        gap = sp(8)
+        rem_w = max(sp(80), in_w - gap)
         prim_w = rem_w // 2
         sec_w = rem_w - prim_w
         p_txt, p_icon, p_state = _primary_btn_spec(snap)
-        p_im = render_button_rgba(prim_w, btn_h, RADIUS_BTN, "secondary_card", p_txt, p_icon, state=p_state, dpi=dpi)
+        p_im = render_button_rgba(prim_w, btn_h, rad_btn, "secondary_card", p_txt, p_icon, state=p_state, dpi=dpi)
         fg.alpha_composite(p_im, (in_x, btn_y))
-        r_im = render_button_rgba(sec_w, btn_h, RADIUS_BTN, "danger", snap["lbl_remove"], "delete", state="normal", dpi=dpi)
+        r_im = render_button_rgba(sec_w, btn_h, rad_btn, "danger", snap["lbl_remove"], "delete", state="normal", dpi=dpi)
         fg.alpha_composite(r_im, (in_x + prim_w + gap, btn_y))
 
     full_pil = Image.alpha_composite(bg_pil, fg)
@@ -1346,7 +1357,8 @@ class LiquidGlassDetailsPanel(tk.Canvas):
         r: int = RADIUS_PANEL,
     ):
         bg_col = parent.cget("bg") if hasattr(parent, "cget") else THEME["bg_dark"]
-        super().__init__(parent, bg=bg_col, highlightthickness=0, bd=0, width=DETAILS_PANEL_WIDTH, takefocus=False)
+        s = max(1.0, float(get_window_dpi(parent)) / 96.0)
+        super().__init__(parent, bg=bg_col, highlightthickness=0, bd=0, width=scale_dim(DETAILS_PANEL_WIDTH, s), takefocus=False)
         self.r = r
         self._render_bg_fn = render_bg_fn
         self._on_primary = on_primary_action

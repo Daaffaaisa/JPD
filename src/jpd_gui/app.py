@@ -88,6 +88,7 @@ from jpd_gui.theme import (
     GlassSearchEntry,
     GlassThinScrollbar,
     scale_px,
+    get_dpi_scale,
     get_widget_root_coords,
     get_window_dpi,
     Tooltip,
@@ -121,7 +122,11 @@ from jpd_gui.layout_metrics import (
     compute_right_vertical_layout,
     compute_transfer_strip_height,
     format_bytes,
+    get_details_panel_width,
     get_file_type_glyph,
+    get_sidebar_width_compact,
+    get_sidebar_width_expanded,
+    scale_dim,
 )
 
 
@@ -188,23 +193,9 @@ class JPDApp(_ClipboardTrayMixin, _UiActionsMixin, _SchedulerWorkerMixin, _Resiz
         self.root.title(tr("app_name"))
         self.root.configure(bg=THEME["bg_dark"])
 
-        # Clamp initial main window size, minsize, and position to active monitor work area (DPI-aware)
-        from jpd_gui.dialog_widgets import get_monitor_work_area, get_window_frame_chrome
-
-        work_x, work_y, work_w, work_h = get_monitor_work_area(self.root)
-        nc_w, nc_h = get_window_frame_chrome(self.root)
-        avail_w = max(320, work_w - nc_w - 16)
-        avail_h = max(240, work_h - nc_h - 16)
-        init_w = min(1040, avail_w)
-        init_h = min(620, avail_h)
-        min_w = min(840, avail_w)
-        min_h = min(500, avail_h)
-        pos_x = max(work_x + 4, min(work_x + (work_w - (init_w + nc_w)) // 2, work_x + work_w - (init_w + nc_w) - 4))
-        pos_y = max(work_y + 4, min(work_y + (work_h - (init_h + nc_h)) // 2, work_y + work_h - (init_h + nc_h) - 4))
-        self.root.geometry(f"{init_w}x{init_h}+{pos_x}+{pos_y}")
-        self.root.minsize(min_w, min_h)
-
         # Ensure scaling matches monitor DPI and DWM dark titlebar stays active across lifecycle
+        import jpd_gui.theme as _theme_mod
+
         if sys.platform == "win32":
             try:
                 import ctypes
@@ -217,6 +208,25 @@ class JPDApp(_ClipboardTrayMixin, _UiActionsMixin, _SchedulerWorkerMixin, _Resiz
                 pass
             bind_dark_titlebar_lifecycle(self.root)
             apply_dark_titlebar(self.root)
+
+        self._dpi_scale: float = max(1.0, float(_theme_mod.get_dpi_scale(self.root)))
+        s = self._dpi_scale
+
+        # Clamp initial main window size, minsize, and position to active monitor work area (DPI-aware)
+        from jpd_gui.dialog_widgets import get_monitor_work_area, get_window_frame_chrome
+
+        work_x, work_y, work_w, work_h = get_monitor_work_area(self.root)
+        nc_w, nc_h = get_window_frame_chrome(self.root)
+        avail_w = max(scale_dim(320, s), work_w - nc_w - scale_dim(16, s))
+        avail_h = max(scale_dim(240, s), work_h - nc_h - scale_dim(16, s))
+        init_w = min(scale_dim(1040, s), avail_w)
+        init_h = min(scale_dim(620, s), avail_h)
+        min_w = min(scale_dim(840, s), avail_w)
+        min_h = min(scale_dim(500, s), avail_h)
+        pos_x = max(work_x + 4, min(work_x + (work_w - (init_w + nc_w)) // 2, work_x + work_w - (init_w + nc_w) - 4))
+        pos_y = max(work_y + 4, min(work_y + (work_h - (init_h + nc_h)) // 2, work_y + work_h - (init_h + nc_h) - 4))
+        self.root.geometry(f"{init_w}x{init_h}+{pos_x}+{pos_y}")
+        self.root.minsize(min_w, min_h)
 
         apply_window_icon(self.root)
 
@@ -679,18 +689,21 @@ class JPDApp(_ClipboardTrayMixin, _UiActionsMixin, _SchedulerWorkerMixin, _Resiz
 
 
     def _build_main_content(self):
+        s = getattr(self, "_dpi_scale", 1.0)
+        sp = lambda v: scale_dim(v, s)
+
         self.paned = ModernMainPaned(self.root, bg=THEME["bg_dark"])
-        self.paned.pack(fill=tk.BOTH, expand=True, padx=16, pady=(16, 12))
+        self.paned.pack(fill=tk.BOTH, expand=True, padx=sp(16), pady=(sp(16), sp(12)))
         self._transition_overlay = _SidebarTransitionOverlay(self)
         self._resize_overlay = _WindowResizeOverlay(self)
         self._details_overlay = _DetailsTransitionOverlay(self)
         self.paned._on_container_resize = self._on_paned_container_resize
 
-        # Left Sidebar: Floating Liquid Glass Navigation Rail (232 px)
+        # Left Sidebar: Floating Liquid Glass Navigation Rail (232 * s px)
         self.sidebar_frame = SidebarGlassContainer(
             self.paned.container,
-            width=SIDEBAR_WIDTH_EXPANDED,
-            r=RADIUS_PANEL,
+            width=get_sidebar_width_expanded(s),
+            r=sp(RADIUS_PANEL),
         )
         self.sidebar_visible = True
         self.sidebar_compact = False
@@ -699,7 +712,7 @@ class JPDApp(_ClipboardTrayMixin, _UiActionsMixin, _SchedulerWorkerMixin, _Resiz
         self.sidebar_frame.bind("<Configure>", lambda e: self._adapt_sidebar_density(e.height), add="+")
 
         # Bottom Container holding open storage block & compact folder button
-        self.sidebar_bottom = tk.Canvas(sidebar_inner, bg=THEME["tree_bg"], highlightthickness=0, bd=0, height=82)
+        self.sidebar_bottom = tk.Canvas(sidebar_inner, bg=THEME["tree_bg"], highlightthickness=0, bd=0, height=sp(82))
         self.sidebar_bottom.pack_propagate(False)
         self.sidebar_bottom.pack(side=tk.BOTTOM, fill=tk.X, pady=0)
         self.sidebar_bottom.bind(
@@ -708,27 +721,27 @@ class JPDApp(_ClipboardTrayMixin, _UiActionsMixin, _SchedulerWorkerMixin, _Resiz
             add="+",
         )
 
-        # Compact Folder Button (for compact 56px mode; unmapped while expanded -> takefocus=False)
+        # Compact Folder Button (for compact 56*s px mode; unmapped while expanded -> takefocus=False)
         self.btn_compact_folder = GlassButtonCanvas(
             self.sidebar_bottom,
             text="",
             command=self.open_selected_folder,
-            width=34,
-            height=34,
-            radius=9,
+            width=sp(34),
+            height=sp(34),
+            radius=sp(9),
             font=(FONT_DISPLAY, 11),
             tooltip=tr("tip_folder"),
             icon="folder",
             takefocus=False,
         )
 
-        # Storage footer block (for expanded 232px mode)
-        self.storage_card = TactileStorageCard(self.sidebar_bottom, on_open_folder=self.open_selected_folder, r=RADIUS_SM)
-        self.storage_card.place(x=0, y=0, width=216, height=82)
+        # Storage footer block (for expanded 232*s px mode)
+        self.storage_card = TactileStorageCard(self.sidebar_bottom, on_open_folder=self.open_selected_folder, r=sp(RADIUS_SM))
+        self.storage_card.place(x=0, y=0, width=sp(216), height=sp(82))
         tk.Misc.lift(self.storage_card)
 
         # Slim top sidebar header displaying LIBRARY section title + discreet collapse button
-        self.sidebar_header = tk.Canvas(sidebar_inner, bg=THEME["tree_bg"], highlightthickness=0, bd=0, height=26)
+        self.sidebar_header = tk.Canvas(sidebar_inner, bg=THEME["tree_bg"], highlightthickness=0, bd=0, height=sp(26))
         self.sidebar_header.pack_propagate(False)
         self.sidebar_header.pack(side=tk.TOP, fill=tk.X, pady=0)
         self.sidebar_header.bind(
@@ -738,8 +751,8 @@ class JPDApp(_ClipboardTrayMixin, _UiActionsMixin, _SchedulerWorkerMixin, _Resiz
         )
 
         nav_title_id = self.sidebar_header.create_text(
-            12,
-            13,
+            sp(12),
+            sp(13),
             text=tr("sec_library"),
             fill=THEME["text_tertiary"],
             font=(FONT_DISPLAY, 7, "bold"),
@@ -757,14 +770,14 @@ class JPDApp(_ClipboardTrayMixin, _UiActionsMixin, _SchedulerWorkerMixin, _Resiz
             self.sidebar_header,
             text="☰",
             command=self.toggle_sidebar_compact,
-            width=24,
-            height=22,
-            radius=6,
+            width=sp(24),
+            height=sp(22),
+            radius=sp(6),
             font=(FONT_DISPLAY, 9),
             tooltip=tr("tip_toggle_sidebar"),
         )
         self.btn_hamburger.bind("<Button-3>", lambda e: self.menubar.tk_popup(e.x_root, e.y_root), add="+")
-        self.btn_hamburger.place(x=184, y=2, width=24, height=22)
+        self.btn_hamburger.place(x=sp(184), y=sp(2), width=sp(24), height=sp(22))
 
         # Scrollable nav container fills middle between top LIBRARY title and bottom Saving to block
         self.nav_scroller = SidebarNavScroller(sidebar_inner, bg=THEME["tree_bg"])
@@ -789,7 +802,7 @@ class JPDApp(_ClipboardTrayMixin, _UiActionsMixin, _SchedulerWorkerMixin, _Resiz
             self.sidebar_items[key] = item
 
         # Section 2: "CATEGORIES" / "KATEGORI"
-        self.frame_sec_kategori = SidebarSectionCanvas(self.nav_scroller.inner, text=tr("sec_categories_short"), height=26, show_divider=True)
+        self.frame_sec_kategori = SidebarSectionCanvas(self.nav_scroller.inner, text=tr("sec_categories_short"), height=sp(26), show_divider=True)
         self.frame_sec_kategori.pack(side=tk.TOP, fill=tk.X, pady=0)
         self.lbl_sec_kategori = self.frame_sec_kategori.label_adapter
 
@@ -823,16 +836,16 @@ class JPDApp(_ClipboardTrayMixin, _UiActionsMixin, _SchedulerWorkerMixin, _Resiz
             tk.Misc.lift(self.sidebar_bottom, self.nav_scroller)
         except Exception:
             pass
-        self.paned.add(self.sidebar_frame, minsize=56)
+        self.paned.add(self.sidebar_frame, minsize=get_sidebar_width_compact(s))
 
         # Right Container: Top Header -> Transfer Strip -> Contextual Toolbar -> Table
         right_container = tk.Frame(self.paned.container, bg=THEME["bg_dark"])
         self.right_container = right_container
 
-        # 1. Top Header Row (Left: Page Title | Right: Search 260px, Settings 38x38, Add URL solid primary)
-        self.header_frame = tk.Frame(right_container, bg=THEME["bg_dark"], height=40)
+        # 1. Top Header Row (Left: Page Title | Right: Search 260*s px, Settings 38*s, Add URL solid primary)
+        self.header_frame = tk.Frame(right_container, bg=THEME["bg_dark"], height=sp(40))
         self.header_frame.pack_propagate(False)
-        self.header_frame.pack(side=tk.TOP, fill=tk.X, pady=(0, 14))
+        self.header_frame.pack(side=tk.TOP, fill=tk.X, pady=(0, sp(14)))
         self.header_frame.bind("<Configure>", lambda e: self._update_header_layout(e.width), add="+")
 
         self.lbl_page_title = tk.Label(
@@ -851,13 +864,14 @@ class JPDApp(_ClipboardTrayMixin, _UiActionsMixin, _SchedulerWorkerMixin, _Resiz
             command=self.open_add_url_dialog,
             kind="primary",
             icon="add",
-            padx=14,
-            pady=6,
-            height=38,
-            radius=RADIUS_BTN,
+            padx=sp(14),
+            pady=sp(6),
+            height=sp(38),
+            radius=sp(RADIUS_BTN),
+            icon_size=sp(15),
             tooltip=tr("tip_add"),
         )
-        self.btn_add.pack(side=tk.RIGHT, padx=(8, 0))
+        self.btn_add.pack(side=tk.RIGHT, padx=(sp(8), 0))
 
         self.btn_opts = create_modern_button(
             self.header_frame,
@@ -865,25 +879,26 @@ class JPDApp(_ClipboardTrayMixin, _UiActionsMixin, _SchedulerWorkerMixin, _Resiz
             command=self.open_options_dialog,
             kind="toolbar",
             icon="settings",
-            width=38,
-            height=38,
+            width=sp(38),
+            height=sp(38),
             padx=0,
             pady=0,
-            radius=RADIUS_BTN,
+            radius=sp(RADIUS_BTN),
+            icon_size=sp(15),
             tooltip=tr("tip_settings"),
         )
-        self.btn_opts.pack(side=tk.RIGHT, padx=(8, 0))
+        self.btn_opts.pack(side=tk.RIGHT, padx=(sp(8), 0))
 
         self.search_entry_capsule = GlassSearchEntry(
             self.header_frame,
             placeholder=tr("tb_search_placeholder"),
             on_change=self._on_search_query_changed,
-            width=260,
-            height=38,
-            radius=RADIUS_BTN,
+            width=sp(260),
+            height=sp(38),
+            radius=sp(RADIUS_BTN),
             bg=THEME["bg_dark"],
         )
-        self.search_entry_capsule.resize(260)
+        self.search_entry_capsule.resize(sp(260))
         self.search_entry_capsule.pack(side=tk.RIGHT, padx=0)
 
         self.search_canvas = self.search_entry_capsule
@@ -896,9 +911,9 @@ class JPDApp(_ClipboardTrayMixin, _UiActionsMixin, _SchedulerWorkerMixin, _Resiz
         except Exception:
             pass
 
-        # 2. Transfer Strip (Single 92px translucent glass panel with sparkline + metrics)
-        self.stat_bar = TransferStripPanel(right_container, r=RADIUS_PANEL, height=92)
-        self.stat_bar.pack(side=tk.TOP, fill=tk.X, pady=(0, 14))
+        # 2. Transfer Strip (Single 92*s px translucent glass panel with sparkline + metrics)
+        self.stat_bar = TransferStripPanel(right_container, r=sp(RADIUS_PANEL), height=sp(92))
+        self.stat_bar.pack(side=tk.TOP, fill=tk.X, pady=(0, sp(14)))
         self.card_speed = self.stat_bar.card_speed
         self.card_active = self.stat_bar.card_active
         self.card_total = self.stat_bar.card_total
@@ -907,9 +922,9 @@ class JPDApp(_ClipboardTrayMixin, _UiActionsMixin, _SchedulerWorkerMixin, _Resiz
         self.lbl_stat_total = self.stat_bar.lbl_stat_total
 
         # 3. Contextual Action Toolbar (Pause/Resume toggle, Remove, separator, Clear finished)
-        self.contextual_bar = tk.Frame(right_container, bg=THEME["bg_dark"], height=32)
+        self.contextual_bar = tk.Frame(right_container, bg=THEME["bg_dark"], height=sp(32))
         self.contextual_bar.pack_propagate(False)
-        self.contextual_bar.pack(side=tk.TOP, fill=tk.X, pady=(0, 12))
+        self.contextual_bar.pack(side=tk.TOP, fill=tk.X, pady=(0, sp(12)))
 
         self.lbl_selection_count = tk.Label(
             self.contextual_bar,
@@ -919,7 +934,7 @@ class JPDApp(_ClipboardTrayMixin, _UiActionsMixin, _SchedulerWorkerMixin, _Resiz
             font=(FONT_FAMILY, 9),
             anchor=tk.W,
         )
-        self.lbl_selection_count.pack(side=tk.LEFT, padx=(0, 10))
+        self.lbl_selection_count.pack(side=tk.LEFT, padx=(0, sp(10)))
 
         self.btn_toggle_pause_resume = create_modern_button(
             self.contextual_bar,
@@ -927,14 +942,15 @@ class JPDApp(_ClipboardTrayMixin, _UiActionsMixin, _SchedulerWorkerMixin, _Resiz
             command=self.pause_selected,
             kind="toolbar",
             icon="pause",
-            padx=11,
-            pady=4,
-            height=30,
-            radius=RADIUS_BTN,
+            padx=sp(11),
+            pady=sp(4),
+            height=sp(30),
+            radius=sp(RADIUS_BTN),
+            icon_size=sp(15),
             tooltip=tr("tip_pause"),
         )
         self.btn_toggle_pause_resume.config(state="disabled")
-        self.btn_toggle_pause_resume.pack(side=tk.LEFT, padx=(0, 6))
+        self.btn_toggle_pause_resume.pack(side=tk.LEFT, padx=(0, sp(6)))
 
         self.btn_delete = create_modern_button(
             self.contextual_bar,
@@ -942,17 +958,18 @@ class JPDApp(_ClipboardTrayMixin, _UiActionsMixin, _SchedulerWorkerMixin, _Resiz
             command=self.delete_selected,
             kind="danger",
             icon="delete",
-            padx=11,
-            pady=4,
-            height=30,
-            radius=RADIUS_BTN,
+            padx=sp(11),
+            pady=sp(4),
+            height=sp(30),
+            radius=sp(RADIUS_BTN),
+            icon_size=sp(15),
             tooltip=tr("tip_delete"),
         )
         self.btn_delete.config(state="disabled")
-        self.btn_delete.pack(side=tk.LEFT, padx=(0, 8))
+        self.btn_delete.pack(side=tk.LEFT, padx=(0, sp(8)))
 
-        self.ctx_separator = tk.Frame(self.contextual_bar, width=1, height=18, bg=THEME["glass_border"])
-        self.ctx_separator.pack(side=tk.LEFT, padx=(0, 8))
+        self.ctx_separator = tk.Frame(self.contextual_bar, width=1, height=sp(18), bg=THEME["glass_border"])
+        self.ctx_separator.pack(side=tk.LEFT, padx=(0, sp(8)))
 
         self.btn_clean = create_modern_button(
             self.contextual_bar,
@@ -960,14 +977,15 @@ class JPDApp(_ClipboardTrayMixin, _UiActionsMixin, _SchedulerWorkerMixin, _Resiz
             command=self.delete_completed,
             kind="toolbar",
             icon="clear",
-            padx=11,
-            pady=4,
-            height=30,
-            radius=RADIUS_BTN,
+            padx=sp(11),
+            pady=sp(4),
+            height=sp(30),
+            radius=sp(RADIUS_BTN),
+            icon_size=sp(15),
             tooltip=tr("tip_clear"),
         )
         self.btn_clean.config(state="disabled")
-        self.btn_clean.pack(side=tk.LEFT, padx=(0, 6))
+        self.btn_clean.pack(side=tk.LEFT, padx=(0, sp(6)))
 
         self._start_all_full_label = tr("tb_start_all_count", count=0)
         self.btn_start_all_queued = create_modern_button(
@@ -976,10 +994,11 @@ class JPDApp(_ClipboardTrayMixin, _UiActionsMixin, _SchedulerWorkerMixin, _Resiz
             command=self.start_all_queued,
             kind="toolbar",
             icon="resume",
-            padx=11,
-            pady=4,
-            height=30,
-            radius=RADIUS_BTN,
+            padx=sp(11),
+            pady=sp(4),
+            height=sp(30),
+            radius=sp(RADIUS_BTN),
+            icon_size=sp(15),
             tooltip=tr("tip_start_all"),
         )
         self.btn_start_all_queued.config(state="disabled")
@@ -995,7 +1014,7 @@ class JPDApp(_ClipboardTrayMixin, _UiActionsMixin, _SchedulerWorkerMixin, _Resiz
         ]
 
         # 4. Downloads Table Frame
-        self.table_container = TactileTableContainer(right_container, r=RADIUS_PANEL)
+        self.table_container = TactileTableContainer(right_container, r=sp(RADIUS_PANEL))
         self.table_container.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=0, pady=(0, 0))
         table_frame = self.table_container.inner_frame
 
@@ -1003,7 +1022,7 @@ class JPDApp(_ClipboardTrayMixin, _UiActionsMixin, _SchedulerWorkerMixin, _Resiz
         self.tree = GlassTableView(
             table_frame,
             columns=cols,
-            row_height=60,
+            row_height=sp(60),
             on_add_url_click=self.open_add_url_dialog,
             on_retry_click=self.resume_task_by_id,
             on_extension_docs_click=self.open_extension_install_docs,
@@ -1016,10 +1035,10 @@ class JPDApp(_ClipboardTrayMixin, _UiActionsMixin, _SchedulerWorkerMixin, _Resiz
         self.tree.heading("size", text=tr("col_size"), command=lambda: self.sort_by_column("size"))
         self.tree.heading("speed", text=tr("col_speed"), command=lambda: self.sort_by_column("speed"))
 
-        self.tree.column("name", width=260, minwidth=150, anchor=tk.W)
-        self.tree.column("status", width=112, minwidth=104, anchor=tk.W)
-        self.tree.column("size", width=84, anchor=tk.E, minwidth=76)
-        self.tree.column("speed", width=104, anchor=tk.E, minwidth=96)
+        self.tree.column("name", width=sp(260), minwidth=sp(150), anchor=tk.W)
+        self.tree.column("status", width=sp(112), minwidth=sp(104), anchor=tk.W)
+        self.tree.column("size", width=sp(84), anchor=tk.E, minwidth=sp(76))
+        self.tree.column("speed", width=sp(104), anchor=tk.E, minwidth=sp(96))
 
         self.tree.bind("<Double-1>", self.on_double_click_item)
         self.tree.bind("<space>", self._on_shortcut_space, add="+")
@@ -1086,7 +1105,7 @@ class JPDApp(_ClipboardTrayMixin, _UiActionsMixin, _SchedulerWorkerMixin, _Resiz
             on_close_action=self._close_details_overlay,
             on_progress_action=self.show_progress_selected,
             render_bg_fn=_render_panel_glass_bg,
-            r=RADIUS_PANEL,
+            r=sp(RADIUS_PANEL),
         )
         self.paned.set_details(self.details_panel, 0, relayout=False)
 
@@ -1381,9 +1400,17 @@ def main():
     if sys.platform == "win32":
         try:
             import ctypes
-            ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-5))
+            ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
         except Exception:
-            pass
+            try:
+                import ctypes
+                ctypes.windll.shcore.SetProcessDpiAwareness(2)
+            except Exception:
+                try:
+                    import ctypes
+                    ctypes.windll.user32.SetProcessDPIAware()
+                except Exception:
+                    pass
 
     root = tk.Tk()
     app = JPDApp(root)

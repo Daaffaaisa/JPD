@@ -34,6 +34,10 @@ from jpd_gui.layout_metrics import (
     compute_right_vertical_layout,
     compute_transfer_strip_height,
     format_bytes,
+    get_details_panel_width,
+    get_sidebar_width_compact,
+    get_sidebar_width_expanded,
+    scale_dim,
 )
 from jpd_gui.settings import settings
 from jpd_gui.theme import (
@@ -324,10 +328,13 @@ class _WindowResizeOverlay:
     ):
         app = self.app
         self._dpi = get_window_dpi(app.root)
+        s = getattr(app, "_dpi_scale", max(1.0, self._dpi / 96.0))
+        self._scale = s
+        sp = lambda v: scale_dim(v, s)
         sb_vis = bool(getattr(app, "sidebar_visible", True))
         sb_cmp = bool(getattr(app, "sidebar_compact", False))
-        sb_w = (SIDEBAR_WIDTH_COMPACT if sb_cmp else SIDEBAR_WIDTH_EXPANDED) if sb_vis else 0
-        sb_pad_x, sb_pad_y = app.sidebar_frame._calc_pads(sb_w if sb_vis else SIDEBAR_WIDTH_EXPANDED) if hasattr(app, "sidebar_frame") else (8, 10)
+        sb_w = (get_sidebar_width_compact(s) if sb_cmp else get_sidebar_width_expanded(s)) if sb_vis else 0
+        sb_pad_x, sb_pad_y = app.sidebar_frame._calc_pads(sb_w if sb_vis else get_sidebar_width_expanded(s)) if hasattr(app, "sidebar_frame") else (scale_dim(8, s), scale_dim(10, s))
         tpad = app.table_container._calc_pad() if hasattr(app, "table_container") else 10
 
         search_query = ""
@@ -470,36 +477,46 @@ class _WindowResizeOverlay:
 
         eng = AmbientMeshEngine.get_shared()
         op_mode = is_opaque_mode()
+        rad_panel = sp(RADIUS_PANEL)
+        rad_btn = sp(RADIUS_BTN)
         parent_ov = getattr(app, "_resize_overlay", None)
         if parent_ov is not None and parent_ov is not self and self._perm_cut is None:
-            if parent_ov._perm_cut is not None and parent_ov._perm_cut_opaque == op_mode:
+            if (
+                parent_ov._perm_cut is not None
+                and parent_ov._perm_cut_opaque == op_mode
+                and getattr(parent_ov, "_perm_cut_r", None) == rad_panel
+            ):
                 self._perm_cut = parent_ov._perm_cut
                 self._perm_cut_det_ov = parent_ov._perm_cut_det_ov
                 self._perm_cut_opaque = parent_ov._perm_cut_opaque
-            if not self._rim_masters and parent_ov._rim_masters:
+                self._perm_cut_r = rad_panel
+            if not self._rim_masters and parent_ov._rim_masters and getattr(parent_ov, "_rim_masters_r", None) == rad_panel:
                 self._rim_masters = parent_ov._rim_masters
+                self._rim_masters_r = rad_panel
         need_det_ov_cut = not (self._right_only and self._skip_canvas_resize)
-        if self._perm_cut is None or self._perm_cut_opaque != op_mode:
+        if self._perm_cut is None or self._perm_cut_opaque != op_mode or getattr(self, "_perm_cut_r", None) != rad_panel:
             self._perm_cut = eng.get_corner_cutout_overlays(
-                RADIUS_PANEL, THEME["bg_dark"], GLASS_BORDER_RGBA, True, False, self.canvas
+                rad_panel, THEME["bg_dark"], GLASS_BORDER_RGBA, True, False, self.canvas
             )
             if need_det_ov_cut:
                 det_ov_b = (GLASS_BORDER_RGBA[0], GLASS_BORDER_RGBA[1], GLASS_BORDER_RGBA[2], 34)
                 self._perm_cut_det_ov = eng.get_corner_cutout_overlays(
-                    RADIUS_PANEL, THEME["bg_dark"], det_ov_b, True, False, self.canvas
+                    rad_panel, THEME["bg_dark"], det_ov_b, True, False, self.canvas
                 )
             else:
                 self._perm_cut_det_ov = None
             self._perm_cut_opaque = op_mode
+            self._perm_cut_r = rad_panel
             if parent_ov is not None and parent_ov is not self:
                 if parent_ov._perm_cut is None and self._perm_cut_det_ov is not None:
                     parent_ov._perm_cut = self._perm_cut
                     parent_ov._perm_cut_det_ov = self._perm_cut_det_ov
                     parent_ov._perm_cut_opaque = op_mode
+                    parent_ov._perm_cut_r = rad_panel
         elif need_det_ov_cut and self._perm_cut_det_ov is None:
             det_ov_b = (GLASS_BORDER_RGBA[0], GLASS_BORDER_RGBA[1], GLASS_BORDER_RGBA[2], 34)
             self._perm_cut_det_ov = eng.get_corner_cutout_overlays(
-                RADIUS_PANEL, THEME["bg_dark"], det_ov_b, True, False, self.canvas
+                rad_panel, THEME["bg_dark"], det_ov_b, True, False, self.canvas
             )
 
         self._photos = {"cut": self._perm_cut, "cut_det_ov": self._perm_cut_det_ov}
@@ -532,17 +549,17 @@ class _WindowResizeOverlay:
             _bg_rgb = (10, 13, 20)
 
         btn_specs_all = [
-            ("add", add_btn, RADIUS_BTN, "primary", self._snap["add_txt"], "add", "normal", add_w, add_h),
-            ("opts", opts_btn, RADIUS_BTN, "toolbar", "", "settings", "normal", opts_w, opts_h),
-            ("p", p_btn, RADIUS_BTN, "toolbar", self._snap["pause_txt"], self._snap["pause_icon"], self._snap["pause_state"], p_w, p_h),
-            ("d", d_btn, RADIUS_BTN, "danger", self._snap["del_txt"], "delete", self._snap["del_state"], d_w, d_h),
-            ("c", c_btn, RADIUS_BTN, "toolbar", self._snap["clean_txt"], "clear", self._snap["clean_state"], c_w, c_h),
-            ("sa", sa_btn, RADIUS_BTN, "toolbar", self._snap["sa_cur_txt"], "resume", self._snap["sa_state"], sa_w, sa_h),
+            ("add", add_btn, rad_btn, "primary", self._snap["add_txt"], "add", "normal", add_w, add_h),
+            ("opts", opts_btn, rad_btn, "toolbar", "", "settings", "normal", opts_w, opts_h),
+            ("p", p_btn, rad_btn, "toolbar", self._snap["pause_txt"], self._snap["pause_icon"], self._snap["pause_state"], p_w, p_h),
+            ("d", d_btn, rad_btn, "danger", self._snap["del_txt"], "delete", self._snap["del_state"], d_w, d_h),
+            ("c", c_btn, rad_btn, "toolbar", self._snap["clean_txt"], "clear", self._snap["clean_state"], c_w, c_h),
+            ("sa", sa_btn, rad_btn, "toolbar", self._snap["sa_cur_txt"], "resume", self._snap["sa_state"], sa_w, sa_h),
         ]
         if not self._right_only:
             btn_specs_all.extend([
-                ("open", open_btn, RADIUS_BTN, "secondary_card", self._snap["open_folder_txt"], "folder", "normal", open_w, open_h),
-                ("cfolder", cfolder_btn, 9, "secondary_card", "", "folder", "normal", cf_w, cf_h),
+                ("open", open_btn, rad_btn, "secondary_card", self._snap["open_folder_txt"], "folder", "normal", open_w, open_h),
+                ("cfolder", cfolder_btn, sp(9), "secondary_card", "", "folder", "normal", cf_w, cf_h),
             ])
         for bk, bwgt, br, bkind, btxt, bicon, bstate, fw, fh in btn_specs_all:
             inset_val = 0 if _is_btn_glow(bwgt) else 1
@@ -582,14 +599,16 @@ class _WindowResizeOverlay:
                 self._crop_pils["ham"] = pil_ham
                 self._photo_from_pil("btn_ham", pil_ham)
 
-        # 3-slice RGBA Search capsule (left icon cap + 1px interior stretch + right rounded cap)
-        pil_s, sw_c, sh_c = self._crop_widget_rgba(im_win, getattr(app, "search_entry_capsule", None), RADIUS_BTN, inset=1)
-        if pil_s is not None and sw_c >= 44:
-            left_w = min(30, sw_c - 12)
-            right_w = 11
+        # 3-slice RGBA Search capsule (left icon cap + mod-4 aligned 4px interior stretch + right rounded cap)
+        pil_s, sw_c, sh_c = self._crop_widget_rgba(im_win, getattr(app, "search_entry_capsule", None), rad_btn, inset=1)
+        if pil_s is not None and sw_c >= sp(44):
+            left_w = min(sp(30), sw_c - sp(12))
+            right_w = sp(11)
             left_cap = pil_s.crop((0, 0, left_w, sh_c))
-            # [26..30) is strictly between icon (10..24) and entry (32..) and mod-4 aligned with x=30
-            mid_col = pil_s.crop((26, 0, 30, sh_c)) if sw_c >= 42 else pil_s.crop((29, 0, 30, sh_c))
+            # Strictly 4px wide ending at left_w so tiling is ALWAYS mod-4 phase-aligned with stipple/rim
+            mid_x2 = left_w
+            mid_x1 = max(0, mid_x2 - 4)
+            mid_col = pil_s.crop((mid_x1, 0, mid_x2, sh_c)) if sw_c >= sp(42) and (mid_x2 - mid_x1) == 4 else pil_s.crop((max(0, left_w - 1), 0, left_w, sh_c))
             right_cap = pil_s.crop((sw_c - right_w, 0, sw_c, sh_c))
             self._crop_pils["search_left"] = left_cap
             self._crop_pils["search_mid"] = mid_col
@@ -602,8 +621,8 @@ class _WindowResizeOverlay:
         else:
             from PIL import Image, ImageDraw
 
-            sh_f = max(28, search_cap_h)
-            tw_f = max(80, search_cap_w)
+            sh_f = max(sp(28), search_cap_h)
+            tw_f = max(sp(80), search_cap_w)
             s_fb_k = ("search", tw_f, sh_f, search_focused, self._dpi, op_mode, rgb_on_dark, THEME["bg_dark"])
             caps_s = fb_cache.get(s_fb_k) if fb_cache is not None else None
             if caps_s is None:
@@ -615,9 +634,10 @@ class _WindowResizeOverlay:
                 bg_rgba = (int(bg_hx[0:2], 16), int(bg_hx[2:4], 16), int(bg_hx[4:6], 16), 255)
                 bd_rgba = (int(bd_hx[0:2], 16), int(bd_hx[2:4], 16), int(bd_hx[4:6], 16), 255)
                 d_sf.rounded_rectangle([1, 1, tw_f - 2, sh_f - 2], radius=RADIUS_BTN, fill=bg_rgba, outline=bd_rgba, width=1)
-                ic_s = get_hd_icon_image("search", size=14)
+                ic_sz = sp(14)
+                ic_s = get_hd_icon_image("search", size=ic_sz)
                 if ic_s is not None:
-                    im_sf.alpha_composite(ic_s, (10, (sh_f - 14) // 2))
+                    im_sf.alpha_composite(ic_s, (sp(10), (sh_f - ic_sz) // 2))
                 mask_s = _get_rounded_alpha_mask(tw_f, sh_f, RADIUS_BTN, inset=1)
                 if rgb_on_dark:
                     base_s = Image.new("RGB", (tw_f, sh_f), _bg_rgb)
@@ -625,10 +645,12 @@ class _WindowResizeOverlay:
                     im_sf = base_s
                 else:
                     im_sf.putalpha(mask_s)
+                lw_f = sp(30)
+                rw_f = sp(11)
                 caps_s = (
-                    im_sf.crop((0, 0, 30, sh_f)),
-                    im_sf.crop((29, 0, 30, sh_f)),
-                    im_sf.crop((tw_f - 11, 0, tw_f, sh_f)),
+                    im_sf.crop((0, 0, lw_f, sh_f)),
+                    im_sf.crop((max(0, lw_f - 1), 0, lw_f, sh_f)),
+                    im_sf.crop((tw_f - rw_f, 0, tw_f, sh_f)),
                 )
                 if fb_cache is not None:
                     if len(fb_cache) >= 64:
@@ -640,8 +662,8 @@ class _WindowResizeOverlay:
             self._crop_pils["search_right"] = right_cap
             self._photo_from_pil("search_left", left_cap)
             self._photo_from_pil("search_right", right_cap)
-            self._snap["search_lw"] = 30
-            self._snap["search_rw"] = 11
+            self._snap["search_lw"] = left_cap.width
+            self._snap["search_rw"] = right_cap.width
             self._snap["search_h"] = sh_f
 
         self._ensure_backdrops(win_w, win_h)
@@ -665,24 +687,27 @@ class _WindowResizeOverlay:
 
     def _ensure_backdrops(self, win_w: int, win_h: int):
         snap = self._snap
+        s = getattr(self, "_scale", 1.0)
+        sp = lambda v: scale_dim(v, s)
         sb_vis = snap["sb_vis"]
         sb_w = snap["sb_w"]
-        body_top = 16
-        body_bot = max(body_top + 120, win_h - 29 - 12)
+        body_top = sp(16)
+        body_bot = max(body_top + sp(120), win_h - sp(29) - sp(12))
         body_h = body_bot - body_top
         det_w_req = snap["det_w"] if snap.get("det_open") else 0
         dm = compute_details_layout_metrics(
             win_w=win_w,
             win_h=win_h,
-            cw=max(120, win_w - 32),
+            cw=max(sp(120), win_w - sp(32)),
             ch=body_h,
             sb_vis=sb_vis,
             sb_w=sb_w,
             details_w=det_w_req,
+            scale=s,
         )
         rx = dm["rx"]
         rw = dm["center_w"]
-        vlay = compute_right_vertical_layout(win_h)
+        vlay = compute_right_vertical_layout(win_h, scale=s)
         strip_y = vlay["strip_y"]
         strip_h = vlay["strip_h"]
         tc_y = vlay["tc_y"]
@@ -775,14 +800,16 @@ class _WindowResizeOverlay:
                 self.canvas.itemconfigure(self._items["m_tbl_rim"], image=rim_ph)
 
     def _ensure_rim_masters(self):
-        if self._rim_masters:
+        rad_panel = scale_dim(RADIUS_PANEL, getattr(self, "_scale", 1.0))
+        if self._rim_masters and getattr(self, "_rim_masters_r", None) == rad_panel:
             return
         from PIL import Image
 
         eng = AmbientMeshEngine.get_shared()
-        tmpl = eng._get_ssaa_panel_template(RADIUS_PANEL, GLASS_BORDER_RGBA, True, False)
+        tmpl = eng._get_ssaa_panel_template(rad_panel, GLASS_BORDER_RGBA, True, False)
         det_ov_b = (GLASS_BORDER_RGBA[0], GLASS_BORDER_RGBA[1], GLASS_BORDER_RGBA[2], 34)
-        tmpl_ov = eng._get_ssaa_panel_template(RADIUS_PANEL, det_ov_b, True, False)
+        tmpl_ov = eng._get_ssaa_panel_template(rad_panel, det_ov_b, True, False)
+        self._rim_masters_r = rad_panel
         self._rim_masters = {
             "top": Image.new("RGBA", (2200, 1), tmpl[8]),
             "bot": Image.new("RGBA", (2200, 1), tmpl[9]),
@@ -1022,22 +1049,26 @@ class _WindowResizeOverlay:
     def _paint_table(self, win_w: int, win_h: int):
         app = self.app
         snap = self._snap
+        s = getattr(self, "_scale", 1.0)
+        sp = lambda v: scale_dim(v, s)
         sb_vis = snap["sb_vis"]
         sb_w = snap["sb_w"]
-        body_bot = max(136, win_h - 29 - 12)
+        body_top = sp(16)
+        body_bot = max(body_top + sp(120), win_h - sp(29) - sp(12))
         det_w_req = snap["det_w"] if snap.get("det_open") else 0
         dm = compute_details_layout_metrics(
             win_w=win_w,
             win_h=win_h,
-            cw=max(120, win_w - 32),
-            ch=body_bot - 16,
+            cw=max(sp(120), win_w - sp(32)),
+            ch=body_bot - body_top,
             sb_vis=sb_vis,
             sb_w=sb_w,
             details_w=det_w_req,
+            scale=s,
         )
         rx = dm["rx"]
         rw = dm["center_w"]
-        vlay = compute_right_vertical_layout(win_h)
+        vlay = compute_right_vertical_layout(win_h, scale=s)
         tc_y = vlay["tc_y"]
         tpad = snap["tpad"]
         ix = rx + tpad
@@ -1128,8 +1159,9 @@ class _WindowResizeOverlay:
 
         # 4. Sidebar counts, active item, storage card
         if snap["sb_vis"]:
+            s_ref = getattr(self, "_scale", getattr(app, "_dpi_scale", 1.0))
             snap["sb_cmp"] = bool(getattr(app, "sidebar_compact", False))
-            snap["sb_w"] = SIDEBAR_WIDTH_COMPACT if snap["sb_cmp"] else SIDEBAR_WIDTH_EXPANDED
+            snap["sb_w"] = get_sidebar_width_compact(s_ref) if snap["sb_cmp"] else get_sidebar_width_expanded(s_ref)
             if "sb_lib_lbl" in it:
                 c.itemconfigure(it["sb_lib_lbl"], text=tr("sec_library"))
             fresh_entries = self._collect_nav_entries()
@@ -1233,26 +1265,29 @@ class _WindowResizeOverlay:
         snap = self._snap
         it = self._items
 
+        s = getattr(self, "_scale", 1.0)
+        sp = lambda v: scale_dim(v, s)
         sb_vis = snap["sb_vis"]
         sb_cmp = snap["sb_cmp"]
         sb_w = snap["sb_w"]
-        body_top = 16
-        body_bot = max(body_top + 120, win_h - 29 - 12)
+        body_top = sp(16)
+        body_bot = max(body_top + sp(120), win_h - sp(29) - sp(12))
         body_h = body_bot - body_top
         det_w_req = snap["det_w"] if snap.get("det_open") else 0
         dm = compute_details_layout_metrics(
             win_w=win_w,
             win_h=win_h,
-            cw=max(120, win_w - 32),
+            cw=max(sp(120), win_w - sp(32)),
             ch=body_h,
             sb_vis=sb_vis,
             sb_w=sb_w,
             details_w=det_w_req,
+            scale=s,
         )
         self._det_cur_overlay = bool(dm["overlay"])
         rx = dm["rx"]
         rw = dm["center_w"]
-        vlay = compute_right_vertical_layout(win_h)
+        vlay = compute_right_vertical_layout(win_h, scale=s)
         strip_y = vlay["strip_y"]
         strip_h = vlay["strip_h"]
         strip_bot = vlay["strip_bot"]
@@ -1262,8 +1297,8 @@ class _WindowResizeOverlay:
         # Panel backgrounds + opaque margin clips + SSAA borders
         if not self._right_only:
             if sb_vis:
-                c.coords(it["sb_bg"], 16, body_top)
-                c.coords(it["m_gutter"], 16 + sb_w, 0, rx, body_bot)
+                c.coords(it["sb_bg"], body_top, body_top)
+                c.coords(it["m_gutter"], body_top + sb_w, 0, rx, body_bot)
             else:
                 c.coords(it["m_gutter"], 0, 0, 0, 0)
         c.coords(it["strip_bg"], rx, strip_y)
@@ -1275,10 +1310,10 @@ class _WindowResizeOverlay:
 
         if not self._right_only:
             c.coords(it["m_top"], 0, 0, win_w, body_top)
-            c.coords(it["m_left"], 0, 0, 16, win_h)
-            c.coords(it["m_right"], win_w - 16, 0, win_w, win_h)
+            c.coords(it["m_left"], 0, 0, body_top, win_h)
+            c.coords(it["m_right"], win_w - body_top, 0, win_w, win_h)
             c.coords(it["m_bot"], 0, body_bot, win_w, win_h)
-        c.coords(it["m_hdr"], rx, 16, rx + rw, strip_y)
+        c.coords(it["m_hdr"], rx, body_top, rx + rw, strip_y)
         c.coords(it["m_ctx"], rx, strip_bot, rx + rw, tc_y)
         if dm["open"] and not dm["overlay"]:
             c.coords(it["m_det_gutter"], rx + rw, 0, dm["det_x"], body_bot)
@@ -1286,7 +1321,7 @@ class _WindowResizeOverlay:
             c.coords(it["m_det_gutter"], 0, 0, 0, 0)
 
         if sb_vis and not self._right_only:
-            self._move_cutout_panel("sb_frame", 16, body_top, 16 + sb_w, body_bot)
+            self._move_cutout_panel("sb_frame", body_top, body_top, body_top + sb_w, body_bot)
         self._move_cutout_panel("strip_frame", rx, strip_y, rx + rw, strip_bot)
         self._move_cutout_panel("tbl_frame", rx, tc_y, rx + rw, body_bot)
 
@@ -1315,24 +1350,25 @@ class _WindowResizeOverlay:
             for fk in ("tl", "tr", "bl", "br", "top", "bot", "left", "right"):
                 c.itemconfigure(det_df[fk], state="hidden")
 
-        # Sidebar nav & bottom storage card (matches expanded 232px & compact 56px identically)
+        # Sidebar nav & bottom storage card (matches expanded 232*s & compact 56*s identically)
+        rad_btn = sp(RADIUS_BTN)
         if sb_vis and not self._right_only:
-            compact_rows = body_h < 490
-            bot_h = 56 if compact_rows else 82
-            pad_x, pad_y = (5, 11) if sb_w < 100 else (8, 10)
-            in_x = 16 + pad_x
-            in_w = max(40, sb_w - (pad_x * 2))
+            compact_rows = body_h < sp(490)
+            bot_h = sp(56) if compact_rows else sp(82)
+            pad_x, pad_y = (sp(5), sp(11)) if sb_w < sp(100) else (sp(8), sp(10))
+            in_x = body_top + pad_x
+            in_w = max(sp(40), sb_w - (pad_x * 2))
             bot_top = (body_bot - pad_y) - bot_h
-            nav_top = body_top + pad_y + 26
+            nav_top = body_top + pad_y + sp(26)
 
             c.itemconfigure(it["sb_lib_lbl"], state="hidden" if sb_cmp else "normal")
             if not sb_cmp:
-                c.coords(it["sb_lib_lbl"], in_x + 12, body_top + pad_y + 13)
-            ham_x = in_x + (8 if sb_cmp else max(4, in_w - 28))
-            c.coords(it["sb_ham_img"], ham_x, body_top + pad_y + 2)
+                c.coords(it["sb_lib_lbl"], in_x + sp(12), body_top + pad_y + sp(13))
+            ham_x = in_x + (sp(8) if sb_cmp else max(sp(4), in_w - sp(28)))
+            c.coords(it["sb_ham_img"], ham_x, body_top + pad_y + sp(2))
 
-            item_h = 26 if compact_rows else 32
-            sec_h = 22 if compact_rows else 26
+            item_h = sp(26) if compact_rows else sp(32)
+            sec_h = sp(22) if compact_rows else sp(26)
             cur_y = nav_top
             for nav in self._nav_pool:
                 h_step = sec_h if nav["kind"] == "sec" else item_h
@@ -1341,20 +1377,20 @@ class _WindowResizeOverlay:
                     c.itemconfigure(nav["div"], state="normal" if visible else "hidden")
                     c.itemconfigure(nav["lbl"], state="normal" if (visible and not sb_cmp) else "hidden")
                     if visible:
-                        c.coords(nav["div"], in_x + 10, cur_y + 5, in_x + in_w - 10, cur_y + 5)
+                        c.coords(nav["div"], in_x + sp(10), cur_y + sp(5), in_x + in_w - sp(10), cur_y + sp(5))
                         if not sb_cmp:
-                            c.coords(nav["lbl"], in_x + 10, cur_y + 12)
+                            c.coords(nav["lbl"], in_x + sp(10), cur_y + sp(12))
                 else:
                     act = nav.get("is_active", False)
                     hov = nav.get("is_hovered", False)
                     if sb_cmp:
-                        cx_i = (in_w // 2) if in_w <= 54 else 23
-                        px1, py1, px2, py2 = in_x + max(4, cx_i - 17), cur_y + 2, in_x + min(in_w - 4, cx_i + 17), cur_y + h_step - 2
+                        cx_i = (in_w // 2) if in_w <= sp(54) else sp(23)
+                        px1, py1, px2, py2 = in_x + max(sp(4), cx_i - sp(17)), cur_y + sp(2), in_x + min(in_w - sp(4), cx_i + sp(17)), cur_y + h_step - sp(2)
                     else:
                         cx_i = in_w // 2
-                        px1, py1, px2, py2 = in_x + 4, cur_y + 2, in_x + in_w - 4, cur_y + h_step - 2
+                        px1, py1, px2, py2 = in_x + sp(4), cur_y + sp(2), in_x + in_w - sp(4), cur_y + h_step - sp(2)
                     if visible and (act or hov):
-                        pill_pts = round_rectangle_points(px1, py1, px2, py2, RADIUS_BTN)
+                        pill_pts = round_rectangle_points(px1, py1, px2, py2, rad_btn)
                         c.coords(nav["pill"], *pill_pts)
                         c.itemconfigure(
                             nav["pill"],
@@ -1369,8 +1405,8 @@ class _WindowResizeOverlay:
                         c.coords(nav["icon"], in_x + cx_i, cur_y + h_step // 2)
                         cnt_v = int(nav.get("count_num", 0))
                         if cnt_v > 0:
-                            dx = in_x + cx_i + 7
-                            c.coords(nav["pip"], dx, cur_y + 5, dx + 7, cur_y + 12)
+                            dx = in_x + cx_i + sp(7)
+                            c.coords(nav["pip"], dx, cur_y + sp(5), dx + sp(7), cur_y + sp(12))
                             c.itemconfigure(nav["pip"], state="normal")
                         else:
                             c.itemconfigure(nav["pip"], state="hidden")
@@ -1380,8 +1416,8 @@ class _WindowResizeOverlay:
                     c.itemconfigure(nav["lbl"], state=lbl_st)
                     c.itemconfigure(nav["cnt"], state=lbl_st)
                     if lbl_st == "normal":
-                        c.coords(nav["lbl"], in_x + 14, cur_y + h_step // 2)
-                        c.coords(nav["cnt"], in_x + in_w - 14, cur_y + h_step // 2)
+                        c.coords(nav["lbl"], in_x + sp(14), cur_y + h_step // 2)
+                        c.coords(nav["cnt"], in_x + in_w - sp(14), cur_y + h_step // 2)
                 cur_y += h_step
 
             st_vis = "normal" if not sb_cmp else "hidden"
@@ -1389,53 +1425,55 @@ class _WindowResizeOverlay:
                 c.itemconfigure(it[sk], state=st_vis)
             c.itemconfigure(it["sb_cfolder_img"], state="normal" if sb_cmp else "hidden")
             if sb_cmp:
-                c.coords(it["sb_cfolder_img"], in_x + 6, bot_top + 20)
+                c.coords(it["sb_cfolder_img"], in_x + sp(6), bot_top + sp(20))
             else:
-                c.coords(it["st_div"], in_x + 12, bot_top + 1, in_x + in_w - 12, bot_top + 1)
-                btn_h = 26 if compact_rows else 28
-                btn_w = max(40, in_w - 20)
-                btn_y = bot_top + (max(22, bot_h - btn_h - 4) if compact_rows else 48)
-                open_ph = self._get_live_btn_photo("open", btn_w, btn_h, RADIUS_BTN, "secondary_card", snap["open_folder_txt"], "folder", "normal")
-                c.coords(it["st_btn_img"], in_x + 10, btn_y)
+                c.coords(it["st_div"], in_x + sp(12), bot_top + 1, in_x + in_w - sp(12), bot_top + 1)
+                btn_h = sp(26) if compact_rows else sp(28)
+                btn_w = max(sp(40), in_w - sp(20))
+                btn_y = bot_top + (max(sp(22), bot_h - btn_h - sp(4)) if compact_rows else sp(48))
+                open_ph = self._get_live_btn_photo("open", btn_w, btn_h, rad_btn, "secondary_card", snap["open_folder_txt"], "folder", "normal")
+                c.coords(it["st_btn_img"], in_x + sp(10), btn_y)
                 c.itemconfigure(it["st_btn_img"], image=open_ph)
                 if compact_rows:
                     t_str = f"{snap['storage_title']}:"
-                    c.coords(it["st_title"], in_x + 12, bot_top + 12)
+                    c.coords(it["st_title"], in_x + sp(12), bot_top + sp(12))
                     c.itemconfigure(it["st_title"], text=t_str)
                     tw_st = self._measure_raw(t_str + " ", (FONT_FAMILY, 8))
-                    c.coords(it["st_path"], in_x + 12 + tw_st, bot_top + 12)
+                    c.coords(it["st_path"], in_x + sp(12) + tw_st, bot_top + sp(12))
                 else:
-                    c.coords(it["st_title"], in_x + 12, bot_top + 15)
+                    c.coords(it["st_title"], in_x + sp(12), bot_top + sp(15))
                     c.itemconfigure(it["st_title"], text=snap["storage_title"])
-                    c.coords(it["st_path"], in_x + 12, bot_top + 32)
+                    c.coords(it["st_path"], in_x + sp(12), bot_top + sp(32))
                 c.itemconfigure(it["st_path"], text=snap["storage_path"])
 
         # Header Row (using shared compute_header_layout + 3-slice Search + alpha-masked buttons)
-        title_sz_init = 14 if rw < 620 else 16
+        hdr_h = sp(40)
+        hdr_mid_y = body_top + (hdr_h // 2)
+        title_sz_init = 14 if rw < sp(620) else 16
         title_w = self._measure_raw(snap["page_title"], (FONT_DISPLAY, title_sz_init, "bold")) + snap.get("title_pad", 5)
         add_w, add_h = snap["add_w"], snap["add_h"]
         opts_w, opts_h = snap["opts_w"], snap["opts_h"]
-        title_sz, sw_cap = compute_header_layout(rw, title_w, add_w, opts_w)
+        title_sz, sw_cap = compute_header_layout(rw, title_w, add_w, opts_w, scale=s)
 
-        c.coords(it["hdr_title"], rx + 3, 36)
+        c.coords(it["hdr_title"], rx + 3, hdr_mid_y)
         c.itemconfigure(it["hdr_title"], font=(FONT_DISPLAY, title_sz, "bold"), text=snap["page_title"])
 
         add_x1 = (rx + rw) - add_w
-        add_y1 = 16 + max(0, (40 - add_h) // 2)
-        add_ph = self._get_live_btn_photo("add", add_w, add_h, RADIUS_BTN, "primary", snap["add_txt"], "add", "normal")
+        add_y1 = body_top + max(0, (hdr_h - add_h) // 2)
+        add_ph = self._get_live_btn_photo("add", add_w, add_h, rad_btn, "primary", snap["add_txt"], "add", "normal")
         c.coords(it["add_img"], add_x1, add_y1)
         c.itemconfigure(it["add_img"], image=add_ph)
 
-        opts_x1 = add_x1 - 8 - opts_w
-        opts_y1 = 16 + max(0, (40 - opts_h) // 2)
+        opts_x1 = add_x1 - sp(8) - opts_w
+        opts_y1 = body_top + max(0, (hdr_h - opts_h) // 2)
         c.coords(it["opts_img"], opts_x1, opts_y1)
 
         s_h = snap["search_h"]
         s_lw = snap["search_lw"]
         s_rw = snap["search_rw"]
-        sx2 = opts_x1 - 8
+        sx2 = opts_x1 - sp(8)
         sx1 = sx2 - max(s_lw + s_rw + 1, sw_cap)
-        s_y1 = 16 + max(0, (40 - s_h) // 2)
+        s_y1 = body_top + max(0, (hdr_h - s_h) // 2)
         mid_w = max(1, (sx2 - sx1) - s_lw - s_rw)
         c.coords(it["search_left_img"], sx1, s_y1)
         c.coords(it["search_mid_img"], sx1 + s_lw, s_y1)
@@ -1444,60 +1482,63 @@ class _WindowResizeOverlay:
             c.itemconfigure(it["search_mid_img"], image=mid_ph)
         c.coords(it["search_right_img"], sx2 - s_rw, s_y1)
 
-        c.coords(it["search_txt"], sx1 + 33, 36)
+        s_mid_y = s_y1 + (s_h // 2)
+        c.coords(it["search_txt"], sx1 + sp(32) + 1, s_mid_y)
         if snap["has_query"]:
-            disp_s = self._fit_text(snap["search_query"], max(20, (sx2 - sx1) - 64), FONT_BODY)
+            disp_s = self._fit_text(snap["search_query"], max(sp(20), (sx2 - sx1) - sp(64)), FONT_BODY)
             c.itemconfigure(it["search_txt"], text=disp_s, fill=THEME["text_primary"])
-            c.coords(it["search_clear"], sx2 - 16, 36)
+            c.coords(it["search_clear"], sx2 - sp(16), s_mid_y)
             c.itemconfigure(it["search_clear"], state="normal")
         elif snap["search_focused"]:
             c.itemconfigure(it["search_txt"], text="", fill=THEME["text_primary"])
             c.itemconfigure(it["search_clear"], state="hidden")
         else:
             ph_full = snap["search_ph"]
-            short_ph = tr("tb_search_placeholder_short") if sw_cap <= 140 else ph_full
-            disp_s = self._clip_text_raw(short_ph, max(20, (sx2 - sx1) - 64), FONT_BODY)
+            short_ph = tr("tb_search_placeholder_short") if sw_cap <= sp(140) else ph_full
+            disp_s = self._clip_text_raw(short_ph, max(sp(20), (sx2 - sx1) - sp(64)), FONT_BODY)
             c.itemconfigure(it["search_txt"], text=disp_s, fill=THEME["text_secondary"])
             c.itemconfigure(it["search_clear"], state="hidden")
 
         # Contextual Toolbar (LEFT-aligned after selection label at exact packed spacing!)
-        cm = compute_contextual_bar_metrics(rw)
-        d_padx = cm["btn_padx"] - snap.get("ctx_padx", 11)
+        ctx_y = vlay["ctx_y"]
+        ctx_h = sp(32)
+        cm = compute_contextual_bar_metrics(rw, scale=s)
+        d_padx = cm["btn_padx"] - snap.get("ctx_padx", sp(11))
         cur_cx = rx
         c.coords(it["ctx_sel"], cur_cx + 3, ctx_mid_y)
         cur_cx += snap["sel_w"] + cm["gap_sel"]
 
-        p_w, p_h = max(16, snap["p_w"] + 2 * d_padx), snap["p_h"]
-        d_w, d_h = max(16, snap["d_w"] + 2 * d_padx), snap["d_h"]
-        c_w, c_h = max(16, snap["c_w"] + 2 * d_padx), snap["c_h"]
+        p_w, p_h = max(sp(16), snap["p_w"] + 2 * d_padx), snap["p_h"]
+        d_w, d_h = max(sp(16), snap["d_w"] + 2 * d_padx), snap["d_h"]
+        c_w, c_h = max(sp(16), snap["c_w"] + 2 * d_padx), snap["c_h"]
 
-        p_ph = self._get_live_btn_photo("p", p_w, p_h, RADIUS_BTN, "toolbar", snap["pause_txt"], snap["pause_icon"], snap["pause_state"])
-        c.coords(it["ctx_p_img"], cur_cx, ctx_mid_y - p_h // 2)
+        p_ph = self._get_live_btn_photo("p", p_w, p_h, rad_btn, "toolbar", snap["pause_txt"], snap["pause_icon"], snap["pause_state"])
+        c.coords(it["ctx_p_img"], cur_cx, ctx_y + (ctx_h - p_h) // 2)
         c.itemconfigure(it["ctx_p_img"], image=p_ph)
         cur_cx += p_w + cm["gap_p"]
 
-        d_ph = self._get_live_btn_photo("d", d_w, d_h, RADIUS_BTN, "danger", snap["del_txt"], "delete", snap["del_state"])
-        c.coords(it["ctx_d_img"], cur_cx, ctx_mid_y - d_h // 2)
+        d_ph = self._get_live_btn_photo("d", d_w, d_h, rad_btn, "danger", snap["del_txt"], "delete", snap["del_state"])
+        c.coords(it["ctx_d_img"], cur_cx, ctx_y + (ctx_h - d_h) // 2)
         c.itemconfigure(it["ctx_d_img"], image=d_ph)
         cur_cx += d_w + cm["gap_d"]
 
-        c.coords(it["ctx_sep"], cur_cx, ctx_mid_y - 9, cur_cx, ctx_mid_y + 9)
+        c.coords(it["ctx_sep"], cur_cx, ctx_mid_y - sp(9), cur_cx, ctx_mid_y + sp(9))
         cur_cx += 1 + cm["gap_sep"]
 
-        c_ph = self._get_live_btn_photo("c", c_w, c_h, RADIUS_BTN, "toolbar", snap["clean_txt"], "clear", snap["clean_state"])
-        c.coords(it["ctx_c_img"], cur_cx, ctx_mid_y - c_h // 2)
+        c_ph = self._get_live_btn_photo("c", c_w, c_h, rad_btn, "toolbar", snap["clean_txt"], "clear", snap["clean_state"])
+        c.coords(it["ctx_c_img"], cur_cx, ctx_y + (ctx_h - c_h) // 2)
         c.itemconfigure(it["ctx_c_img"], image=c_ph)
         cur_cx += c_w + cm["gap_c"]
 
         sa_txt = "" if cm["compact_start_all"] else snap["sa_full_txt"]
         if sa_txt == snap["sa_cur_txt"]:
-            sa_w = max(16, snap["sa_w"] + 2 * d_padx)
+            sa_w = max(sp(16), snap["sa_w"] + 2 * d_padx)
         else:
             sa_tw = 0 if not sa_txt else snap["sa_full_tw"]
-            sa_w = max(16, sa_tw + 22 + 2 * cm["btn_padx"])
+            sa_w = max(sp(16), sa_tw + sp(22) + 2 * cm["btn_padx"])
         sa_h = snap["sa_h"]
-        sa_ph = self._get_live_btn_photo("sa", sa_w, sa_h, RADIUS_BTN, "toolbar", sa_txt, "resume", snap["sa_state"])
-        c.coords(it["ctx_sa_img"], cur_cx, ctx_mid_y - sa_h // 2)
+        sa_ph = self._get_live_btn_photo("sa", sa_w, sa_h, rad_btn, "toolbar", sa_txt, "resume", snap["sa_state"])
+        c.coords(it["ctx_sa_img"], cur_cx, ctx_y + (ctx_h - sa_h) // 2)
         c.itemconfigure(it["ctx_sa_img"], image=sa_ph)
 
         # Transfer Strip (shared TransferStripPanel._compute_layout + _build_sparkline_photo!)
@@ -1514,11 +1555,11 @@ class _WindowResizeOverlay:
         c.coords(it["sp_u"], rx + su_dx, smid_y + su_dy)
         c.itemconfigure(it["sp_u"], text=snap["speed_unit"], font=lay["font_unit"])
 
-        if lay["show_spark"] and lay["spark_w"] >= 180:
-            spark_h = max(36, strip_h - 32)
+        if lay["show_spark"] and lay["spark_w"] >= sp(180):
+            spark_h = max(sp(36), strip_h - sp(32))
             sx = rx + lay["spark_x1"]
             sw_cur = lay["spark_w"]
-            sy = strip_y + ((strip_h - spark_h) // 2) + 2
+            sy = strip_y + ((strip_h - spark_h) // 2) + sp(2)
             hist = snap["history"] or [0.0] * 60
             hist_sig = tuple(round(float(v), 1) for v in hist[-60:])
             eng_s = AmbientMeshEngine.get_shared()
@@ -1613,20 +1654,23 @@ class _WindowResizeOverlay:
 
         # Statusbar
         if not self._right_only:
-            sb_top = win_h - 29
+            sb_top = win_h - sp(29)
+            sb_mid_y = sb_top + 1 + (sp(28) // 2)
             c.coords(it["sb_div"], 0, sb_top, win_w, sb_top)
-            c.coords(it["sb_l"], 16, sb_top + 15)
-            c.coords(it["sb_r"], win_w - 16, sb_top + 15)
+            c.coords(it["sb_l"], body_top, sb_mid_y)
+            c.coords(it["sb_r"], win_w - body_top, sb_mid_y)
 
     def finish(self, restore_ui: bool = True, resume_shimmer: bool = True):
         if not self.active or getattr(self, "_finishing", False):
             return
         self._finishing = True
         app = self.app
+        s = getattr(self, "_scale", getattr(app, "_dpi_scale", 1.0))
+        sp = lambda v: scale_dim(v, s)
         try:
             tk.Misc.lift(self.canvas)
             app.statusbar_outer.pack(side=tk.BOTTOM, fill=tk.X)
-            app.paned.pack(fill=tk.BOTH, expand=True, padx=16, pady=(16, 12))
+            app.paned.pack(fill=tk.BOTH, expand=True, padx=sp(16), pady=(sp(16), sp(12)))
             try:
                 app.root._window_resizing = False  # type: ignore[attr-defined]
             except Exception:

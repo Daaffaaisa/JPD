@@ -123,7 +123,11 @@ from jpd_gui.layout_metrics import (
     compute_right_vertical_layout,
     compute_transfer_strip_height,
     format_bytes,
+    get_details_panel_width,
     get_file_type_glyph,
+    get_sidebar_width_compact,
+    get_sidebar_width_expanded,
+    scale_dim,
 )
 
 
@@ -217,7 +221,8 @@ OptionsDialog = _LazyAppDialogProxy("OptionsDialog")
 class _ResizeAnimationMixin:
     def _apply_initial_sash(self):
         try:
-            target = SIDEBAR_WIDTH_COMPACT if getattr(self, "sidebar_compact", False) else SIDEBAR_WIDTH_EXPANDED
+            s = getattr(self, "_dpi_scale", 1.0)
+            target = get_sidebar_width_compact(s) if getattr(self, "sidebar_compact", False) else get_sidebar_width_expanded(s)
             self.paned.paneconfig(self.sidebar_frame, minsize=target)
             self.paned.sash_place(0, target, 0)
             self.sidebar_frame.configure(width=target)
@@ -226,20 +231,22 @@ class _ResizeAnimationMixin:
             pass
 
     def _compute_details_env(self) -> tuple[bool, int]:
+        s = getattr(self, "_dpi_scale", 1.0)
+        sp = lambda v: scale_dim(v, s)
         cw = self.paned.container.winfo_width() if hasattr(self, "paned") else 0
         ch = self.paned.container.winfo_height() if hasattr(self, "paned") else 0
         if cw < 120:
             try:
-                rw = int(self.root.winfo_width() or 1280)
+                rw = int(self.root.winfo_width() or sp(1280))
             except Exception:
-                rw = 1280
-            cw = max(120, (rw if rw > 100 else 1280) - 32)
+                rw = sp(1280)
+            cw = max(120, (rw if rw > 100 else sp(1280)) - sp(32))
         if ch < 120:
             try:
-                rh = int(self.root.winfo_height() or 800)
+                rh = int(self.root.winfo_height() or sp(800))
             except Exception:
-                rh = 800
-            ch = max(120, (rh if rh > 100 else 800) - 57)
+                rh = sp(800)
+            ch = max(120, (rh if rh > 100 else sp(800)) - sp(57))
         try:
             win_w = int(self.root.winfo_width())
         except Exception:
@@ -249,11 +256,11 @@ class _ResizeAnimationMixin:
         except Exception:
             win_h = 0
         if win_w <= 100:
-            win_w = cw + 32
+            win_w = cw + sp(32)
         if win_h <= 100:
-            win_h = ch + 57
+            win_h = ch + sp(57)
         sb_vis = bool(getattr(self, "sidebar_visible", True))
-        sb_w = SIDEBAR_WIDTH_COMPACT if getattr(self, "sidebar_compact", False) else SIDEBAR_WIDTH_EXPANDED
+        sb_w = get_sidebar_width_compact(s) if getattr(self, "sidebar_compact", False) else get_sidebar_width_expanded(s)
         det_req = self.details_panel.target_width if getattr(self, "details_panel", None) is not None else 0
         dm_open = compute_details_layout_metrics(
             win_w=win_w,
@@ -262,7 +269,8 @@ class _ResizeAnimationMixin:
             ch=ch,
             sb_vis=sb_vis,
             sb_w=sb_w,
-            details_w=DETAILS_PANEL_WIDTH,
+            details_w=get_details_panel_width(s),
+            scale=s,
         )
         dm_cur = compute_details_layout_metrics(
             win_w=win_w,
@@ -272,6 +280,7 @@ class _ResizeAnimationMixin:
             sb_vis=sb_vis,
             sb_w=sb_w,
             details_w=det_req,
+            scale=s,
         )
         return bool(dm_open["overlay"]), int(dm_cur["center_w"])
 
@@ -286,10 +295,11 @@ class _ResizeAnimationMixin:
         panel = getattr(self, "details_panel", None)
         if panel is None:
             return
+        s = getattr(self, "_dpi_scale", 1.0)
         ov_sb = getattr(self, "_transition_overlay", None)
         if ov_sb is None or not ov_sb.active:
             self.paned._manual_layout = False
-        end_w = DETAILS_PANEL_WIDTH if target_open else 0
+        end_w = get_details_panel_width(s) if target_open else 0
         final_snap = snap if (target_open and snap.get("mode", "hidden") != "hidden") else {"mode": "hidden", "sel_sig": ()}
         panel.target_width = end_w
         panel.cur_width = end_w
@@ -454,10 +464,11 @@ class _ResizeAnimationMixin:
         if prev_snap.get("sel_sig") != new_sig:
             if instant:
                 self._cancel_details_animations(commit=False)
-                panel.target_width = DETAILS_PANEL_WIDTH
+                det_w_full = get_details_panel_width(getattr(self, "_dpi_scale", 1.0))
+                panel.target_width = det_w_full
                 panel.set_visual_state(
                     snap=cur_snap,
-                    width=DETAILS_PANEL_WIDTH,
+                    width=det_w_full,
                     panel_alpha=1.0,
                     content_alpha=1.0,
                     overlay_mode=is_overlay,
@@ -493,8 +504,9 @@ class _ResizeAnimationMixin:
                 setattr(self, attr, None)
 
         self._details_slide_snap = snap
+        det_w_full = get_details_panel_width(getattr(self, "_dpi_scale", 1.0))
         start_w = max(0, int(panel.cur_width))
-        end_w = DETAILS_PANEL_WIDTH if target_open else 0
+        end_w = det_w_full if target_open else 0
         start_pa = max(0.0, min(1.0, float(panel.panel_alpha)))
         start_ca = max(0.0, min(1.0, float(panel.content_alpha)))
         panel.target_width = end_w
@@ -579,7 +591,7 @@ class _ResizeAnimationMixin:
             elapsed_ms = (now - t0) * 1000.0
             p = min(1.0, elapsed_ms / slide_ms)
             ease = 0.5 * (1.0 - math.cos(math.pi * p))
-            cur_w = max(0, min(DETAILS_PANEL_WIDTH, int(round(start_w + (end_w - start_w) * ease))))
+            cur_w = max(0, min(det_w_full, int(round(start_w + (end_w - start_w) * ease))))
 
             if target_open:
                 pa = 1.0 if is_dock_sync else min(1.0, start_pa + (1.0 - start_pa) * min(1.0, ease * 1.45))
@@ -694,9 +706,11 @@ class _ResizeAnimationMixin:
 
     def _on_sidebar_bottom_configure(self, width: int, height: Optional[int] = None):
         _apply_canvas_glass_backdrop(self.sidebar_bottom, tint_rgba=GLASS_FILL_RGBA)
-        if not self.sidebar_compact and width >= 120:
-            h = height if (height is not None and height >= 36) else (self.sidebar_bottom.winfo_height() or 82)
-            dims = (width, max(48, h))
+        s = getattr(self, "_dpi_scale", 1.0)
+        sp = lambda v: scale_dim(v, s)
+        if not self.sidebar_compact and width >= sp(120):
+            h = height if (height is not None and height >= sp(36)) else (self.sidebar_bottom.winfo_height() or sp(82))
+            dims = (width, max(sp(48), h))
             if getattr(self, "_last_sb_bot_dims", None) != dims:
                 self._last_sb_bot_dims = dims
                 self.storage_card.place(x=0, y=0, width=dims[0], height=dims[1])
@@ -781,7 +795,9 @@ class _ResizeAnimationMixin:
             pass
 
     def _apply_sidebar_layout(self, initial_fade: Optional[float] = None):
-        target_w = SIDEBAR_WIDTH_COMPACT if self.sidebar_compact else SIDEBAR_WIDTH_EXPANDED
+        s = getattr(self, "_dpi_scale", 1.0)
+        sp = lambda v: scale_dim(v, s)
+        target_w = get_sidebar_width_compact(s) if self.sidebar_compact else get_sidebar_width_expanded(s)
         try:
             if hasattr(self.sidebar_frame, "set_animating"):
                 self.sidebar_frame.set_animating(False)
@@ -796,8 +812,8 @@ class _ResizeAnimationMixin:
                 self.storage_card.place_forget()
                 self.storage_card.btn_open.configure(takefocus=False)
                 self.btn_compact_folder.configure(takefocus=True)
-                self.btn_compact_folder.place(x=6, y=20, width=34, height=34)
-                self.btn_hamburger.place(x=8, y=2, width=30, height=22)
+                self.btn_compact_folder.place(x=sp(6), y=sp(20), width=sp(34), height=sp(34))
+                self.btn_hamburger.place(x=sp(8), y=sp(2), width=sp(30), height=sp(22))
             except Exception:
                 pass
             for item in self.sidebar_items.values():
@@ -807,11 +823,11 @@ class _ResizeAnimationMixin:
                 self.btn_compact_folder.place_forget()
                 self.btn_compact_folder.configure(takefocus=False)
                 self.storage_card.btn_open.configure(takefocus=True)
-                inner_w = max(140, target_w - 16)
-                self.btn_hamburger.place(x=max(4, inner_w - 28), y=2, width=24, height=22)
-                self.lbl_sec_pustaka.place(x=12, y=13)
-                self.lbl_sec_kategori.place(x=10, y=12)
-                bot_h = 56 if getattr(self, "_sidebar_compact_rows", False) else 82
+                inner_w = max(sp(140), target_w - sp(16))
+                self.btn_hamburger.place(x=max(sp(4), inner_w - sp(28)), y=sp(2), width=sp(24), height=sp(22))
+                self.lbl_sec_pustaka.place(x=sp(12), y=sp(13))
+                self.lbl_sec_kategori.place(x=sp(10), y=sp(12))
+                bot_h = sp(56) if getattr(self, "_sidebar_compact_rows", False) else sp(82)
                 self.storage_card.place(x=0, y=0, width=inner_w, height=bot_h)
                 tk.Misc.lift(self.storage_card)
             except Exception:
@@ -1457,14 +1473,17 @@ class _ResizeAnimationMixin:
             self._apply_sidebar_compact_immediate()
             return
 
-        target_w = SIDEBAR_WIDTH_COMPACT if self.sidebar_compact else SIDEBAR_WIDTH_EXPANDED
+        s = getattr(self, "_dpi_scale", 1.0)
+        sb_cmp_w = get_sidebar_width_compact(s)
+        sb_exp_w = get_sidebar_width_expanded(s)
+        target_w = sb_cmp_w if self.sidebar_compact else sb_exp_w
         if cur_w is None:
             try:
                 cur_w = self.sidebar_frame.winfo_width()
-                if cur_w < SIDEBAR_WIDTH_COMPACT or cur_w > SIDEBAR_WIDTH_EXPANDED:
-                    cur_w = SIDEBAR_WIDTH_EXPANDED if self.sidebar_compact else SIDEBAR_WIDTH_COMPACT
+                if cur_w < sb_cmp_w or cur_w > sb_exp_w:
+                    cur_w = sb_exp_w if self.sidebar_compact else sb_cmp_w
             except Exception:
-                cur_w = SIDEBAR_WIDTH_EXPANDED if self.sidebar_compact else SIDEBAR_WIDTH_COMPACT
+                cur_w = sb_exp_w if self.sidebar_compact else sb_cmp_w
 
         if not self._run_overlay_transition(
             mode="compact",
@@ -1487,7 +1506,8 @@ class _ResizeAnimationMixin:
         if ov is not None and ov.active:
             ov.hide()
         self._end_slide_modes(redraw=False)
-        target_w = SIDEBAR_WIDTH_COMPACT if self.sidebar_compact else SIDEBAR_WIDTH_EXPANDED
+        s = getattr(self, "_dpi_scale", 1.0)
+        target_w = get_sidebar_width_compact(s) if self.sidebar_compact else get_sidebar_width_expanded(s)
         self._commit_sidebar_real_layout(show_sidebar=self.sidebar_visible, target_w=target_w)
 
     def toggle_sidebar(self):
@@ -1500,7 +1520,8 @@ class _ResizeAnimationMixin:
 
         gen = self._cancel_sidebar_anim()
         immediate = bool(os.environ.get("PYTEST_CURRENT_TEST") or is_reduced_motion())
-        target_w = SIDEBAR_WIDTH_COMPACT if self.sidebar_compact else SIDEBAR_WIDTH_EXPANDED
+        s = getattr(self, "_dpi_scale", 1.0)
+        target_w = get_sidebar_width_compact(s) if self.sidebar_compact else get_sidebar_width_expanded(s)
 
         if self.sidebar_visible:
             self.sidebar_visible = False

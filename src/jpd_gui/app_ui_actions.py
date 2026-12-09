@@ -125,7 +125,11 @@ from jpd_gui.layout_metrics import (
     compute_right_vertical_layout,
     compute_transfer_strip_height,
     format_bytes,
+    get_details_panel_width,
     get_file_type_glyph,
+    get_sidebar_width_compact,
+    get_sidebar_width_expanded,
+    scale_dim,
 )
 
 
@@ -500,7 +504,11 @@ class _UiActionsMixin:
             pass
 
     def _build_statusbar(self):
-        self.statusbar_outer = tk.Frame(self.root, bg=THEME["bg_dark"], height=29)
+        from jpd_gui.layout_metrics import scale_dim
+        s = getattr(self, "_dpi_scale", 1.0)
+        sp = lambda v: scale_dim(v, s)
+
+        self.statusbar_outer = tk.Frame(self.root, bg=THEME["bg_dark"], height=sp(29))
         self.statusbar_outer.pack_propagate(False)
         self.statusbar_outer.pack(side=tk.BOTTOM, fill=tk.X)
 
@@ -510,10 +518,10 @@ class _UiActionsMixin:
         self.statusbar_container = tk.Frame(
             self.statusbar_outer,
             bg=THEME["bg_dark"],
-            height=28,
+            height=sp(28),
         )
         self.statusbar_container.pack_propagate(False)
-        self.statusbar_container.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=16)
+        self.statusbar_container.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=sp(16))
 
         self.statusbar = tk.Label(
             self.statusbar_container,
@@ -924,30 +932,34 @@ class _UiActionsMixin:
 
     def _on_sidebar_header_configure(self, width: int):
         _apply_canvas_glass_backdrop(self.sidebar_header, tint_rgba=GLASS_FILL_RGBA)
-        if not self.sidebar_compact and width >= 100 and getattr(self, "_last_sb_hdr_w", None) != width:
+        s = getattr(self, "_dpi_scale", 1.0)
+        sp = lambda v: scale_dim(v, s)
+        if not self.sidebar_compact and width >= sp(100) and getattr(self, "_last_sb_hdr_w", None) != width:
             self._last_sb_hdr_w = width
-            self.btn_hamburger.place(x=max(4, width - 28), y=2, width=24, height=22)
+            self.btn_hamburger.place(x=max(sp(4), width - sp(28)), y=sp(2), width=sp(24), height=sp(22))
 
     def _adapt_sidebar_density(self, panel_h: int):
-        if panel_h < 120:
+        s = getattr(self, "_dpi_scale", 1.0)
+        sp = lambda v: scale_dim(v, s)
+        if panel_h < sp(120):
             return
-        compact_rows = panel_h < 490
+        compact_rows = panel_h < sp(490)
         if compact_rows != getattr(self, "_sidebar_compact_rows", False):
             self._sidebar_compact_rows = compact_rows
-            item_h = 26 if compact_rows else 32
+            item_h = sp(26) if compact_rows else sp(32)
             for item in self.sidebar_items.values():
                 if hasattr(item, "set_row_height"):
                     item.set_row_height(item_h)
             if hasattr(self, "frame_sec_kategori"):
                 try:
-                    self.frame_sec_kategori.configure(height=22 if compact_rows else 26)
+                    self.frame_sec_kategori.configure(height=sp(22) if compact_rows else sp(26))
                 except Exception:
                     pass
-            bot_h = 56 if compact_rows else 82
+            bot_h = sp(56) if compact_rows else sp(82)
             try:
                 self.sidebar_bottom.configure(height=bot_h)
                 if not self.sidebar_compact:
-                    bw = self.sidebar_bottom.winfo_width() or 216
+                    bw = self.sidebar_bottom.winfo_width() or sp(216)
                     self.storage_card.place(x=0, y=0, width=bw, height=bot_h)
             except Exception:
                 pass
@@ -955,13 +967,14 @@ class _UiActionsMixin:
                 self.nav_scroller._update_scrollregion()
 
     def _adapt_window_density(self, win_h: int):
-        if win_h < 120 or not hasattr(self, "stat_bar"):
+        s = getattr(self, "_dpi_scale", 1.0)
+        if win_h < scale_dim(120, s) or not hasattr(self, "stat_bar"):
             return
-        target_h = compute_transfer_strip_height(win_h)
+        target_h = compute_transfer_strip_height(win_h, scale=s)
         try:
             cur_h = int(self.stat_bar.cget("height"))
         except Exception:
-            cur_h = 92
+            cur_h = scale_dim(92, s)
         if cur_h != target_h:
             self.stat_bar.configure(height=target_h)
             self.stat_bar._fg_sig = None
@@ -972,11 +985,13 @@ class _UiActionsMixin:
                 self.paned.layout_now()
 
     def _update_header_layout(self, width: Optional[int] = None):
+        s = getattr(self, "_dpi_scale", 1.0)
+        sp = lambda v: scale_dim(v, s)
         w = width if width is not None else (self.header_frame.winfo_width() if hasattr(self, "header_frame") else 0)
-        if w < 120 or not hasattr(self, "search_entry_capsule"):
+        if w < sp(120) or not hasattr(self, "search_entry_capsule"):
             return
         try:
-            title_font_sz = 14 if w < 620 else 16
+            title_font_sz = 14 if w < sp(620) else 16
             if hasattr(self, "lbl_page_title") and self.lbl_page_title:
                 cur_title_txt = self.lbl_page_title.cget("text")
                 title_sig = (title_font_sz, cur_title_txt)
@@ -986,14 +1001,14 @@ class _UiActionsMixin:
                     self._cached_title_reqw = self.lbl_page_title.winfo_reqwidth()
                 title_w = getattr(self, "_cached_title_reqw", None) or self.lbl_page_title.winfo_reqwidth()
             else:
-                title_w = 130
+                title_w = sp(130)
             add_txt = self.btn_add.cget("text") if self.btn_add else ""
             if getattr(self, "_last_add_req_txt", None) != add_txt or getattr(self, "_cached_add_reqw", None) is None:
                 self._last_add_req_txt = add_txt
-                self._cached_add_reqw = self.btn_add.winfo_reqwidth() if self.btn_add else 100
+                self._cached_add_reqw = self.btn_add.winfo_reqwidth() if self.btn_add else sp(100)
             add_w = self._cached_add_reqw
-            opts_w = 38
-            _font_sz, target_w = compute_header_layout(w, title_w, add_w, opts_w)
+            opts_w = sp(38)
+            _font_sz, target_w = compute_header_layout(w, title_w, add_w, opts_w, scale=s)
             self.search_entry_capsule.resize(target_w)
         except Exception:
             pass
@@ -1043,8 +1058,9 @@ class _UiActionsMixin:
     def _sync_contextual_toolbar_spacing(self):
         if not hasattr(self, "contextual_bar"):
             return
+        s = getattr(self, "_dpi_scale", 1.0)
         _ov, center_w = self._compute_details_env()
-        cm = compute_contextual_bar_metrics(center_w)
+        cm = compute_contextual_bar_metrics(center_w, scale=s)
         try:
             if self.lbl_selection_count:
                 self.lbl_selection_count.pack_configure(padx=(0, cm["gap_sel"]))

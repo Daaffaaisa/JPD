@@ -34,6 +34,10 @@ from jpd_gui.layout_metrics import (
     compute_right_vertical_layout,
     compute_transfer_strip_height,
     format_bytes,
+    get_details_panel_width,
+    get_sidebar_width_compact,
+    get_sidebar_width_expanded,
+    scale_dim,
 )
 from jpd_gui.resize_overlay import _WindowResizeOverlay
 from jpd_gui.settings import settings
@@ -171,9 +175,12 @@ class _SidebarTransitionOverlay:
             return False
 
         # When Details is docked on the right, constrain sidebar/center transition overlay to left of Details
+        s = max(1.0, float(getattr(app, "_dpi_scale", 1.0)))
+        self._scale = s
+        sp = lambda v: scale_dim(v, s)
         det_w = int(getattr(app.paned, "_details_width", 0) or 0)
         det_docked = det_w > 0 and not bool(getattr(app.paned, "_details_overlay", False))
-        cw = max(120, cw_full - (det_w + min(16, int(round(16 * det_w / max(1, DETAILS_PANEL_WIDTH)))))) if det_docked else cw_full
+        cw = max(sp(120), cw_full - (det_w + min(sp(16), int(round(sp(16) * det_w / max(1, get_details_panel_width(s))))))) if det_docked else cw_full
 
         retarget_ok = self.active and self.anim_dims == (cw, ch) and bool(self._snap)
         self.mode = mode
@@ -206,11 +213,13 @@ class _SidebarTransitionOverlay:
 
     def _retarget_cols(self, target_sb_w: int, target_visible: bool):
         snap = self._snap
+        s = getattr(self, "_scale", 1.0)
+        sp = lambda v: scale_dim(v, s)
         cw = snap["cw"]
         tpad = snap["tpad"]
         sb_col_w = snap["sb_col_w"]
-        target_rw = max(100, cw - ((target_sb_w + 16) if target_visible else 0))
-        target_vw = max(100, target_rw - (2 * tpad) - sb_col_w)
+        target_rw = max(sp(100), cw - ((target_sb_w + sp(16)) if target_visible else 0))
+        target_vw = max(sp(100), target_rw - (2 * tpad) - sb_col_w)
         snap["end_cols"] = self.app.tree.compute_column_widths(target_vw)
 
     def _capture_snapshot(self, cw: int, ch: int, target_sb_w: int, target_visible: bool):
@@ -221,12 +230,15 @@ class _SidebarTransitionOverlay:
         pan_ry = max(0, cont.winfo_rooty() - top.winfo_rooty())
         cont_top_y = cont.winfo_rooty()
 
-        hdr_h = app.stat_bar.winfo_y() if app.stat_bar.winfo_y() >= 30 else 54
+        s = max(1.0, float(getattr(app, "_dpi_scale", 1.0)))
+        self._scale = s
+        sp = lambda v: scale_dim(v, s)
+        hdr_h = app.stat_bar.winfo_y() if app.stat_bar.winfo_y() >= sp(30) else sp(54)
         stat_h = app.stat_bar.winfo_height()
-        if stat_h < 40:
-            stat_h = 92
-        tc_y = app.table_container.winfo_y() if app.table_container.winfo_y() >= (hdr_h + stat_h) else (hdr_h + stat_h + 60)
-        stat_gap = max(8, tc_y - (hdr_h + stat_h))
+        if stat_h < sp(40):
+            stat_h = sp(92)
+        tc_y = app.table_container.winfo_y() if app.table_container.winfo_y() >= (hdr_h + stat_h) else (hdr_h + stat_h + sp(60))
+        stat_gap = max(sp(8), tc_y - (hdr_h + stat_h))
         tpad = app.table_container._calc_pad()
 
         eng = AmbientMeshEngine.get_shared()
@@ -234,7 +246,7 @@ class _SidebarTransitionOverlay:
         try:
             from PIL import ImageTk
 
-            pil_f = get_hd_icon_image("folder", size=14)
+            pil_f = get_hd_icon_image("folder", size=sp(14))
             if pil_f is not None:
                 folder_photo = ImageTk.PhotoImage(pil_f, master=self.canvas)
         except Exception:
@@ -253,9 +265,9 @@ class _SidebarTransitionOverlay:
 
         # Sidebar capture (handle case where sidebar was hidden/unmapped safely)
         sb_mapped = bool(app.sidebar_frame.winfo_ismapped())
-        pad_x_ref, pad_y_ref = app.sidebar_frame._calc_pads(app.sidebar_frame.winfo_width() if sb_mapped else (SIDEBAR_WIDTH_COMPACT if app.sidebar_compact else SIDEBAR_WIDTH_EXPANDED))
-        nav_top_y = (app.nav_scroller.canvas.winfo_rooty() - cont_top_y) if sb_mapped else (pad_y_ref + 26)
-        sb_bot_y = (app.sidebar_bottom.winfo_rooty() - cont_top_y) if sb_mapped else max(nav_top_y + 40, ch - pad_y_ref - 82)
+        pad_x_ref, pad_y_ref = app.sidebar_frame._calc_pads(app.sidebar_frame.winfo_width() if sb_mapped else (get_sidebar_width_compact(s) if app.sidebar_compact else get_sidebar_width_expanded(s)))
+        nav_top_y = (app.nav_scroller.canvas.winfo_rooty() - cont_top_y) if sb_mapped else (pad_y_ref + sp(26))
+        sb_bot_y = (app.sidebar_bottom.winfo_rooty() - cont_top_y) if sb_mapped else max(nav_top_y + sp(40), ch - pad_y_ref - sp(82))
         nav_bot_y = (nav_top_y + app.nav_scroller.canvas.winfo_height()) if sb_mapped else sb_bot_y
 
         scroll_y = 0
@@ -268,9 +280,9 @@ class _SidebarTransitionOverlay:
         # Deterministic vertical offsets cleanly matching packed scroller order when unmapped
         cur_y = nav_top_y - scroll_y
         ordered_entries = [
-            *[("item", app.sidebar_items[k], 32) for k in ("all", "in_progress", "finished", "failed") if k in app.sidebar_items],
-            ("sec", app.frame_sec_kategori, 26),
-            *[("item", app.sidebar_items[k], 32) for k in ("video", "music", "pictures", "programs", "documents", "compressed") if k in app.sidebar_items],
+            *[("item", app.sidebar_items[k], sp(32)) for k in ("all", "in_progress", "finished", "failed") if k in app.sidebar_items],
+            ("sec", app.frame_sec_kategori, sp(26)),
+            *[("item", app.sidebar_items[k], sp(32)) for k in ("video", "music", "pictures", "programs", "documents", "compressed") if k in app.sidebar_items],
         ]
         for kind, widget, fallback_h in ordered_entries:
             h = widget.winfo_height() if (sb_mapped and widget.winfo_height() >= 10) else fallback_h
@@ -463,22 +475,25 @@ class _SidebarTransitionOverlay:
         if sb_right <= 4:
             return
 
-        pad_x, pad_y = (5, 11) if sb_w < 100 else (8, 10)
+        s = getattr(self, "_scale", 1.0)
+        sp = lambda v: scale_dim(v, s)
+        pad_x, pad_y = (sp(5), sp(11)) if sb_w < sp(100) else (sp(8), sp(10))
         inner_x = sb_x + pad_x
-        inner_w = max(10, sb_w - (pad_x * 2))
+        inner_w = max(sp(10), sb_w - (pad_x * 2))
         a = None if fade_a >= 0.99 else max(0.0, min(1.0, float(fade_a)))
         fade_base = THEME["surface_alt"]
 
         # 1. Header: LIBRARY section title + compact toggle icon
         if compact_inner:
-            hx = inner_x + max(4, (inner_w - 26) // 2)
+            hb_sz = sp(26)
+            hx = inner_x + max(sp(4), (inner_w - hb_sz) // 2)
             hy = pad_y + 1
-            if hx + 26 > -32:
-                self._draw_pill_outline(hx, hy, hx + 26, hy + 26, 7, THEME["secondary_bg"], THEME["border"], tags="ov_sb")
-                c.create_text(hx + 13, hy + 13, text="☰", fill=THEME["text_primary"], font=(FONT_DISPLAY, 9), anchor=tk.CENTER, tags="ov_sb")
-        elif (a is None or a > 0.04) and inner_x + 12 < sb_right:
+            if hx + hb_sz > -sp(32):
+                self._draw_pill_outline(hx, hy, hx + hb_sz, hy + hb_sz, 7, THEME["secondary_bg"], THEME["border"], tags="ov_sb")
+                c.create_text(hx + (hb_sz // 2), hy + (hb_sz // 2), text="☰", fill=THEME["text_primary"], font=(FONT_DISPLAY, 9), anchor=tk.CENTER, tags="ov_sb")
+        elif (a is None or a > 0.04) and inner_x + sp(12) < sb_right:
             tfg = snap["nav_title_fg"] if a is None else interpolate_color(fade_base, snap["nav_title_fg"], a)
-            c.create_text(inner_x + 10, pad_y + 13, text=snap["nav_title"], fill=tfg, font=(FONT_DISPLAY, 7, "bold"), anchor=tk.W, tags="ov_sb")
+            c.create_text(inner_x + sp(10), pad_y + sp(13), text=snap["nav_title"], fill=tfg, font=(FONT_DISPLAY, 7, "bold"), anchor=tk.W, tags="ov_sb")
 
         # 2. Nav items + Section headers clipped vertically inside scroller band
         ntop = snap["nav_top_y"]
@@ -494,11 +509,11 @@ class _SidebarTransitionOverlay:
                     sec_base = fade_base
                     if entry["show_divider"]:
                         div_col = THEME["glass_border"] if a is None else interpolate_color(sec_base, THEME["glass_border"], a)
-                        if inner_x + 10 < inner_x + inner_w - 10:
-                            c.create_line(inner_x + 10, ey + 5, inner_x + inner_w - 10, ey + 5, fill=div_col, width=1, tags="ov_sb")
+                        if inner_x + sp(10) < inner_x + inner_w - sp(10):
+                            c.create_line(inner_x + sp(10), ey + sp(5), inner_x + inner_w - sp(10), ey + sp(5), fill=div_col, width=1, tags="ov_sb")
                     s_fg = entry["fg"] if a is None else interpolate_color(sec_base, entry["fg"], a)
-                    ty = ey + (12 if entry["show_divider"] else 3)
-                    c.create_text(inner_x + 10, ty, text=entry["text"], fill=s_fg, font=(FONT_DISPLAY, 7, "bold"), anchor=tk.NW, tags="ov_sb")
+                    ty = ey + (sp(12) if entry["show_divider"] else sp(3))
+                    c.create_text(inner_x + sp(10), ty, text=entry["text"], fill=s_fg, font=(FONT_DISPLAY, 7, "bold"), anchor=tk.NW, tags="ov_sb")
                 continue
 
             is_active = entry["is_active"]
@@ -507,13 +522,13 @@ class _SidebarTransitionOverlay:
 
             if compact_inner:
                 cx = inner_w // 2
-                px1 = inner_x + max(4, cx - 17)
-                px2 = inner_x + min(inner_w - 4, cx + 17)
+                px1 = inner_x + max(sp(4), cx - sp(17))
+                px2 = inner_x + min(inner_w - sp(4), cx + sp(17))
             else:
-                px1 = inner_x + 4
-                px2 = inner_x + inner_w - 4
+                px1 = inner_x + sp(4)
+                px2 = inner_x + inner_w - sp(4)
 
-            if px2 > -40 and px2 - px1 >= 10:
+            if px2 > -sp(40) and px2 - px1 >= sp(10):
                 if is_active and (a is None or a > 0.03):
                     pfill = THEME["nav_active_fill"] if a is None else interpolate_color(fade_base, THEME["nav_active_fill"], a)
                     pout = THEME["nav_active_border"] if a is None else interpolate_color(fade_base, THEME["nav_active_border"], a)
@@ -525,27 +540,27 @@ class _SidebarTransitionOverlay:
 
             if compact_inner:
                 icon_x = inner_x + (inner_w // 2)
-                if icon_x < sb_right - 4:
+                if icon_x < sb_right - sp(4):
                     icon_fg = THEME["accent_glow"] if is_active else THEME["text_secondary"]
                     if a is not None and is_active:
                         icon_fg = interpolate_color(THEME["text_secondary"], THEME["accent_glow"], a)
                     c.create_text(icon_x, mid_y, text=entry["icon"], fill=icon_fg, font=(FONT_DISPLAY, 10), anchor=tk.CENTER, tags="ov_sb")
                     if count > 0 and (a is None or a > 0.04):
                         pip_fill = THEME["danger"] if a is None else interpolate_color(fade_base, THEME["danger"], a)
-                        dx = icon_x + 7
-                        c.create_oval(dx, ey + 5, dx + 7, ey + 12, fill=pip_fill, outline=THEME["tree_bg"], width=1, tags="ov_sb")
-            elif (a is None or a > 0.03) and inner_w >= 80:
+                        dx = icon_x + sp(7)
+                        c.create_oval(dx, ey + sp(5), dx + sp(7), ey + sp(12), fill=pip_fill, outline=THEME["tree_bg"], width=1, tags="ov_sb")
+            elif (a is None or a > 0.03) and inner_w >= sp(80):
                 badge_str = str(count)
-                bx2 = inner_x + inner_w - 14
+                bx2 = inner_x + inner_w - sp(14)
                 bg_base = THEME["nav_active_fill"] if is_active else fade_base
                 bfg = THEME["accent_glow"] if is_active else THEME["text_muted"]
                 if a is not None:
                     bfg = interpolate_color(bg_base, bfg, a)
-                if bx2 > inner_x + 42:
+                if bx2 > inner_x + sp(42):
                     c.create_text(bx2, mid_y, text=badge_str, fill=bfg, font=(FONT_DISPLAY, 9, "bold" if is_active else "normal"), anchor=tk.E, tags="ov_sb")
-                text_x = inner_x + 14
-                avail_w = max(10, (bx2 - max(18, len(badge_str) * 7 + 8)) - text_x - 6)
-                if avail_w > 12:
+                text_x = inner_x + sp(14)
+                avail_w = max(sp(10), (bx2 - max(sp(18), len(badge_str) * sp(7) + sp(8))) - text_x - sp(6))
+                if avail_w > sp(12):
                     t_spec = (FONT_DISPLAY if is_active else FONT_FAMILY, 9, "bold" if is_active else "normal")
                     disp = self._fit_text(entry["text"], avail_w, t_spec)
                     tfg = THEME["text_primary"] if is_active else THEME["text_secondary"]
@@ -556,44 +571,46 @@ class _SidebarTransitionOverlay:
         # 3. Bottom Storage Block OR Compact Folder button
         sby = snap["sb_bot_y"]
         folder_ico = self._photos.get("folder_ico")
+        ico_sz = sp(14)
         if compact_inner:
             if a is None or a > 0.03:
-                cx1, cy1 = inner_x + max(4, (inner_w - 34) // 2), sby + 20
+                cf_sz = sp(34)
+                cx1, cy1 = inner_x + max(sp(4), (inner_w - cf_sz) // 2), sby + sp(20)
                 fill = THEME["secondary_bg"] if a is None else interpolate_color(fade_base, THEME["secondary_bg"], a)
                 brd = THEME["border"] if a is None else interpolate_color(fade_base, THEME["border"], a)
                 tfg = THEME["text_primary"] if a is None else interpolate_color(fade_base, THEME["text_primary"], a)
-                self._draw_pill_outline(cx1, cy1, cx1 + 34, cy1 + 34, 9, fill, brd, tags="ov_sb")
+                self._draw_pill_outline(cx1, cy1, cx1 + cf_sz, cy1 + cf_sz, 9, fill, brd, tags="ov_sb")
                 if folder_ico is not None:
-                    c.create_image(cx1 + 17, cy1 + 17, image=folder_ico, anchor=tk.CENTER, tags="ov_sb")
+                    c.create_image(cx1 + (cf_sz // 2), cy1 + (cf_sz // 2), image=folder_ico, anchor=tk.CENTER, tags="ov_sb")
                 else:
-                    c.create_text(cx1 + 17, cy1 + 17, text="📁", fill=tfg, font=(FONT_DISPLAY, 9), anchor=tk.CENTER, tags="ov_sb")
+                    c.create_text(cx1 + (cf_sz // 2), cy1 + (cf_sz // 2), text="📁", fill=tfg, font=(FONT_DISPLAY, 9), anchor=tk.CENTER, tags="ov_sb")
         else:
-            if (a is None or a > 0.03) and inner_w >= 70:
+            if (a is None or a > 0.03) and inner_w >= sp(70):
                 cx1, cy1, cx2 = inner_x, sby, inner_x + inner_w
-                if cx2 > -20:
+                if cx2 > -sp(20):
                     div_col = THEME["glass_border"] if a is None else interpolate_color(fade_base, THEME["glass_border"], a)
-                    c.create_line(cx1 + 12, cy1 + 1, cx2 - 12, cy1 + 1, fill=div_col, width=1, tags="ov_sb")
+                    c.create_line(cx1 + sp(12), cy1 + 1, cx2 - sp(12), cy1 + 1, fill=div_col, width=1, tags="ov_sb")
                     st_col = THEME["text_muted"] if a is None else interpolate_color(fade_base, THEME["text_muted"], a)
                     sp_col = THEME["text_primary"] if a is None else interpolate_color(fade_base, THEME["text_primary"], a)
-                    c.create_text(cx1 + 12, cy1 + 15, text=snap["sec_storage"], fill=st_col, font=(FONT_FAMILY, 8), anchor=tk.W, tags="ov_sb")
-                    path_txt = self._fit_text(snap["storage_path"], max(20, inner_w - 24), (FONT_DISPLAY, 9, "bold"))
-                    c.create_text(cx1 + 12, cy1 + 32, text=path_txt, fill=sp_col, font=(FONT_DISPLAY, 9, "bold"), anchor=tk.W, tags="ov_sb")
-                    bx1, by1, bx2, by2 = cx1 + 10, cy1 + 48, cx2 - 10, cy1 + 76
-                    if bx2 - bx1 > 20:
+                    c.create_text(cx1 + sp(12), cy1 + sp(15), text=snap["sec_storage"], fill=st_col, font=(FONT_FAMILY, 8), anchor=tk.W, tags="ov_sb")
+                    path_txt = self._fit_text(snap["storage_path"], max(sp(20), inner_w - sp(24)), (FONT_DISPLAY, 9, "bold"))
+                    c.create_text(cx1 + sp(12), cy1 + sp(32), text=path_txt, fill=sp_col, font=(FONT_DISPLAY, 9, "bold"), anchor=tk.W, tags="ov_sb")
+                    bx1, by1, bx2, by2 = cx1 + sp(10), cy1 + sp(48), cx2 - sp(10), cy1 + sp(76)
+                    if bx2 - bx1 > sp(20):
                         bfill = THEME["secondary_bg"] if a is None else interpolate_color(fade_base, THEME["secondary_bg"], a)
                         bbrd = THEME["glass_border"] if a is None else interpolate_color(fade_base, THEME["glass_border"], a)
                         btfg = THEME["text_primary"] if a is None else interpolate_color(fade_base, THEME["text_primary"], a)
                         self._draw_pill_outline(bx1, by1, bx2, by2, RADIUS_BTN, bfill, bbrd, tags="ov_sb")
                         b_font = (FONT_FAMILY, 8, "bold")
-                        avail_btn_w = max(16, (bx2 - bx1) - (32 if folder_ico is not None else 12))
+                        avail_btn_w = max(sp(16), (bx2 - bx1) - (sp(32) if folder_ico is not None else sp(12)))
                         bdisp = self._fit_text(snap["storage_btn"], avail_btn_w, b_font)
-                        if folder_ico is not None and (bx2 - bx1) >= 48:
+                        if folder_ico is not None and (bx2 - bx1) >= sp(48):
                             tw = self._font(b_font).measure(bdisp)
-                            total_bw = 14 + 6 + tw
-                            sx_btn = max(bx1 + 8, bx1 + ((bx2 - bx1) - total_bw) // 2)
+                            total_bw = ico_sz + sp(6) + tw
+                            sx_btn = max(bx1 + sp(8), bx1 + ((bx2 - bx1) - total_bw) // 2)
                             mid_by = (by1 + by2) // 2
-                            c.create_image(sx_btn + 7, mid_by, image=folder_ico, anchor=tk.CENTER, tags="ov_sb")
-                            c.create_text(sx_btn + 20, mid_by, text=bdisp, fill=btfg, font=b_font, anchor=tk.W, tags="ov_sb")
+                            c.create_image(sx_btn + (ico_sz // 2), mid_by, image=folder_ico, anchor=tk.CENTER, tags="ov_sb")
+                            c.create_text(sx_btn + ico_sz + sp(6), mid_by, text=bdisp, fill=btfg, font=b_font, anchor=tk.W, tags="ov_sb")
                         else:
                             c.create_text((bx1 + bx2) // 2, (by1 + by2) // 2, text=bdisp, fill=btfg, font=b_font, anchor=tk.CENTER, tags="ov_sb")
 
@@ -660,7 +677,9 @@ class _SidebarTransitionOverlay:
         st_info = snap["strip_info"]
 
         # 1. Header + Single Transfer Strip (exact TransferStripPanel._compute_layout parity) + Contextual Gap
-        title_sz = 14 if rw < 620 else 16
+        s = getattr(self, "_scale", 1.0)
+        sp = lambda v: scale_dim(v, s)
+        title_sz = 14 if rw < sp(620) else 16
         c.coords(h["hdr_bg"], rx, 0, cw, hdr_h)
         c.coords(h["page_title"], rx + snap["title_x_off"], snap["title_cy"])
         c.itemconfigure(h["page_title"], font=(FONT_DISPLAY, title_sz, "bold"))
@@ -677,8 +696,8 @@ class _SidebarTransitionOverlay:
         c.coords(h["strip_speed_unit"], rx + su_dx, smid_y + su_dy)
         c.itemconfigure(h["strip_speed_unit"], text=st_info["speed_unit"], font=lay["font_unit"])
 
-        if lay["show_spark"] and lay["spark_w"] >= 180:
-            spark_h = max(36, stat_h - 32)
+        if lay["show_spark"] and lay["spark_w"] >= sp(180):
+            spark_h = max(sp(36), stat_h - sp(32))
             sx = rx + lay["spark_x1"]
             sw_cur = lay["spark_w"]
             sy = hdr_h + ((stat_h - spark_h) // 2) + 2
@@ -781,8 +800,10 @@ class _SidebarTransitionOverlay:
         else:
             c.itemconfigure(self._sb_top_id, state="hidden")
 
-        rx = max(0, sb_right + 16)
-        rw = max(100, cw - rx)
+        s = getattr(self, "_scale", 1.0)
+        sp = lambda v: scale_dim(v, s)
+        rx = max(0, sb_right + sp(16))
+        rw = max(sp(100), cw - rx)
         gap_l = max(0, sb_right)
         if rx > gap_l:
             c.itemconfigure(self._gap_sb_id, state="normal")
@@ -988,20 +1009,25 @@ class _DetailsTransitionOverlay:
                 or (bool(self.target_open) and bool(target_open) and snap.get("sel_sig") != self._snap.get("sel_sig"))
             )
 
+        s = getattr(app, "_dpi_scale", max(1.0, get_window_dpi(app.root) / 96.0))
+        sp = lambda v: scale_dim(v, s)
+        self._scale = s
         sb_vis = bool(getattr(app, "sidebar_visible", True))
         sb_cmp = bool(getattr(app, "sidebar_compact", False))
-        sb_w = (SIDEBAR_WIDTH_COMPACT if sb_cmp else SIDEBAR_WIDTH_EXPANDED) if sb_vis else 0
-        body_top = 16
-        body_bot = max(body_top + 120, win_h - 29 - 12)
+        sb_w = (get_sidebar_width_compact(s) if sb_cmp else get_sidebar_width_expanded(s)) if sb_vis else 0
+        body_top = sp(16)
+        body_bot = max(body_top + sp(120), win_h - sp(29) - sp(12))
         body_h = body_bot - body_top
+        det_w_full = get_details_panel_width(s)
         dm = compute_details_layout_metrics(
             win_w=win_w,
             win_h=win_h,
-            cw=max(120, win_w - 32),
+            cw=max(sp(120), win_w - sp(32)),
             ch=body_h,
             sb_vis=sb_vis,
             sb_w=sb_w,
-            details_w=DETAILS_PANEL_WIDTH,
+            details_w=det_w_full,
+            scale=s,
         )
         self._dm_to = dm
         self.is_overlay = bool(is_overlay)
@@ -1155,7 +1181,8 @@ class _DetailsTransitionOverlay:
             if self._sc is None:
                 return
             win_w, win_h = self.dims
-            cw = max(0, min(DETAILS_PANEL_WIDTH, int(cur_w)))
+            det_w_full = get_details_panel_width(getattr(self, "_scale", 1.0))
+            cw = max(0, min(det_w_full, int(cur_w)))
             self._sc._snap["det_w"] = cw
             self._sc._snap["det_open"] = cw > 0
             self._sc._pre_det_photo = self._get_dock_fade_photo(ca) if cw > 0 else None
