@@ -86,6 +86,7 @@ var
   BehaviorStartMinimized: TNewCheckBox;
   BehaviorRegisterProtocol: TNewCheckBox;
   BehaviorDesktopIcon: TNewCheckBox;
+  LaunchCheck: TNewCheckBox;
 
   UninstallRemoveUserData: Boolean;
   UninstallWasVerySilent: Boolean;
@@ -241,6 +242,36 @@ begin
   Result := BehaviorDesktopIcon.Checked;
 end;
 
+procedure LaunchCheckOnClick(Sender: TObject);
+begin
+  if WizardForm.RunList.Items.Count > 0 then
+    WizardForm.RunList.Checked[0] := LaunchCheck.Checked;
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  { Replace Inno Setup's owner-drawn RunList (TNewCheckListBox) on wpFinished with a
+    DPI-safe native Win32 TNewCheckBox so "Launch Just Press Download" never clips. }
+  if (CurPageID = wpFinished) and (WizardForm.RunList.Items.Count > 0) then
+  begin
+    WizardForm.RunList.Visible := False;
+    if LaunchCheck = nil then
+    begin
+      LaunchCheck := TNewCheckBox.Create(WizardForm);
+      LaunchCheck.Parent := WizardForm.FinishedPage;
+      LaunchCheck.Color := clWindow;
+      LaunchCheck.Left := WizardForm.RunList.Left + ScaleX(4);
+      LaunchCheck.Top := WizardForm.RunList.Top;
+      LaunchCheck.Width := WizardForm.RunList.Width - ScaleX(8);
+      LaunchCheck.Height := ScaleY(24);
+      LaunchCheck.Caption := WizardForm.RunList.ItemCaption[0];
+      LaunchCheck.Checked := WizardForm.RunList.Checked[0];
+      LaunchCheck.OnClick := @LaunchCheckOnClick;
+    end;
+    LaunchCheck.Visible := True;
+  end;
+end;
+
 function GetCleanAppDir(Param: String): String;
 begin
   Result := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
@@ -382,7 +413,9 @@ begin
   Result := False;
   RemoveUserData := False;
 
-  Form := CreateCustomForm(ScaleX(500), ScaleY(336), False, True);
+  { Match WizardForm's exact unscaled base size (497x360) with KeepSizeX/Y=False;
+    Inno Setup 6.6+ CreateCustomForm applies DPI + WizardSizePercent scaling automatically. }
+  Form := CreateCustomForm(497, 360, False, False);
   try
     Form.Caption := 'Uninstall Just Press Download {#AppVersion}';
     Form.BorderStyle := bsDialog;
@@ -401,9 +434,9 @@ begin
 
     TitleLabel := TNewStaticText.Create(Form);
     TitleLabel.Parent := HeaderPanel;
-    TitleLabel.Left := ScaleX(20);
+    TitleLabel.Left := ScaleX(24);
     TitleLabel.Top := ScaleY(12);
-    TitleLabel.Width := Form.ClientWidth - ScaleX(40);
+    TitleLabel.Width := Form.ClientWidth - ScaleX(48);
     TitleLabel.Color := clWindow;
     TitleLabel.Font.Style := [fsBold];
     TitleLabel.Font.Size := 10;
@@ -411,9 +444,9 @@ begin
 
     SubTitleLabel := TNewStaticText.Create(Form);
     SubTitleLabel.Parent := HeaderPanel;
-    SubTitleLabel.Left := ScaleX(20);
+    SubTitleLabel.Left := ScaleX(24);
     SubTitleLabel.Top := ScaleY(34);
-    SubTitleLabel.Width := Form.ClientWidth - ScaleX(40);
+    SubTitleLabel.Width := Form.ClientWidth - ScaleX(48);
     SubTitleLabel.Color := clWindow;
     SubTitleLabel.Caption := 'Choose how you want to remove Just Press Download from your computer.';
 
@@ -428,54 +461,54 @@ begin
     { Option 1: App only (default safe option) }
     RadioAppOnly := TNewRadioButton.Create(Form);
     RadioAppOnly.Parent := Form;
-    RadioAppOnly.Left := ScaleX(24);
-    RadioAppOnly.Top := ScaleY(84);
-    RadioAppOnly.Width := Form.ClientWidth - ScaleX(48);
-    RadioAppOnly.Height := ScaleY(22);
+    RadioAppOnly.Left := ScaleX(28);
+    RadioAppOnly.Top := ScaleY(92);
+    RadioAppOnly.Width := Form.ClientWidth - ScaleX(56);
+    RadioAppOnly.Height := ScaleY(24);
     RadioAppOnly.Font.Style := [fsBold];
     RadioAppOnly.Caption := 'Uninstall app only (Keep settings && download history)';
     RadioAppOnly.Checked := True;
 
     DescAppOnly := TNewStaticText.Create(Form);
     DescAppOnly.Parent := Form;
-    DescAppOnly.Left := ScaleX(44);
-    DescAppOnly.Top := ScaleY(108);
-    DescAppOnly.Width := Form.ClientWidth - ScaleX(68);
+    DescAppOnly.Left := ScaleX(48);
+    DescAppOnly.Top := ScaleY(118);
+    DescAppOnly.Width := Form.ClientWidth - ScaleX(76);
     DescAppOnly.AutoSize := False;
     DescAppOnly.WordWrap := True;
-    DescAppOnly.Height := ScaleY(36);
+    DescAppOnly.Height := ScaleY(44);
     DescAppOnly.Caption := 'Removes program files, shortcuts, and browser registrations. Keeps your settings and download list in case you reinstall later.';
 
     { Option 2: Complete clean uninstall }
     RadioCleanAll := TNewRadioButton.Create(Form);
     RadioCleanAll.Parent := Form;
-    RadioCleanAll.Left := ScaleX(24);
-    RadioCleanAll.Top := ScaleY(154);
-    RadioCleanAll.Width := Form.ClientWidth - ScaleX(48);
-    RadioCleanAll.Height := ScaleY(22);
+    RadioCleanAll.Left := ScaleX(28);
+    RadioCleanAll.Top := ScaleY(176);
+    RadioCleanAll.Width := Form.ClientWidth - ScaleX(56);
+    RadioCleanAll.Height := ScaleY(24);
     RadioCleanAll.Font.Style := [fsBold];
     RadioCleanAll.Caption := 'Complete uninstall (Remove app, settings, and all app data)';
     RadioCleanAll.Checked := False;
 
     DescCleanAll := TNewStaticText.Create(Form);
     DescCleanAll.Parent := Form;
-    DescCleanAll.Left := ScaleX(44);
-    DescCleanAll.Top := ScaleY(178);
-    DescCleanAll.Width := Form.ClientWidth - ScaleX(68);
+    DescCleanAll.Left := ScaleX(48);
+    DescCleanAll.Top := ScaleY(202);
+    DescCleanAll.Width := Form.ClientWidth - ScaleX(76);
     DescCleanAll.AutoSize := False;
     DescCleanAll.WordWrap := True;
-    DescCleanAll.Height := ScaleY(46);
+    DescCleanAll.Height := ScaleY(56);
     DescCleanAll.Caption := 'Cleanly removes everything: program files, shortcuts, browser Native Messaging Hosts, protocol handler, startup entry, plus all settings, history, and %LOCALAPPDATA%\JustPressDownload.';
 
     { Reassurance note }
     NoteLabel := TNewStaticText.Create(Form);
     NoteLabel.Parent := Form;
-    NoteLabel.Left := ScaleX(24);
-    NoteLabel.Top := ScaleY(236);
-    NoteLabel.Width := Form.ClientWidth - ScaleX(48);
+    NoteLabel.Left := ScaleX(28);
+    NoteLabel.Top := ScaleY(274);
+    NoteLabel.Width := Form.ClientWidth - ScaleX(56);
     NoteLabel.AutoSize := False;
     NoteLabel.WordWrap := True;
-    NoteLabel.Height := ScaleY(32);
+    NoteLabel.Height := ScaleY(40);
     NoteLabel.Caption := 'Note: Your downloaded files (videos, documents, archives, etc.) in your Downloads folder will NOT be deleted.';
 
     FooterBevel := TBevel.Create(Form);
