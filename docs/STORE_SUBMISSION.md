@@ -96,8 +96,8 @@ COMPANION DESKTOP APP TEST INSTRUCTIONS (Windows 10 / 11 x64):
 
 2. Full End-to-End Companion App Check:
    - Download the per-user Windows installer (no Administrator rights required):
-     URL: https://github.com/<ORG>/<REPO>/releases/download/v<VERSION>/JustPressDownload-Setup-<VERSION>.exe
-     SHA-256: <SHA256_HEX_OF_INSTALLER>
+     URL: https://github.com/Daaffaaisa/JPD/releases/download/v1.0.0/JustPressDownload-windows-x64.zip
+     SHA-256: <SHA256_HEX_OF_RELEASE_ARTIFACT>
    - Run the installer and launch "Just Press Download".
    - Click the extension toolbar icon -> verify green status "Connected (Port 19900)".
    - Right-click any direct file link (e.g. https://proof.ovh.net/files/10Mb.dat) -> select "Download with JPD".

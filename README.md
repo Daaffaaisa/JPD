@@ -101,8 +101,8 @@ A fast, open-source parallel download manager for Windows with multi-browser ext
 
 **Option B — Run from Source:**
 ```powershell
-git clone <REPO_URL>
-cd just-press-download
+git clone https://github.com/Daaffaaisa/JPD.git
+cd JPD
 python -m venv .venv
 .venv\Scripts\pip install -e .
 .venv\Scripts\python.exe main_app.py
@@ -135,7 +135,7 @@ For step-by-step browser loading instructions and the automated vs. manual brows
 - **Unsigned Executables (SmartScreen):** Prebuilt CI release binaries are currently **unsigned**, so Windows Defender SmartScreen may display an *"Unknown publisher"* prompt until open-source code signing (e.g. SignPath Foundation) is enabled. You can always verify SHA-256 checksums or build from source.
 - **Firefox Minimum Version (`142.0`):** Because the Firefox MV3 manifest declares `data_collection_permissions` per Mozilla's linter requirements, **`strict_min_version` is `142.0`** — **Firefox ESR 140 is not supported**.
 - **Optional `ffmpeg`:** Stream HD audio/video muxing requires `ffmpeg` and `ffprobe` on your system `PATH` (not bundled in this source repository).
-- **Firefox Add-on ID:** The temporary Gecko ID in `manifests/extension_allowlist.json` is marked `TODO(firefox-id)` pending final AMO listing.
+- **Firefox Add-on ID:** Permanent Mozilla UUID `{da5f5b5d-c2c8-4bdb-b553-eaaf87f1608b}` managed in `manifests/extension_allowlist.json`.
 
 ---
 

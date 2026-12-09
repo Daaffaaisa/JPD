@@ -6,17 +6,16 @@ Security fixes are provided on the latest release branch of **Just Press Downloa
 
 | Version | Supported |
 | --- | --- |
-| Latest (`main` / `0.1.x`) | Yes |
+| Latest (`main` / `1.0.x`) | Yes |
 | Older pre-release snapshots | No |
 
 ## Reporting a Vulnerability
 
 **Please do not report security vulnerabilities through public GitHub issues.**
 
-Instead, please report them privately using one of the following channels:
+Instead, please report it privately using **GitHub Private Vulnerability Reporting**:
 
-1. **GitHub Private Vulnerability Reporting** (preferred): Open a private security advisory under the repository's **Security -> Advisories** tab.
-2. **Maintainer Security Email:** `<SECURITY_EMAIL>` *(TODO: replace placeholder before publishing)*
+- Open a private security advisory at [https://github.com/Daaffaaisa/JPD/security/advisories/new](https://github.com/Daaffaaisa/JPD/security/advisories/new) (under the repository's **Security -> Advisories** tab).
 
 Please include:
 - A clear description of the vulnerability and impact
