@@ -94,12 +94,17 @@ A fast, open-source parallel download manager for Windows with multi-browser ext
 
 ### 1. Desktop App (Windows 10 / 11)
 
-**Option A — Prebuilt Unsigned Binary (`.zip`):**
-1. Download the latest `JustPressDownload-windows-x64.zip` from GitHub Releases.
+**Option A — Windows Per-User Installer (`.exe`, Recommended):**
+1. Download `JustPressDownload-Setup-1.0.0.exe` from GitHub Releases (no Administrator privileges required).
+2. Choose your preferred language, default download folder, browsers to integrate, and startup behavior directly in the setup wizard.
+3. Launch **Just Press Download** from the Desktop or Start Menu shortcut.
+
+**Option B — Prebuilt Portable Archive (`.zip`):**
+1. Download the latest `JustPressDownload-windows-x64-unsigned.zip` from GitHub Releases.
 2. Extract the archive (keep `JustPressDownload.exe`, `JustPressDownloadHost.exe`, and `_internal/` together).
 3. Run `JustPressDownload.exe`.
 
-**Option B — Run from Source:**
+**Option C — Run from Source:**
 ```powershell
 git clone https://github.com/Daaffaaisa/JPD.git
 cd JPD

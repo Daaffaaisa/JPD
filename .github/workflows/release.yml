@@ -33,30 +33,44 @@ jobs:
         run: |
           cmd /c "build_exe.bat --nopause"
 
+      - name: Build 4 multi-browser extension packages (.zip)
+        shell: pwsh
+        run: |
+          python scripts/build_extensions.py --out-dir "dist"
+          New-Item -ItemType Directory -Force -Path "release_artifacts" | Out-Null
+          Copy-Item -Force "dist\extension-*.zip" "release_artifacts\"
+
       - name: Package --onedir desktop zip with MIT + LGPLv3 compliance notices
         shell: pwsh
         run: |
           $stage = Join-Path $env:RUNNER_TEMP "JustPressDownload-windows-x64"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          New-Item -ItemType Directory -Force -Path (Join-Path $stage "docs") | Out-Null
+          New-Item -ItemType Directory -Force -Path (Join-Path $stage "extensions") | Out-Null
           Copy-Item -Recurse -Force "dist\JustPressDownload\*" $stage
           Copy-Item -Force "JustPressDownloadHost.exe" $stage
           Copy-Item -Recurse -Force "dist\JustPressDownloadHost\_internal\*" (Join-Path $stage "_internal")
+          Copy-Item -Recurse -Force "dist\extension-chromium" (Join-Path $stage "extensions\extension-chromium")
+          Copy-Item -Recurse -Force "dist\extension-firefox" (Join-Path $stage "extensions\extension-firefox")
+          Copy-Item -Force "dist\extension-firefox.zip" (Join-Path $stage "extensions\extension-firefox.zip")
+          Copy-Item -Force "docs\EXTENSION_INSTALL.md" (Join-Path $stage "docs\EXTENSION_INSTALL.md")
           Copy-Item -Force "LICENSE" $stage
           Copy-Item -Force "THIRD_PARTY_NOTICES.txt" $stage
           Copy-Item -Force "README.md" $stage
-          New-Item -ItemType Directory -Force -Path "release_artifacts" | Out-Null
           Compress-Archive -Path "$stage\*" -DestinationPath "release_artifacts\JustPressDownload-windows-x64-unsigned.zip" -Force
 
-      - name: Build 4 multi-browser extension packages (.zip)
+      - name: Build Windows Per-User Installer (.exe via Inno Setup 6)
         shell: pwsh
         run: |
-          python scripts/build_extensions.py --out-dir "release_artifacts\extensions"
-          Copy-Item -Force "release_artifacts\extensions\*.zip" "release_artifacts\"
+          $ver = (Select-String -Path pyproject.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $stage = Join-Path $env:RUNNER_TEMP "JustPressDownload-windows-x64"
+          $outDir = (Resolve-Path "release_artifacts").Path
+          iscc "/DAppVersion=$ver" "/DStageDir=$stage" "/DOutputDirPath=$outDir" "packaging\windows\installer.iss"
 
       - name: Generate SHA-256 checksums
         shell: pwsh
         run: |
-          Get-ChildItem "release_artifacts\*.zip" | ForEach-Object {
+          Get-ChildItem "release_artifacts\*" -Include "*.zip","*.exe" | Sort-Object Name | ForEach-Object {
             $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
             "$h  $($_.Name)"
           } | Set-Content -Encoding utf8 "release_artifacts\SHA256SUMS.txt"
@@ -67,6 +81,7 @@ jobs:
         with:
           name: just-press-download-unsigned-release
           path: |
+            release_artifacts/*.exe
             release_artifacts/*.zip
             release_artifacts/SHA256SUMS.txt
           if-no-files-found: error

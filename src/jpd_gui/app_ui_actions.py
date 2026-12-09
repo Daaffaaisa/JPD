@@ -1858,6 +1858,7 @@ class _UiActionsMixin:
             pass
         if getattr(sys, "frozen", False):
             exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+            candidates.append(os.path.join(exe_dir, "extensions"))
             candidates.append(os.path.join(exe_dir, "extension-chromium"))
             candidates.append(os.path.join(exe_dir, "dist"))
         for cand in candidates:
