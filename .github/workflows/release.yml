@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-unsigned-release:
@@ -85,3 +85,13 @@ jobs:
             release_artifacts/*.zip
             release_artifacts/SHA256SUMS.txt
           if-no-files-found: error
+
+      - name: Publish GitHub Release on version tag push
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $files = @(Get-ChildItem "release_artifacts\*" -Include "*.exe","*.zip","SHA256SUMS.txt" | ForEach-Object { $_.FullName })
+          gh release create $tag @files --title "Just Press Download $tag" --generate-notes --latest

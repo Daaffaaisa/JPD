@@ -1337,6 +1337,7 @@ class _UiActionsMixin:
             on_save_callback=self._on_options_saved,
             ipc_server=getattr(self, "server", None),
             on_open_extension_guide=lambda parent_win=None: self.open_extension_install_docs(parent=parent_win),
+            on_install_update=self._install_update_from_result,
         )
         self._options_dialog = dlg
         top = getattr(dlg, "top", None)
@@ -1602,7 +1603,9 @@ class _UiActionsMixin:
         raw_title = self.engine.get_filename(url)
         category = self._detect_category(url, raw_title)
         title = self._get_clean_title_with_ext(url, raw_title, category)
-        is_yt = any(d in url for d in ["youtube.com", "youtu.be"])
+        from jpd_core.stream_fragment import build_ytdlp_format_opts, is_stream_video_url, resolve_ffmpeg_executable
+
+        is_yt = is_stream_video_url(url)
 
         dlg_ref: dict[str, Any] = {}
         probe_state: dict[str, Any] = {"meta": None, "task_id": None}
@@ -1673,6 +1676,7 @@ class _UiActionsMixin:
                 try:
                     import yt_dlp
                     ydl_opts = {"quiet": True, "skip_download": True, "no_warnings": True}
+                    ydl_opts.update(build_ytdlp_format_opts(resolve_ffmpeg_executable()))
                     with yt_dlp.YoutubeDL(ydl_opts) as ydl:  # type: ignore[arg-type]
                         info = ydl.extract_info(url, download=False)
                         size = info.get("filesize") or info.get("filesize_approx") or 0
@@ -2343,9 +2347,146 @@ class _UiActionsMixin:
             tr("tip_dialog_body"),
         )
 
+    def _has_active_downloads_for_update(self) -> bool:
+        try:
+            if hasattr(self, "queue"):
+                return any(
+                    t.status in (TaskStatus.DOWNLOADING, TaskStatus.QUEUED)
+                    for t in self.queue.list_tasks()
+                )
+        except Exception:
+            pass
+        return False
+
+    def _schedule_background_update_check(self):
+        """Silently checks GitHub Releases in a background thread and auto-installs when idle."""
+        if getattr(self, "_shutting_down", False) or getattr(self, "_is_destroyed", False):
+            return
+        if getattr(self, "_update_in_progress", False):
+            return
+        if hasattr(self.settings, "get_auto_update_enabled") and not self.settings.get_auto_update_enabled():
+            return
+
+        def _bg_worker():
+            from jpd_core.updater import (
+                APP_VERSION,
+                can_self_update_install,
+                check_for_updates,
+                download_update_installer,
+            )
+
+            try:
+                res = check_for_updates(APP_VERSION)
+                if not res.ok or not res.update_available:
+                    return
+                if not can_self_update_install():
+                    return
+                self._update_in_progress = True
+                installer_path = download_update_installer(res)
+                self._pending_update_installer_path = installer_path
+                self._pending_update_version = res.latest_version
+                self._post_to_main(self._maybe_apply_pending_update)
+            except Exception as exc:
+                self._update_in_progress = False
+                logger.debug("Background auto-update check skipped/failed: %s", exc)
+
+        threading.Thread(target=_bg_worker, daemon=True).start()
+
+    def _maybe_apply_pending_update(self) -> bool:
+        """Launches a downloaded silent update ONLY when zero downloads are active."""
+        inst_path = getattr(self, "_pending_update_installer_path", None)
+        if not inst_path or not os.path.isfile(inst_path):
+            return False
+        if self._has_active_downloads_for_update():
+            # Retry later once active downloads complete
+            try:
+                if self.root.winfo_exists():
+                    self.root.after(15000, self._maybe_apply_pending_update)
+            except Exception:
+                pass
+            return False
+        from jpd_core.updater import launch_silent_update_installer
+
+        ver = getattr(self, "_pending_update_version", "") or ""
+        self._pending_update_installer_path = None
+        if (
+            hasattr(self, "tray_icon")
+            and self.tray_icon
+            and hasattr(self.tray_icon, "notify")
+            and (not hasattr(self.settings, "get_notify_system_tray") or self.settings.get_notify_system_tray())
+        ):
+            try:
+                self.tray_icon.notify(tr("tray_notify_updating", version=ver), "Just Press Download")
+            except Exception:
+                pass
+        try:
+            if launch_silent_update_installer(inst_path):
+                self.root.after(150, self.quit_app)
+                return True
+        except Exception as exc:
+            self._update_in_progress = False
+            logger.warning("Failed to launch silent updater: %s", exc)
+        return False
+
+    def _install_update_from_result(self, res: Any, progress_cb: Optional[Callable[[int, int], None]] = None):
+        """Downloads and launches a user-triggered update from OptionsDialog or menu."""
+        if getattr(self, "_update_in_progress", False):
+            return
+        self._update_in_progress = True
+
+        def _dl_worker():
+            from jpd_core.updater import download_update_installer, launch_silent_update_installer
+
+            try:
+                inst_path = download_update_installer(res, progress_cb=progress_cb)
+                if launch_silent_update_installer(inst_path):
+                    self._post_to_main(lambda: self.root.after(150, self.quit_app))
+                    return
+            except Exception as exc:
+                logger.warning("Manual update install failed: %s", exc)
+                self._post_to_main(
+                    lambda e=str(exc): messagebox.showerror(
+                        tr("update_dialog_title"),
+                        tr("opt_update_error", err=e),
+                    )
+                )
+            self._update_in_progress = False
+
+        threading.Thread(target=_dl_worker, daemon=True).start()
+
     def check_for_updates(self):
-        messagebox.showinfo(
-            tr("update_dialog_title"),
-            tr("update_dialog_body"),
-        )
+        """Manual Check for Updates (from menu or system tray) querying GitHub Releases."""
+        from jpd_core.updater import APP_VERSION, can_self_update_install, check_for_updates
+
+        def _worker():
+            res = check_for_updates(APP_VERSION)
+
+            def _show():
+                if not res.ok:
+                    messagebox.showwarning(
+                        tr("update_dialog_title"),
+                        tr("opt_update_error", err=res.error),
+                    )
+                    return
+                if not res.update_available:
+                    messagebox.showinfo(
+                        tr("update_dialog_title"),
+                        tr("update_dialog_body", version=res.current_version),
+                    )
+                    return
+                if not can_self_update_install():
+                    messagebox.showinfo(
+                        tr("update_dialog_title"),
+                        f"{tr('opt_update_available', version=res.latest_version)}\n\n{tr('opt_update_dev_note')}",
+                    )
+                    return
+                if messagebox.askyesno(
+                    tr("update_dialog_title"),
+                    f"{tr('opt_update_available', version=res.latest_version)}\n\n{tr('opt_btn_install_update', version=res.latest_version)}?",
+                ):
+                    self._install_update_from_result(res)
+
+            self._post_to_main(_show)
+
+        threading.Thread(target=_worker, daemon=True).start()
 

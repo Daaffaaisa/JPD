@@ -130,11 +130,15 @@ class OptionsDialog:
         ipc_active: Optional[bool] = None,
         ipc_port: Optional[int] = None,
         on_open_extension_guide: Optional[Callable[[Any], Any]] = None,
+        on_install_update: Optional[Callable[[Any], Any]] = None,
     ):
         self.parent = parent
         self.sm = settings_mgr or settings_manager or settings
         self.on_save_callback = on_save_callback
         self.on_open_extension_guide = on_open_extension_guide
+        self.on_install_update = on_install_update
+        self._pending_update_result: Optional[Any] = None
+        self._update_check_busy: bool = False
         self._ipc_server = ipc_server or getattr(parent, "_ipc_server", None)
         self._ipc_active_override = ipc_active
         self._ipc_port_override = ipc_port
@@ -331,8 +335,8 @@ class OptionsDialog:
         self.top.resizable(False, False)
 
         dlg_w = scale_px(720, scale=s)
-        tab_body_h = scale_px(476, scale=s)
-        dlg_h = scale_px(629, scale=s)
+        tab_body_h = scale_px(554, scale=s)
+        dlg_h = scale_px(708, scale=s)
         max_w, max_h = max_client_size_for_work_area(self.parent or self.top, margin_x=12, margin_y=12)
         eff_w = min(dlg_w, max_w)
         eff_h = min(dlg_h, max_h)
@@ -511,6 +515,8 @@ class OptionsDialog:
             explicit_widgets.append(self.btn_use_this_app)
         if getattr(self, "btn_ext_guide", None) is not None:
             explicit_widgets.append(self.btn_ext_guide)
+        if getattr(self, "btn_check_update", None) is not None:
+            explicit_widgets.append(self.btn_check_update)
         explicit_widgets.extend(self._browse_btns)
         explicit_widgets.extend(self._select_boxes)
         bind_modal_keyboard_focus_navigation(
@@ -538,7 +544,7 @@ class OptionsDialog:
         # --- Left Top: STARTUP AND TRAY ---
         self._make_section_header(col_l, "opt_sec_startup", bg=bg, scale=s)
         card_startup = GlassCardBox(col_l, padx=2, pady=4, radius=14, parent_bg=bg, min_height=110)
-        card_startup.pack(fill=tk.X, pady=(0, scale_px(16, scale=s)))
+        card_startup.pack(fill=tk.X, pady=(0, scale_px(10, scale=s)))
 
         self.cb_startup_var = tk.BooleanVar(value=self.sm.get_autorun_startup())
         self.cb_close_tray_var = tk.BooleanVar(value=self.sm.get_close_to_tray())
@@ -561,20 +567,91 @@ class OptionsDialog:
         # --- Left Bottom: NOTIFICATIONS AND DIALOGS ---
         self._make_section_header(col_l, "opt_sec_notifications", bg=bg, scale=s)
         card_notif = GlassCardBox(col_l, padx=2, pady=4, radius=14, parent_bg=bg, min_height=140)
-        card_notif.pack(fill=tk.X)
+        card_notif.pack(fill=tk.X, pady=(0, scale_px(10, scale=s)))
 
         self.cb_sound_var = tk.BooleanVar(value=self.sm.get_play_sound_on_complete())
         self.cb_confirm_del_var = tk.BooleanVar(value=self.sm.get_confirm_on_delete())
         self.cb_autoclose_progress_var = tk.BooleanVar(value=self.sm.get_autoclose_progress())
         self.cb_show_complete_var = tk.BooleanVar(value=self.sm.get_show_complete_dialog())
+        self.cb_notify_download_var = tk.BooleanVar(
+            value=self.sm.get_notify_download_events() if hasattr(self.sm, "get_notify_download_events") else True
+        )
+        self.cb_notify_tray_var = tk.BooleanVar(
+            value=self.sm.get_notify_system_tray() if hasattr(self.sm, "get_notify_system_tray") else True
+        )
 
-        self._make_switch_row(card_notif.body, tr("opt_row_sound"), self.cb_sound_var, card_bg, s, row_height_px=35)
+        self._make_switch_row(card_notif.body, tr("opt_row_sound"), self.cb_sound_var, card_bg, s, row_height_px=34)
         self._add_card_divider(card_notif.body, divider)
-        self._make_switch_row(card_notif.body, tr("opt_row_confirm_del"), self.cb_confirm_del_var, card_bg, s, row_height_px=39)
+        self._make_switch_row(card_notif.body, tr("opt_row_confirm_del"), self.cb_confirm_del_var, card_bg, s, row_height_px=36)
         self._add_card_divider(card_notif.body, divider)
-        self._make_switch_row(card_notif.body, tr("opt_row_autoclose"), self.cb_autoclose_progress_var, card_bg, s, row_height_px=39)
+        self._make_switch_row(card_notif.body, tr("opt_row_autoclose"), self.cb_autoclose_progress_var, card_bg, s, row_height_px=36)
         self._add_card_divider(card_notif.body, divider)
-        self._make_switch_row(card_notif.body, tr("opt_row_show_complete"), self.cb_show_complete_var, card_bg, s, row_height_px=35)
+        self._make_switch_row(card_notif.body, tr("opt_row_show_complete"), self.cb_show_complete_var, card_bg, s, row_height_px=34)
+        self._add_card_divider(card_notif.body, divider)
+        self._make_switch_row(card_notif.body, tr("opt_row_notify_download"), self.cb_notify_download_var, card_bg, s, row_height_px=34)
+        self._add_card_divider(card_notif.body, divider)
+        self._make_switch_row(
+            card_notif.body,
+            tr("opt_row_notify_tray"),
+            self.cb_notify_tray_var,
+            card_bg,
+            s,
+            hint_text=tr("opt_hint_notify_tray"),
+            row_height_px=42,
+        )
+
+        # --- Left Extra: APP UPDATES ---
+        from jpd_core.updater import APP_VERSION
+
+        self._make_section_header(col_l, "opt_sec_updates", bg=bg, scale=s)
+        card_upd = GlassCardBox(col_l, padx=2, pady=4, radius=14, parent_bg=bg, min_height=76)
+        card_upd.pack(fill=tk.X)
+
+        self.cb_auto_update_var = tk.BooleanVar(
+            value=self.sm.get_auto_update_enabled() if hasattr(self.sm, "get_auto_update_enabled") else True
+        )
+        self._make_switch_row(
+            card_upd.body,
+            tr("opt_row_auto_update"),
+            self.cb_auto_update_var,
+            card_bg,
+            s,
+            hint_text=tr("opt_hint_auto_update"),
+            row_height_px=40,
+        )
+        self._add_card_divider(card_upd.body, divider)
+        upd_row = tk.Frame(card_upd.body, bg=card_bg, height=scale_px(36, scale=s))
+        upd_row.pack(fill=tk.X)
+        upd_row.pack_propagate(False)
+        upd_inner = tk.Frame(upd_row, bg=card_bg)
+        upd_inner.pack(fill=tk.BOTH, expand=True, padx=scale_px(10, scale=s))
+
+        self.lbl_update_status = tk.Label(
+            upd_inner,
+            text=tr("opt_update_ver", version=APP_VERSION),
+            bg=card_bg,
+            fg=THEME["text_secondary"],
+            font=dialog_font(11, scale=s),
+            anchor=tk.W,
+            justify=tk.LEFT,
+        )
+        self.lbl_update_status.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+        self.btn_check_update = RoundedButton(
+            upd_inner,
+            text=tr("opt_btn_check_update"),
+            command=self._on_check_updates_clicked,
+            kind="ghost",
+            height=scale_px(26, scale=s),
+            radius=scale_px(8, scale=s),
+            padx=scale_px(10, scale=s),
+            specular=False,
+            hover_rgba=(86, 204, 242, 34),
+            fg_color=THEME["accent_glow"],
+            border_rgba=(86, 204, 242, 110),
+            font=dialog_font(11, weight="bold", scale=s),
+        )
+        self.btn_check_update.pack(side=tk.RIGHT, padx=(scale_px(6, scale=s), 0))
 
         # --- Right Top: LANGUAGE ---
         self._make_section_header(col_r, "opt_sec_language", bg=bg, scale=s)
@@ -767,6 +844,104 @@ class OptionsDialog:
             font=dialog_font(11, weight="bold", scale=s),
         )
         self.btn_ext_guide.pack(side=tk.RIGHT, padx=(scale_px(6, scale=s), 0))
+
+    def _on_check_updates_clicked(self):
+        if self._update_check_busy:
+            return
+        if self._pending_update_result is not None and getattr(self._pending_update_result, "update_available", False):
+            self._start_manual_update_install(self._pending_update_result)
+            return
+
+        self._update_check_busy = True
+        try:
+            self.lbl_update_status.configure(text=tr("opt_update_checking"), fg=THEME["text_secondary"])
+            self.btn_check_update.configure(state="disabled")
+        except Exception:
+            pass
+
+        import threading
+
+        def _worker():
+            from jpd_core.updater import APP_VERSION, check_for_updates
+
+            res = check_for_updates(APP_VERSION)
+
+            def _apply():
+                self._update_check_busy = False
+                try:
+                    if not self.top.winfo_exists():
+                        return
+                except Exception:
+                    return
+                try:
+                    self.btn_check_update.configure(state="normal")
+                    if not res.ok:
+                        self.lbl_update_status.configure(
+                            text=tr("opt_update_error", err=res.error[:40]),
+                            fg=THEME["danger"],
+                        )
+                        return
+                    if res.update_available:
+                        self._pending_update_result = res
+                        self.lbl_update_status.configure(
+                            text=tr("opt_update_available", version=res.latest_version),
+                            fg=THEME["success"],
+                        )
+                        self.btn_check_update.configure(text=tr("opt_btn_install_update", version=res.latest_version))
+                    else:
+                        self._pending_update_result = None
+                        self.lbl_update_status.configure(
+                            text=tr("opt_update_latest", version=res.current_version),
+                            fg=THEME["success"],
+                        )
+                        self.btn_check_update.configure(text=tr("opt_btn_check_update"))
+                except Exception:
+                    pass
+
+            try:
+                if self.top.winfo_exists():
+                    self.top.after(0, _apply)
+            except Exception:
+                self._update_check_busy = False
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _start_manual_update_install(self, res: Any):
+        from jpd_core.updater import can_self_update_install
+
+        if not can_self_update_install():
+            try:
+                self.lbl_update_status.configure(text=tr("opt_update_dev_note"), fg=THEME["text_muted"])
+            except Exception:
+                pass
+            return
+
+        if callable(self.on_install_update):
+            self._update_check_busy = True
+            try:
+                self.btn_check_update.configure(state="disabled")
+                self.lbl_update_status.configure(
+                    text=tr("opt_update_downloading", version=res.latest_version, pct=0),
+                    fg=THEME["accent_glow"],
+                )
+            except Exception:
+                pass
+
+            def _on_prog(done: int, total: int):
+                pct = int((done * 100) / total) if total > 0 else 0
+                try:
+                    if self.top.winfo_exists():
+                        self.top.after(
+                            0,
+                            lambda p=pct: self.lbl_update_status.configure(
+                                text=tr("opt_update_downloading", version=res.latest_version, pct=p),
+                                fg=THEME["accent_glow"],
+                            ),
+                        )
+                except Exception:
+                    pass
+
+            self.on_install_update(res, _on_prog)
 
     def _on_open_extension_guide(self):
         if callable(self.on_open_extension_guide):
@@ -1716,6 +1891,18 @@ class OptionsDialog:
                 self.sm.set_confirm_on_delete(bool(self.cb_confirm_del_var.get()))
                 self.sm.set_autoclose_progress(bool(self.cb_autoclose_progress_var.get()))
                 self.sm.set_show_complete_dialog(bool(self.cb_show_complete_var.get()))
+                if hasattr(self.sm, "set_notify_download_events"):
+                    self.sm.set_notify_download_events(bool(self.cb_notify_download_var.get()))
+                else:
+                    self.sm.data["notify_download_events"] = bool(self.cb_notify_download_var.get())
+                if hasattr(self.sm, "set_notify_system_tray"):
+                    self.sm.set_notify_system_tray(bool(self.cb_notify_tray_var.get()))
+                else:
+                    self.sm.data["notify_system_tray"] = bool(self.cb_notify_tray_var.get())
+                if hasattr(self.sm, "set_auto_update_enabled"):
+                    self.sm.set_auto_update_enabled(bool(self.cb_auto_update_var.get()))
+                else:
+                    self.sm.data["auto_update_enabled"] = bool(self.cb_auto_update_var.get())
                 self.sm.data["monitor_clipboard"] = bool(self.cb_clipboard_var.get())
                 self.sm.data["reduced_motion"] = bool(self.cb_reduced_motion_var.get())
                 self.sm.data["opaque_mode"] = bool(self.cb_opaque_mode_var.get())

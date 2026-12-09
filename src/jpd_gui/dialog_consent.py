@@ -668,3 +668,169 @@ class DeleteConfirmDialog:
         except Exception:
             pass
         return self.confirmed, self.delete_files
+
+
+class ProgressCloseConfirmDialog:
+    """Modal asking whether closing an active progress window should keep downloading or stop it."""
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        filename: str,
+        on_result: Optional[Callable[[str], None]] = None,
+    ):
+        self.parent = parent
+        self.filename = str(filename or "")
+        self.on_result = on_result
+        self.choice: str = "cancel"  # "background" | "stop" | "cancel"
+        self._closed: bool = False
+
+        self.top = tk.Toplevel(self.parent)
+        self.top.withdraw()
+        self._pal = modal_surface_palette()
+        bg = self._pal["modal"]
+        footer_bg = self._pal["footer"]
+        self._scale = get_dpi_scale(self.top)
+        s = self._scale
+
+        self.top.configure(bg=bg)
+        self.top.title(tr("prog_close_confirm_title"))
+        self.top.resizable(False, False)
+        apply_window_icon(self.top)
+        apply_dark_titlebar(self.top, caption_color=bg, border_color=bg, text_color=THEME["text_primary"])
+        try:
+            self.top.transient(self.parent)
+            self.top.grab_set()
+        except Exception:
+            pass
+        self.top.protocol("WM_DELETE_WINDOW", self._on_cancel)
+
+        pad_x = scale_px(22, scale=s)
+        win_w = scale_px(500, scale=s)
+
+        footer_wrap = tk.Frame(self.top, bg=footer_bg)
+        footer_wrap.pack(side=tk.BOTTOM, fill=tk.X)
+        tk.Frame(footer_wrap, bg=self._pal["divider"], height=1).pack(fill=tk.X)
+        f_inner = tk.Frame(footer_wrap, bg=footer_bg)
+        f_inner.pack(fill=tk.X, padx=pad_x, pady=scale_px(14, scale=s))
+
+        self.btn_background = RoundedButton(
+            f_inner,
+            text=tr("prog_close_btn_bg"),
+            command=self._on_background,
+            kind="primary",
+            height=scale_px(36, scale=s),
+            radius=scale_px(12, scale=s),
+            padx=scale_px(16, scale=s),
+            specular=False,
+            font=dialog_font(12, weight="bold", scale=s),
+        )
+        self.btn_background.pack(side=tk.RIGHT)
+
+        self.btn_stop = RoundedButton(
+            f_inner,
+            text=tr("prog_close_btn_stop"),
+            command=self._on_stop,
+            kind="danger",
+            height=scale_px(36, scale=s),
+            radius=scale_px(12, scale=s),
+            padx=scale_px(14, scale=s),
+            specular=False,
+            font=dialog_font(12, weight="bold", scale=s),
+        )
+        self.btn_stop.pack(side=tk.RIGHT, padx=(0, scale_px(8, scale=s)))
+
+        self.btn_cancel = RoundedButton(
+            f_inner,
+            text=tr("btn_cancel"),
+            command=self._on_cancel,
+            kind="ghost",
+            height=scale_px(36, scale=s),
+            radius=scale_px(12, scale=s),
+            padx=scale_px(14, scale=s),
+            specular=False,
+            hover_rgba=(255, 255, 255, 16),
+            fg_color=THEME["text_secondary"],
+            font=dialog_font(12, scale=s),
+        )
+        self.btn_cancel.pack(side=tk.LEFT)
+
+        body = tk.Frame(self.top, bg=bg)
+        body.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=pad_x, pady=scale_px(20, scale=s))
+
+        self.lbl_title = tk.Label(
+            body,
+            text=tr("prog_close_confirm_title"),
+            bg=bg,
+            fg=THEME["text_primary"],
+            font=dialog_font(15, weight="bold", scale=s),
+            anchor=tk.W,
+            justify=tk.LEFT,
+            wraplength=win_w - pad_x * 2,
+        )
+        self.lbl_title.pack(fill=tk.X, pady=(0, scale_px(8, scale=s)))
+
+        self.lbl_body = tk.Label(
+            body,
+            text=tr("prog_close_confirm_body", fname=self.filename),
+            bg=bg,
+            fg=THEME["text_secondary"],
+            font=dialog_font(13, scale=s),
+            anchor=tk.W,
+            justify=tk.LEFT,
+            wraplength=win_w - pad_x * 2,
+        )
+        self.lbl_body.pack(fill=tk.X)
+
+        self.top.update_idletasks()
+        max_w, max_h = max_client_size_for_work_area(self.parent, margin_x=12, margin_y=12)
+        eff_w = min(win_w, max_w)
+        req_h = self.top.winfo_reqheight() + scale_px(10, scale=s)
+        eff_h = min(max(scale_px(185, scale=s), req_h), max_h)
+        center_modal_on_parent(self.top, self.parent, eff_w, eff_h)
+
+        bind_modal_keyboard_focus_navigation(
+            self.top,
+            on_default_enter=self._on_background,
+            on_escape=self._on_cancel,
+            explicit_enter_widgets=(self.btn_cancel, self.btn_stop, self.btn_background),
+        )
+        try:
+            self.top.deiconify()
+            self.top.lift()
+            self.top.focus_force()
+            set_programmatic_focus(self.top, self.btn_background)
+        except Exception:
+            pass
+
+    def _finish(self, choice: str):
+        if self._closed:
+            return
+        self._closed = True
+        self.choice = choice
+        try:
+            self.top.grab_release()
+        except Exception:
+            pass
+        try:
+            release_widget_tree_photos(self.top)
+        except Exception:
+            pass
+        try:
+            if self.top.winfo_exists():
+                self.top.destroy()
+        except Exception:
+            pass
+        cb = self.on_result
+        self.on_result = None
+        if cb:
+            cb(self.choice)
+
+    def _on_background(self):
+        self._finish("background")
+
+    def _on_stop(self):
+        self._finish("stop")
+
+    def _on_cancel(self):
+        self._finish("cancel")

@@ -40,7 +40,7 @@ OutputBaseFilename=JustPressDownload-Setup-{#AppVersion}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
-CloseApplications=yes
+CloseApplications=force
 CloseApplicationsFilter=JustPressDownload.exe,JustPressDownloadHost.exe
 RestartApplications=no
 
@@ -55,16 +55,20 @@ Name: "{autoprograms}\Just Press Download"; Filename: "{app}\JustPressDownload.e
 Name: "{autodesktop}\Just Press Download"; Filename: "{app}\JustPressDownload.exe"; IconFilename: "{app}\icon.ico"; Check: ShouldCreateDesktopIcon
 
 [Run]
-Filename: "{app}\JustPressDownloadHost.exe"; Parameters: "{code:GetInstallerApplyParams}"; Flags: runhidden waituntilterminated; StatusMsg: "Applying initial settings and registering browser integration..."
+Filename: "{app}\JustPressDownloadHost.exe"; Parameters: "{code:GetInstallerApplyParams}"; Flags: runhidden waituntilterminated; StatusMsg: "Applying initial settings and registering browser integration..."; Check: ShouldRunInitialApply
 Filename: "{app}\JustPressDownload.exe"; Description: "{cm:LaunchProgram,Just Press Download}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\JustPressDownload.exe"; Flags: nowait postinstall; Check: IsAutoUpdate
 
 [UninstallRun]
 Filename: "{app}\JustPressDownloadHost.exe"; Parameters: "{code:GetInstallerUninstallParams}"; Flags: runhidden waituntilterminated; RunOnceId: "JPDUnregisterHost"
 
 [UninstallDelete]
-Type: files; Name: "{app}\manifests\com.justpressdownload.host.json"
-Type: files; Name: "{app}\manifests\com.justpressdownload.host.moz.json"
-Type: dirifempty; Name: "{app}\manifests"
+Type: filesandordirs; Name: "{app}\manifests"
+Type: filesandordirs; Name: "{app}\_internal"
+Type: filesandordirs; Name: "{app}\extensions"
+Type: filesandordirs; Name: "{app}\docs"
+Type: files; Name: "{app}\*.log"
+Type: dirifempty; Name: "{app}"
 
 [Code]
 var
@@ -400,6 +404,16 @@ begin
   end;
 end;
 
+function IsAutoUpdate(): Boolean;
+begin
+  Result := HasCmdLineSwitch('/AUTOUPDATE');
+end;
+
+function ShouldRunInitialApply(): Boolean;
+begin
+  Result := not IsAutoUpdate();
+end;
+
 function ShowCustomUninstallDialog(var RemoveUserData: Boolean): Boolean;
 var
   Form: TSetupForm;
@@ -571,10 +585,23 @@ end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-  DataDir: String;
+  DataDir, AppDir: String;
 begin
   if CurUninstallStep = usPostUninstall then
   begin
+    AppDir := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
+    if DirExists(AppDir) then
+    begin
+      if DirExists(AppDir + '\manifests') then
+        DelTree(AppDir + '\manifests', True, True, True);
+      if DirExists(AppDir + '\_internal') then
+        DelTree(AppDir + '\_internal', True, True, True);
+      if DirExists(AppDir + '\extensions') then
+        DelTree(AppDir + '\extensions', True, True, True);
+      if DirExists(AppDir + '\docs') then
+        DelTree(AppDir + '\docs', True, True, True);
+      RemoveDir(AppDir);
+    end;
     if UninstallRemoveUserData then
     begin
       DataDir := ExpandConstant('{localappdata}\JustPressDownload');

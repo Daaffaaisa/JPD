@@ -28,10 +28,13 @@ import json
 import logging
 import math
 import os
+import shutil
 import socketserver
+import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 from typing import Any, Callable, Iterator, Optional
 
 logger = logging.getLogger(__name__)
@@ -39,6 +42,136 @@ logger = logging.getLogger(__name__)
 HONEST_FRAGMENT_RESTART_NOTICE = "Fragmented stream cannot resume reliably, restarting this track"
 YTDLP_FALLBACK_SEQUENTIAL_NOTICE = "yt-dlp contract changed, using safe single-fragment mode"
 UNRELIABLE_FRAGMENT_REASON = "fragmented_stream_unreliable"
+
+STREAM_VIDEO_DOMAINS: tuple[str, ...] = (
+    "youtube.com",
+    "youtu.be",
+    "tiktok.com",
+    "vimeo.com",
+    "instagram.com",
+    "facebook.com",
+    "fb.watch",
+    "x.com",
+    "twitter.com",
+    "dailymotion.com",
+    "twitch.tv",
+    "reddit.com",
+    "v.redd.it",
+    "bilibili.com",
+    "soundcloud.com",
+    "streamable.com",
+    "rumble.com",
+    "kick.com",
+    "threads.net",
+)
+
+_DIRECT_MEDIA_EXTS: tuple[str, ...] = (
+    ".mp4",
+    ".mkv",
+    ".webm",
+    ".mov",
+    ".avi",
+    ".flv",
+    ".mp3",
+    ".m4a",
+    ".wav",
+    ".flac",
+    ".ogg",
+    ".aac",
+    ".zip",
+    ".rar",
+    ".7z",
+    ".exe",
+    ".msi",
+    ".pdf",
+    ".iso",
+)
+
+
+def _host_matches_domains(url: str, domains: tuple[str, ...]) -> bool:
+    if not url:
+        return False
+    try:
+        host = (urllib.parse.urlparse(url).hostname or "").lower()
+    except Exception:
+        host = ""
+    if not host:
+        low = url.lower()
+        return any(d in low for d in domains)
+    return any(host == d or host.endswith("." + d) for d in domains)
+
+
+def is_stream_video_url(url: str, referer: str = "", *, is_media_page: bool = False) -> bool:
+    """Returns True when URL/referer should be extracted via yt-dlp rather than raw HTTP GET."""
+    raw = str(url or "").strip()
+    if not raw:
+        return False
+    low = raw.lower()
+    if low.startswith("ytdlp:"):
+        return True
+    path_low = low.split("?", 1)[0].split("#", 1)[0]
+    if path_low.endswith((".m3u8", ".mpd")):
+        return True
+    if _host_matches_domains(raw, STREAM_VIDEO_DOMAINS):
+        return True
+    if _host_matches_domains(referer, ("tiktok.com", "instagram.com")):
+        return True
+    if is_media_page and not any(path_low.endswith(ext) for ext in _DIRECT_MEDIA_EXTS):
+        return True
+    return False
+
+
+def resolve_ffmpeg_executable() -> Optional[str]:
+    """Finds ffmpeg executable (env override, bundled app dir, or system PATH). Returns None if absent."""
+    env_ff = (os.environ.get("JPD_FFMPEG_PATH") or "").strip()
+    if env_ff:
+        if env_ff.lower() in ("none", "0", "false", "disabled"):
+            return None
+        if os.path.isfile(env_ff):
+            return os.path.abspath(env_ff)
+    candidates: list[str] = []
+    if getattr(sys, "frozen", False):
+        exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+        candidates.extend([
+            os.path.join(exe_dir, "ffmpeg.exe"),
+            os.path.join(exe_dir, "_internal", "ffmpeg.exe"),
+            os.path.join(exe_dir, "bin", "ffmpeg.exe"),
+        ])
+    for cand in candidates:
+        if os.path.isfile(cand):
+            return os.path.abspath(cand)
+    found = shutil.which("ffmpeg")
+    return os.path.abspath(found) if found else None
+
+
+def build_ytdlp_format_opts(ffmpeg_path: Optional[str] = None) -> dict[str, Any]:
+    """Returns safe yt-dlp format & merge options tailored to whether ffmpeg is available.
+
+    - With ffmpeg: prefers highest-quality H.264 video + AAC audio merged into MP4.
+    - Without ffmpeg (clean Windows PCs): selects single-file muxed progressive MP4/best
+      so yt-dlp NEVER aborts with `ffmpeg is not installed`.
+    """
+    if ffmpeg_path:
+        return {
+            "format": (
+                "bestvideo[vcodec^=avc1]+bestaudio[acodec^=mp4a]/"
+                "bestvideo[vcodec^=avc1]+bestaudio/"
+                "best[vcodec^=avc1]/"
+                "bestvideo[ext=mp4]+bestaudio[ext=m4a]/"
+                "best"
+            ),
+            "merge_output_format": "mp4",
+            "ffmpeg_location": os.path.dirname(os.path.abspath(ffmpeg_path)),
+        }
+    return {
+        "format": (
+            "best[ext=mp4][vcodec!=none][acodec!=none]/"
+            "best[vcodec!=none][acodec!=none]/"
+            "best[ext=mp4]/"
+            "best"
+        ),
+        "extractor_args": {"youtube": {"player_client": ["android", "web"]}},
+    }
 
 # Informational list of verified yt-dlp releases (never used as a rejection filter).
 TESTED_YTDLP_VERSIONS: tuple[str, ...] = ("2026.10.21",)

@@ -238,6 +238,9 @@ class SettingsManager:
         "confirm_on_delete": True,
         "autoclose_progress": False,
         "show_complete_dialog": True,
+        "notify_download_events": True,
+        "notify_system_tray": True,
+        "auto_update_enabled": True,
         "monitor_clipboard": False,
         "reduced_motion": False,
         "opaque_mode": False,
@@ -901,6 +904,30 @@ class SettingsManager:
     def set_monitor_clipboard(self, val: bool) -> None:
         with self._lock:
             self.data["monitor_clipboard"] = bool(val)
+            self._save()
+
+    def get_notify_download_events(self) -> bool:
+        return self._get_bool("notify_download_events", True)
+
+    def set_notify_download_events(self, val: bool) -> None:
+        with self._lock:
+            self.data["notify_download_events"] = bool(val)
+            self._save()
+
+    def get_notify_system_tray(self) -> bool:
+        return self._get_bool("notify_system_tray", True)
+
+    def set_notify_system_tray(self, val: bool) -> None:
+        with self._lock:
+            self.data["notify_system_tray"] = bool(val)
+            self._save()
+
+    def get_auto_update_enabled(self) -> bool:
+        return self._get_bool("auto_update_enabled", True)
+
+    def set_auto_update_enabled(self, val: bool) -> None:
+        with self._lock:
+            self.data["auto_update_enabled"] = bool(val)
             self._save()
 
     def get_file_types(self) -> str:

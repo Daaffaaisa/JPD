@@ -435,6 +435,7 @@ class _ClipboardTrayMixin:
                 pystray.MenuItem(tr("tray_pause_all"), lambda icon, item: self.root.after(0, self.pause_all)),
                 pystray.Menu.SEPARATOR,
                 pystray.MenuItem(tr("tray_options"), lambda icon, item: self.root.after(0, self.open_options_dialog)),
+                pystray.MenuItem(tr("tray_check_updates"), lambda icon, item: self.root.after(0, self.check_for_updates)),
                 pystray.MenuItem(tr("tray_exit"), lambda icon, item: self.root.after(0, self.quit_app)),
             ]
             return pystray.Menu(*self.tray_menu_items)
@@ -527,7 +528,12 @@ class _ClipboardTrayMixin:
                     pass
             self.root.withdraw()
             drain_deferred_tk_gc()
-            if hasattr(self, "tray_icon") and self.tray_icon and hasattr(self.tray_icon, "notify"):
+            if (
+                hasattr(self, "tray_icon")
+                and self.tray_icon
+                and hasattr(self.tray_icon, "notify")
+                and (not hasattr(self.settings, "get_notify_system_tray") or self.settings.get_notify_system_tray())
+            ):
                 try:
                     self.tray_icon.notify(tr("tray_notify_minimized"), "Just Press Download")
                 except Exception:

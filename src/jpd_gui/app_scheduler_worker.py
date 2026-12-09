@@ -863,13 +863,15 @@ class _SchedulerWorkerMixin:
             elif "tiktok.com" in stream_url and "/video/" not in stream_url and "/video/" in referer:
                 stream_url = referer
 
-            url_low = stream_url.lower().split("?")[0]
-            is_hls_playlist = url_low.endswith(".m3u8")
+            from jpd_core.stream_fragment import (
+                build_ytdlp_format_opts,
+                is_stream_video_url,
+                resolve_ffmpeg_executable,
+            )
+
             is_stream_site = bool(
                 getattr(task, "is_stream", False)
-                or is_hls_playlist
-                or any(d in stream_url for d in ["youtube.com", "youtu.be", "vimeo.com", "tiktok.com"])
-                or any(d in referer for d in ["tiktok.com", "instagram.com"])
+                or is_stream_video_url(stream_url, referer)
             )
             if is_stream_site:
                 task.is_stream = True
@@ -1141,10 +1143,23 @@ class _SchedulerWorkerMixin:
                                             pass
                                 self._post_to_main(_set_merging_ui)
 
+                    extra_hdrs = self.task_headers.get(task_id, {}) if hasattr(self, "task_headers") else {}
                     headers = {
-                        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
-                        "Referer": "https://www.tiktok.com/" if ("tiktok.com" in stream_url or "tiktok.com" in referer) else "https://www.google.com/",
+                        "User-Agent": extra_hdrs.get(
+                            "User-Agent",
+                            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+                        ),
+                        "Referer": (
+                            referer
+                            if referer
+                            else ("https://www.tiktok.com/" if "tiktok.com" in stream_url else "https://www.google.com/")
+                        ),
                     }
+                    if extra_hdrs.get("Cookie"):
+                        headers["Cookie"] = extra_hdrs["Cookie"]
+
+                    ffmpeg_exe = resolve_ffmpeg_executable()
+                    fmt_opts = build_ytdlp_format_opts(ffmpeg_exe)
 
                     def _build_ydl_opts(*, continuedl_flag: bool, overwrites_flag: bool, strict_fragments: bool = False) -> dict:
                         _req_to, _req_retries, _req_bo = _connection_preset_params()
@@ -1156,15 +1171,6 @@ class _SchedulerWorkerMixin:
                             "skip_unavailable_fragments": not strict_fragments,
                             "retries": _req_retries,
                             "fragment_retries": 0 if strict_fragments else _req_retries,
-                            # Prioritize H.264 (avc1) video + AAC (mp4a) audio so video displays perfectly on Windows
-                            "format": (
-                                "bestvideo[vcodec^=avc1]+bestaudio[acodec^=mp4a]/"
-                                "bestvideo[vcodec^=avc1]+bestaudio/"
-                                "best[vcodec^=avc1]/"
-                                "bestvideo[ext=mp4]+bestaudio[ext=m4a]/"
-                                "best"
-                            ),
-                            "merge_output_format": "mp4",
                             # Version-guarded 4x fragment concurrency (falls back to 1 when yt-dlp is outside tested range)
                             "concurrent_fragment_downloads": frag_concurrency,
                             "socket_timeout": min(float(_req_to[1]), max(2.0, drain_timeout_s + 1.5)),
@@ -1174,6 +1180,7 @@ class _SchedulerWorkerMixin:
                             "quiet": True,
                             "no_warnings": True,
                         }
+                        opts_out.update(fmt_opts)
                         cur_speed_limit = int(getattr(task, "speed_limit_bps", 0) or 0)
                         if cur_speed_limit > 0:
                             opts_out["ratelimit"] = cur_speed_limit
@@ -1822,8 +1829,13 @@ class _SchedulerWorkerMixin:
                 except Exception:
                     pass
 
-            # Notify system tray if running (even when complete dialog is disabled)
-            if hasattr(self, "tray_icon") and self.tray_icon and hasattr(self.tray_icon, "notify"):
+            # Notify system tray if download notifications are enabled (even when complete dialog is disabled)
+            if (
+                hasattr(self, "tray_icon")
+                and self.tray_icon
+                and hasattr(self.tray_icon, "notify")
+                and (not hasattr(self.settings, "get_notify_download_events") or self.settings.get_notify_download_events())
+            ):
                 try:
                     self.tray_icon.notify(tr("tray_notify_complete", fname=fname), "Just Press Download")
                 except Exception:
@@ -1848,6 +1860,11 @@ class _SchedulerWorkerMixin:
                     self.root.after(800, self._trim_memory_if_idle)
             except Exception:
                 pass
+            if getattr(self, "_pending_update_installer_path", None):
+                try:
+                    self.root.after(1200, self._maybe_apply_pending_update)
+                except Exception:
+                    pass
         self._post_to_main(show_complete)
 
     def get_max_simultaneous_downloads(self) -> int:

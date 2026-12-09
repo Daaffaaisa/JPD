@@ -697,12 +697,11 @@
         }
       }
 
-      if (!targetUrl || targetUrl.startsWith("blob:")) {
-        if (activeMediaEl) {
-          targetUrl = activeMediaEl.currentSrc || activeMediaEl.src;
-        } else {
-          targetUrl = window.location.href;
-        }
+      const isHttpUrl = (u) => typeof u === "string" && /^https?:\/\//i.test(u.trim());
+
+      if (!isHttpUrl(targetUrl)) {
+        const mediaSrc = activeMediaEl ? (activeMediaEl.currentSrc || activeMediaEl.src || "") : "";
+        targetUrl = isHttpUrl(mediaSrc) ? mediaSrc : "";
       }
 
       // Visual feedback on the floating button (Green flash: Sent!)
@@ -712,33 +711,48 @@
       const oldText = btnSpan ? btnSpan.textContent : tr("btn_download");
       if (btnSpan) btnSpan.textContent = tr("sending");
 
-      // Directly dispatch download task to Just Press Download desktop app (NO double popups!)
-      _extSendMessage(
-        {
-          action: "download",
-          url: targetUrl,
-          title: targetTitle,
-          referer: window.location.href,
-        },
-        (resp) => {
-          if (resp && resp.action === "launch_protocol" && resp.uri) {
-            const a = document.createElement("a");
-            a.href = resp.uri;
-            a.style.display = "none";
-            document.body.appendChild(a);
-            a.click();
-            setTimeout(() => a.remove(), 1000);
+      const dispatchVideoUrl = (resolvedUrl) => {
+        const finalUrl = isHttpUrl(resolvedUrl) ? resolvedUrl.trim() : window.location.href;
+        // Directly dispatch download task to Just Press Download desktop app (NO double popups!)
+        _extSendMessage(
+          {
+            action: "download",
+            url: finalUrl,
+            title: targetTitle,
+            referer: window.location.href,
+            is_media_page: true,
+          },
+          (resp) => {
+            if (resp && resp.action === "launch_protocol" && resp.uri) {
+              const a = document.createElement("a");
+              a.href = resp.uri;
+              a.style.display = "none";
+              document.body.appendChild(a);
+              a.click();
+              setTimeout(() => a.remove(), 1000);
+            }
+            if (resp && resp.status === "error") {
+              btn.style.background = "#ef4444";
+              if (btnSpan) btnSpan.textContent = tr("error");
+            }
+            setTimeout(() => {
+              btn.style.background = oldBg || "#2563eb";
+              if (btnSpan) btnSpan.textContent = oldText;
+            }, 1500);
           }
-          if (resp && resp.status === "error") {
-            btn.style.background = "#ef4444";
-            if (btnSpan) btnSpan.textContent = tr("error");
-          }
-          setTimeout(() => {
-            btn.style.background = oldBg || "#2563eb";
-            if (btnSpan) btnSpan.textContent = oldText;
-          }, 1500);
-        }
-      );
+        );
+      };
+
+      if (isHttpUrl(targetUrl)) {
+        dispatchVideoUrl(targetUrl);
+      } else {
+        // Blob/MSE player: check tab media sniffer for HLS/MP4 stream first, else fall back to page URL (yt-dlp)
+        _extSendMessage({ action: "get_media" }, (mediaResp) => {
+          const streams = mediaResp && Array.isArray(mediaResp.streams) ? mediaResp.streams : [];
+          const sniffed = streams.find((s) => s && isHttpUrl(s.url));
+          dispatchVideoUrl(sniffed ? sniffed.url : window.location.href);
+        });
+      }
     });
 
     const closeBtn = panel.querySelector("#jpd-close-btn");

@@ -1036,7 +1036,9 @@ if (_extRaw && _extRaw.runtime && _extRaw.runtime.onMessage) {
           "",
           0,
           cookieStr,
-          false
+          false,
+          "none",
+          Boolean(request.is_media_page)
         );
       });
       return true;
@@ -1051,7 +1053,7 @@ if (_extRaw && _extRaw.runtime && _extRaw.runtime.onMessage) {
   });
 }
 
-async function sendDownloadToHost(url, title, autoStart = false, referer = "", callback = null, isSuspicious = false, securityWarning = "", fileSize = 0, cookie = "", autoIntercept = false, securityTier = "none") {
+async function sendDownloadToHost(url, title, autoStart = false, referer = "", callback = null, isSuspicious = false, securityWarning = "", fileSize = 0, cookie = "", autoIntercept = false, securityTier = "none", isMediaPage = false) {
   if (typeof autoStart === "function") {
     callback = autoStart;
     autoStart = false;
@@ -1068,6 +1070,7 @@ async function sendDownloadToHost(url, title, autoStart = false, referer = "", c
     parts: 32,
     auto_start: effectiveAutoStart,
     auto_intercept: Boolean(autoIntercept),
+    is_media_page: Boolean(isMediaPage),
     referer: referer || "",
     is_suspicious: Boolean(isSuspicious || effectiveTier !== "none"),
     security_tier: effectiveTier,

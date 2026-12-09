@@ -498,6 +498,17 @@ class JPDApp(_ClipboardTrayMixin, _UiActionsMixin, _SchedulerWorkerMixin, _Resiz
         if hasattr(self.settings, "get_monitor_clipboard") and self.settings.get_monitor_clipboard():
             self._start_clipboard_monitor()
 
+        # Silent automatic GitHub Releases update check (8s after startup, never blocks UI or tests)
+        self._pending_update_installer_path: Optional[str] = None
+        self._pending_update_version: str = ""
+        self._update_in_progress: bool = False
+        if not os.environ.get("PYTEST_CURRENT_TEST"):
+            try:
+                if not hasattr(self.settings, "get_auto_update_enabled") or self.settings.get_auto_update_enabled():
+                    self.root.after(8000, self._schedule_background_update_check)
+            except Exception:
+                pass
+
 
     def _schedule_tick_ui(self, delay_ms: int = 1000):
         tid_ev = getattr(self, "_tick_ui_id", None)
@@ -595,8 +606,13 @@ class JPDApp(_ClipboardTrayMixin, _UiActionsMixin, _SchedulerWorkerMixin, _Resiz
                 sec_warning = payload.get("security_warning") or sec_warning
 
             # If fileSize is already known from browser payload, use it directly (PREVENTS BURNING ONE-TIME TOKENS!)
+            from jpd_core.stream_fragment import is_stream_video_url
+
             payload_size = int(payload.get("file_size", 0))
-            is_stream_url = any(d in url for d in ["youtube.com", "youtu.be", "tiktok.com", "vimeo.com"])
+            is_media_page = bool(payload.get("is_media_page", False))
+            is_stream_url = is_stream_video_url(url, referer, is_media_page=is_media_page)
+            if is_stream_url:
+                task.is_stream = True
             probed_size = payload_size if payload_size > 0 else 0
 
             if probed_size > 0:
@@ -638,16 +654,21 @@ class JPDApp(_ClipboardTrayMixin, _UiActionsMixin, _SchedulerWorkerMixin, _Resiz
                     if is_stream_url:
                         try:
                             import yt_dlp
+                            from jpd_core.stream_fragment import build_ytdlp_format_opts, resolve_ffmpeg_executable
+
                             headers = {
                                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
-                                "Referer": "https://www.tiktok.com/" if ("tiktok.com" in url or "tiktok.com" in referer) else "https://www.google.com/",
+                                "Referer": referer if referer else ("https://www.tiktok.com/" if "tiktok.com" in url else "https://www.google.com/"),
                             }
+                            if cookie:
+                                headers["Cookie"] = cookie
                             ydl_opts = {
                                 "quiet": True,
                                 "skip_download": True,
                                 "no_warnings": True,
                                 "http_headers": headers,
                             }
+                            ydl_opts.update(build_ytdlp_format_opts(resolve_ffmpeg_executable()))
                             with yt_dlp.YoutubeDL(ydl_opts) as ydl:  # type: ignore[arg-type]
                                 info = ydl.extract_info(url, download=False)
                                 sz = info.get("filesize") or info.get("filesize_approx") or 0

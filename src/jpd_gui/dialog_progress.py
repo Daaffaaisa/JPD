@@ -106,7 +106,11 @@ from jpd_gui.dialog_common import (
     format_file_security_warning,
 )
 from jpd_gui.dialog_add_url import AddUrlDialog
-from jpd_gui.dialog_consent import BrowserConflictConfirmDialog, ClipboardConsentDialog
+from jpd_gui.dialog_consent import (
+    BrowserConflictConfirmDialog,
+    ClipboardConsentDialog,
+    ProgressCloseConfirmDialog,
+)
 
 from jpd_gui.dialog_complete import DownloadCompleteDialog
 from jpd_gui.dialog_info import DownloadInfoDialog
@@ -266,7 +270,7 @@ class DownloadProgressDialog:
         self.top.minsize(scale_px(560, scale=s), scale_px(360, scale=s))
         self.top.resizable(True, False)
         # Standalone minimizable progress window (non-transient so native Minimize works cleanly)
-        self.top.protocol("WM_DELETE_WINDOW", self.close)
+        self.top.protocol("WM_DELETE_WINDOW", self._on_user_close_request)
 
         self._root_panel = tk.Frame(self.top, bg=bg, bd=0, highlightthickness=0)
         self._root_panel.pack(fill=tk.BOTH, expand=True)
@@ -1548,6 +1552,42 @@ class DownloadProgressDialog:
             self._on_table_scroll_hint(0, self._last_more_conns)
         self._update_window_title()
         self._fit_header_texts()
+
+    def _on_user_close_request(self):
+        """Handles clicking the window close (X) button: prompts when a download is actively running."""
+        if getattr(self, "_closed", False):
+            return
+        cur_state = getattr(self, "_state_key", "receiving")
+        if self.preview_demo or cur_state in ("completed", "paused", "failed"):
+            self.close()
+            return
+        existing = getattr(self, "_close_confirm_dlg", None)
+        if existing is not None:
+            try:
+                if existing.top.winfo_exists():
+                    existing.top.lift()
+                    return
+            except Exception:
+                self._close_confirm_dlg = None
+
+        def _on_choice(choice: str):
+            self._close_confirm_dlg = None
+            if choice == "background":
+                self.close()
+            elif choice == "stop":
+                cb_pause = self.on_pause
+                if cb_pause:
+                    try:
+                        cb_pause(self.task_id)
+                    except Exception:
+                        pass
+                self.close()
+
+        self._close_confirm_dlg = ProgressCloseConfirmDialog(
+            self.top,
+            filename=self.filename,
+            on_result=_on_choice,
+        )
 
     def close(self):
         was_closed = getattr(self, "_closed", False)
