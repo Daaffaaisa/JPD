@@ -804,10 +804,12 @@ def test_overlay_parity_sizes_and_dpis():
             finally:
                 _close_app(root, app)
 
-        # 2. Shifted pill rounded-corner alpha mask verification (1280x800 -> 960x580)
+        # 2. Shifted pill rounded-corner alpha mask verification (larger -> 960x580)
         theme_mod.get_window_dpi = lambda window=None: 96
-        r_ref, a_ref = _create_isolated_app("960x580+30+30")
+        r_ref, a_ref = _create_isolated_app("960x580+10+10")
         try:
+            scr_w = int(r_ref.winfo_screenwidth() or 1920)
+            scr_h = int(r_ref.winfo_screenheight() or 1080)
             _populate_deterministic_tasks(a_ref)
             for _ in range(6):
                 r_ref.update()
@@ -823,7 +825,9 @@ def test_overlay_parity_sizes_and_dpis():
         finally:
             _close_app(r_ref, a_ref)
 
-        r_sh, a_sh = _create_isolated_app("1280x800+30+30")
+        start_w = min(1280, max(1000, scr_w - 24))
+        start_h = min(800, max(660, scr_h - 80))
+        r_sh, a_sh = _create_isolated_app(f"{start_w}x{start_h}+10+10")
         try:
             _populate_deterministic_tasks(a_sh)
             for _ in range(6):
@@ -831,8 +835,8 @@ def test_overlay_parity_sizes_and_dpis():
                 time.sleep(0.015)
             r_sh._window_resizing = True  # type: ignore[attr-defined]
             a_sh.tree.set_resizing(True, resume_shimmer=False)
-            a_sh._resize_overlay.begin_or_update(1280, 800)
-            r_sh.geometry("960x580+30+30")
+            a_sh._resize_overlay.begin_or_update(r_sh.winfo_width(), r_sh.winfo_height())
+            r_sh.geometry("960x580+10+10")
             r_sh.update()
             a_sh._resize_overlay.begin_or_update(960, 580)
             r_sh.update_idletasks()

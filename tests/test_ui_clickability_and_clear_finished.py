@@ -275,7 +275,8 @@ def test_real_clicks_hamburger_and_all_main_controls(real_mode_app, monkeypatch,
 
     # On narrow virtual displays (< 1040px, e.g. 1024x768 CI runner), Details opens in overlay mode over
     # the table's right edge (covering the Retry pill). Close the overlay before clicking the Retry pill.
-    if getattr(app, "_details_overlay_mode", False) and getattr(app, "_details_open", False):
+    det_panel = getattr(app, "details_panel", None)
+    if det_panel is not None and getattr(det_panel, "overlay_mode", False) and getattr(det_panel, "cur_width", 0) > 0:
         _real_click(root, app.tree.viewport, rx=100, ry=row_y)
         _pump(root, 0.28)
         t_wait_ov = time.perf_counter() + 0.6
