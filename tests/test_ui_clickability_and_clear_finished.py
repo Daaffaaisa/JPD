@@ -273,6 +273,17 @@ def test_real_clicks_hamburger_and_all_main_controls(real_mode_app, monkeypatch,
     assert app.queue.get_task(t_dl).status == TaskStatus.PAUSED
     assert app.btn_toggle_pause_resume.cget("text") == "Resume"
 
+    # On narrow virtual displays (< 1040px, e.g. 1024x768 CI runner), Details opens in overlay mode over
+    # the table's right edge (covering the Retry pill). Close the overlay before clicking the Retry pill.
+    if getattr(app, "_details_overlay_mode", False) and getattr(app, "_details_open", False):
+        _real_click(root, app.tree.viewport, rx=100, ry=row_y)
+        _pump(root, 0.28)
+        t_wait_ov = time.perf_counter() + 0.6
+        while time.perf_counter() < t_wait_ov and (app._details_slide_after_id is not None or app._details_overlay.active):
+            root.update()
+            time.sleep(0.01)
+        root.update()
+
     # 9. Retry pill on Failed row
     app._tick_ui()
     _pump(root, 0.08)

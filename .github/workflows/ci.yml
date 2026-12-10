@@ -28,6 +28,14 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Install FFmpeg for Stream HD & HLS E2E tests
+        shell: pwsh
+        run: |
+          choco install ffmpeg -y --no-progress
+          "C:\ProgramData\chocolatey\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $env:PATH = "C:\ProgramData\chocolatey\bin;$env:PATH"
+          ffmpeg -version | Select-Object -First 2
+
       - name: Install Python dependencies
         shell: pwsh
         run: |

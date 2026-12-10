@@ -134,6 +134,7 @@ def test_c1_progress_dialog_scroll_and_details_toggle(tk_root, monkeypatch):
     """E2E pair: test_e2e_setting_autoclose_progress_pending_c3."""
     monkeypatch.setattr(dialogs_mod, "get_dpi_scale", lambda *_a, **_kw: 1.0)
     monkeypatch.setattr(dw_mod, "get_dpi_scale", lambda *_a, **_kw: 1.0)
+    dw_mod.set_work_area_override((0, 0, 1920, 1040))
     settings.set_language("en")
 
     dlg = DownloadProgressDialog(
@@ -185,6 +186,7 @@ def test_c1_progress_dialog_scroll_and_details_toggle(tk_root, monkeypatch):
         assert dlg.btn_toggle.cget("text") == "Hide details"
         assert dlg.top.winfo_height() == expanded_h
     finally:
+        dw_mod.set_work_area_override(None)
         dlg.close()
 
 
@@ -218,4 +220,5 @@ def test_c1_collapsed_toggle_button_never_clipped_across_dpi_and_lang(tk_root, m
         expected_txt = "Tampilkan detail" if lang == "id" else "Show details"
         assert dlg.btn_toggle.cget("text") == expected_txt
     finally:
+        dw_mod.set_work_area_override(None)
         dlg.close()

@@ -387,10 +387,12 @@ class _WindowResizeOverlay:
         search_cap_w = int(app.search_entry_capsule.winfo_width() or 260) if hasattr(app, "search_entry_capsule") else 260
         search_cap_h = int(app.search_entry_capsule.winfo_height() or 38) if hasattr(app, "search_entry_capsule") else 38
         page_title_txt = app.lbl_page_title.cget("text") if app.lbl_page_title else ""
+        hdr_w_cur = int(app.header_frame.winfo_width() or win_w) if hasattr(app, "header_frame") and app.header_frame else win_w
+        title_reqw_cur = int(app.lbl_page_title.winfo_reqwidth()) if app.lbl_page_title else 0
         try:
-            _title_sz_cur = 14 if (app.header_frame.winfo_width() or win_w) < 620 else 16
+            _title_sz_cur = 14 if hdr_w_cur < sp(620) else 16
             _raw_tw = self._measure_raw(page_title_txt, (FONT_DISPLAY, _title_sz_cur, "bold"))
-            title_pad = max(0, int(app.lbl_page_title.winfo_reqwidth()) - _raw_tw) if app.lbl_page_title else 5
+            title_pad = max(0, title_reqw_cur - _raw_tw) if app.lbl_page_title else 5
         except Exception:
             title_pad = 5
 
@@ -420,6 +422,10 @@ class _WindowResizeOverlay:
             "open_folder_txt": open_btn.cget("text") if open_btn else "",
             "page_title": page_title_txt,
             "title_pad": title_pad,
+            "hdr_w_cur": hdr_w_cur,
+            "title_reqw_cur": title_reqw_cur,
+            "search_cap_w": search_cap_w,
+            "search_active_ph": getattr(app.search_entry_capsule, "placeholder", tr("tb_search_placeholder")) if hasattr(app, "search_entry_capsule") else tr("tb_search_placeholder"),
             "search_query": search_query,
             "search_ph": search_ph,
             "search_focused": search_focused,
@@ -1450,7 +1456,10 @@ class _WindowResizeOverlay:
         hdr_h = sp(40)
         hdr_mid_y = body_top + (hdr_h // 2)
         title_sz_init = 14 if rw < sp(620) else 16
-        title_w = self._measure_raw(snap["page_title"], (FONT_DISPLAY, title_sz_init, "bold")) + snap.get("title_pad", 5)
+        if snap.get("title_reqw_cur", 0) > 0 and abs(rw - snap.get("hdr_w_cur", -9999)) <= 2:
+            title_w = int(snap["title_reqw_cur"])
+        else:
+            title_w = self._measure_raw(snap["page_title"], (FONT_DISPLAY, title_sz_init, "bold")) + snap.get("title_pad", 5)
         add_w, add_h = snap["add_w"], snap["add_h"]
         opts_w, opts_h = snap["opts_w"], snap["opts_h"]
         title_sz, sw_cap = compute_header_layout(rw, title_w, add_w, opts_w, scale=s)
@@ -1494,7 +1503,10 @@ class _WindowResizeOverlay:
             c.itemconfigure(it["search_clear"], state="hidden")
         else:
             ph_full = snap["search_ph"]
-            short_ph = tr("tb_search_placeholder_short") if sw_cap <= sp(140) else ph_full
+            if abs(sw_cap - snap.get("search_cap_w", -9999)) <= 2 and snap.get("search_active_ph"):
+                short_ph = snap["search_active_ph"]
+            else:
+                short_ph = tr("tb_search_placeholder_short") if sw_cap <= sp(140) else ph_full
             disp_s = self._clip_text_raw(short_ph, max(sp(20), (sx2 - sx1) - sp(64)), FONT_BODY)
             c.itemconfigure(it["search_txt"], text=disp_s, fill=THEME["text_secondary"])
             c.itemconfigure(it["search_clear"], state="hidden")

@@ -218,7 +218,9 @@ def test_download_progress_dialog_language(tk_root):
     assert dlg.lbl_tab3.cget("text") == "When done"
     assert dlg.btn_cancel.cget("text") == "Cancel"
     assert dlg.btn_pause.cget("text") == "Pause"
-    assert dlg.btn_toggle.cget("text") == "Hide details"
+    assert dlg.btn_toggle.cget("text") == ("Hide details" if dlg.show_details else "Show details")
+    dlg._toggle_details()
+    assert dlg.btn_toggle.cget("text") == ("Hide details" if dlg.show_details else "Show details")
     assert tuple(dlg.conn_table._headers) == ("NAME", "PROGRESS", "SIZE", "STATUS")
     dlg.close()
 
@@ -237,7 +239,9 @@ def test_download_progress_dialog_language(tk_root):
     assert dlg2.lbl_tab3.cget("text") == "Saat selesai"
     assert dlg2.btn_cancel.cget("text") == "Batal"
     assert dlg2.btn_pause.cget("text") == "Jeda"
-    assert dlg2.btn_toggle.cget("text") == "Sembunyikan detail"
+    assert dlg2.btn_toggle.cget("text") == ("Sembunyikan detail" if dlg2.show_details else "Tampilkan detail")
+    dlg2._toggle_details()
+    assert dlg2.btn_toggle.cget("text") == ("Sembunyikan detail" if dlg2.show_details else "Tampilkan detail")
     assert tuple(dlg2.conn_table._headers) == ("NAMA", "PROGRES", "UKURAN", "STATUS")
     dlg2.close()
 

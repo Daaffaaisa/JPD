@@ -522,7 +522,7 @@ STRINGS = {
         # Split Notification & Auto-Update Settings
         "opt_row_notify_download": "Notifikasi unduhan (selesai / gagal)",
         "opt_row_notify_tray": "Notifikasi baki sistem & lainnya",
-        "opt_hint_notify_tray": "Saat diminimalkan ke baki sistem, info pembaruan, dll.",
+        "opt_hint_notify_tray": "Saat masuk baki sistem, info pembaruan, dll.",
         "opt_sec_updates": "PEMBARUAN APLIKASI",
         "opt_row_auto_update": "Perbarui otomatis di latar belakang",
         "opt_hint_auto_update": "Unduh & pasang rilis GitHub terbaru saat tidak aktif",

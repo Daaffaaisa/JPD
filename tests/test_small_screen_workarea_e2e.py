@@ -114,7 +114,11 @@ def test_workarea_clamping_all_dialogs_across_768p_1080p_and_dpis(
             if exp_full_h <= max_h:
                 assert pd._compact_by_workarea is False
                 assert pd.show_details is True
-                assert pd.top.winfo_height() == exp_full_h
+                # Virtual CI monitors (e.g. 1024x768) cap native Win32 Toplevel height below simulated 1080p work_rect.
+                if root.winfo_screenheight() >= exp_full_h + 60:
+                    assert pd.top.winfo_height() == exp_full_h
+                else:
+                    assert 400 <= pd.top.winfo_height() <= exp_full_h
             else:
                 assert pd._compact_by_workarea is True
                 assert pd.show_details is False
@@ -226,8 +230,17 @@ def test_main_window_workarea_initial_geometry_and_minsize(tmp_path, disp_name: 
         avail_w = max(320, eff_work[2] - nc_w - 16)
         avail_h = max(240, eff_work[3] - nc_h - 16)
 
-        assert root.winfo_width() == min(1040, avail_w)
-        assert root.winfo_height() == min(620, avail_h)
+        exp_w = min(1040, avail_w)
+        exp_h = min(620, avail_h)
+        # Virtual CI monitors (e.g. 1024x768) cap Win32 window width to screenwidth+4 when work_rect simulates wider displays.
+        if root.winfo_screenwidth() >= exp_w + 16:
+            assert root.winfo_width() == exp_w
+        else:
+            assert min(840, avail_w) <= root.winfo_width() <= exp_w
+        if root.winfo_screenheight() >= exp_h + 60:
+            assert root.winfo_height() == exp_h
+        else:
+            assert min(500, avail_h) <= root.winfo_height() <= exp_h
         min_w, min_h = root.minsize()
         assert min_w == min(840, avail_w)
         assert min_h == min(500, avail_h)
