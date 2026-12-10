@@ -98,11 +98,15 @@ def test_download_info_dialog_browse_folder_button(tk_root, monkeypatch):
     # Click [...]
     dlg._on_browse()
 
-    # Verify that Save to path_var displays full path in browsed_dir and checkbox is auto-checked
+    # Verify that Save to path_var displays full path in browsed_dir and checkbox stays UNCHECKED
+    # (changing folders must never auto-enable saving as the default category folder).
     assert os.path.dirname(dlg.path_var.get()) == os.path.abspath(browsed_dir)
     assert os.path.dirname(dlg.output_path) == os.path.abspath(browsed_dir)
     assert os.path.basename(dlg.output_path) == "browse_test.mp4"
-    assert dlg.remember_var.get() is True
+    assert dlg.remember_var.get() is False
+
+    # User explicitly opts in to remember this folder as the default
+    dlg.remember_var.set(True)
 
     # Start download
     dlg._on_start()
@@ -158,15 +162,13 @@ def test_uncheck_remember_path_does_not_save_to_settings(tk_root, monkeypatch):
         category="Umum",
     )
 
-    # User browses to temp_folder
+    # User browses to temp_folder without touching the default-folder checkbox
     dlg._on_browse()
     assert os.path.dirname(dlg.path_var.get()) == os.path.abspath(temp_folder)
     assert os.path.dirname(dlg.output_path) == os.path.abspath(temp_folder)
+    assert dlg.remember_var.get() is False
 
-    # User DOES NOT check or unchecks the checkbox
-    dlg.remember_var.set(False)
-
-    # User clicks Start Download
+    # User clicks Start Download (checkbox remains unchecked by default)
     dlg._on_start()
 
     # Verify that the category path was NOT remembered!

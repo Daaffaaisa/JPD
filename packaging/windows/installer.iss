@@ -678,7 +678,7 @@ begin
     DescAppOnly.AutoSize := False;
     DescAppOnly.WordWrap := True;
     DescAppOnly.Height := ScaleY(44);
-    DescAppOnly.Caption := 'Removes program files, shortcuts, and browser registrations. Keeps your settings and download list in case you reinstall later.';
+    DescAppOnly.Caption := 'Removes program files, shortcuts, and browser registrations. Keeps your settings, download list, and downloaded FFmpeg in case you reinstall later.';
 
     { Option 2: Complete clean uninstall }
     RadioCleanAll := TNewRadioButton.Create(Form);
@@ -699,7 +699,7 @@ begin
     DescCleanAll.AutoSize := False;
     DescCleanAll.WordWrap := True;
     DescCleanAll.Height := ScaleY(56);
-    DescCleanAll.Caption := 'Cleanly removes everything: program files, shortcuts, browser Native Messaging Hosts, protocol handler, startup entry, plus all settings, history, and %LOCALAPPDATA%\JustPressDownload.';
+    DescCleanAll.Caption := 'Cleanly removes everything: program files, shortcuts, browser Native Messaging Hosts, protocol handler, startup entry, plus all settings, history, FFmpeg cache, and %LOCALAPPDATA%\JustPressDownload.';
 
     { Reassurance note }
     NoteLabel := TNewStaticText.Create(Form);

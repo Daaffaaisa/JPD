@@ -1172,7 +1172,6 @@ class DownloadInfoDialog:
         if chosen_dir:
             chosen_dir = os.path.abspath(chosen_dir)
             self.cat_folder = chosen_dir
-            self.remember_var.set(True)
             if hasattr(self, "cb_remember") and self.cb_remember:
                 self.cb_remember.set_suffix(chosen_dir)
             if hasattr(self, "folder_var"):
