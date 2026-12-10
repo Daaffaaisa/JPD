@@ -103,25 +103,28 @@ LGPLv3 COMPLIANCE & RELINKING OBLIGATIONS:
 See `docs/python_license.txt` in the repository and https://docs.python.org/3/license.html.
 
 ================================================================================
-B. EXTERNAL SUBPROCESS UTILITIES (BUNDLED IN PREBUILT WINDOWS RELEASES)
+B. OPTIONAL EXTERNAL SUBPROCESS UTILITIES (AUTO-DETECTED OR DOWNLOADED ON DEMAND)
 ================================================================================
 
 --------------------------------------------------------------------------------
-9. FFmpeg (Bundled Standalone LGPL Binary for Stream HD Video+Audio Muxing)
+9. FFmpeg (Optional Standalone LGPL Binary for Stream HD Video+Audio Muxing)
    License     : GNU Lesser General Public License v2.1 or later (LGPL-2.1-or-later)
    Project URL : https://ffmpeg.org/
    Build Source: https://github.com/BtbN/FFmpeg-Builds
    Source Code : https://ffmpeg.org/download.html
 --------------------------------------------------------------------------------
 Just Press Download does NOT statically link FFmpeg and does NOT commit FFmpeg
-binaries to this Git source repository. Prebuilt Windows installer and ZIP
-releases bundle the unmodified standalone LGPL `bin\ffmpeg.exe` binary from
-BtbN/FFmpeg-Builds alongside `docs\FFMPEG_LICENSE.txt`.
+binaries to this Git source repository or force-bundle them in the installer.
+If FFmpeg is already installed on the user's computer, Just Press Download
+automatically reuses it. Otherwise, users may optionally download the unmodified
+standalone LGPL `ffmpeg.exe` binary from BtbN/FFmpeg-Builds during setup or
+automatically on first HD video download into `%LOCALAPPDATA%\JustPressDownload\bin`.
 
 LGPL COMPLIANCE:
-- `bin\ffmpeg.exe` is invoked strictly as a separate external child process
+- `ffmpeg.exe` is invoked strictly as a separate external child process
   (`subprocess`) for remuxing high-definition video and audio streams.
-- Users may freely replace or remove `bin\ffmpeg.exe` at any time.
+- Users may freely replace or remove `%LOCALAPPDATA%\JustPressDownload\bin\ffmpeg.exe`
+  at any time (and Complete Uninstall removes it automatically).
 - Full FFmpeg source code and build scripts are available at:
   https://ffmpeg.org/download.html and https://github.com/BtbN/FFmpeg-Builds
 - LGPL v2.1 text: https://www.gnu.org/licenses/old-licenses/lgpl-2.1.txt

@@ -11,7 +11,10 @@ from __future__ import annotations
 import argparse
 import os
 import shutil
+import subprocess
 import sys
+import time
+import urllib.request
 from typing import Any, Optional
 
 try:
@@ -243,13 +246,58 @@ def apply_installer_settings(
     }
 
 
+def request_running_app_shutdown(
+    *,
+    port: int = 19900,
+    wait_s: float = 3.0,
+) -> bool:
+    """Politely asks any running JustPressDownload GUI to quit via authenticated `/api/shutdown`.
+
+    Cleanly stops `pystray.Icon` (eliminating ghost tray icons!) and releases all file locks
+    in `{app}` and `%LOCALAPPDATA%\\JustPressDownload` BEFORE uninstall or silent update proceeds.
+    """
+    sent = False
+    try:
+        from jpd_core.browser_ident import issue_ipc_token
+
+        tok = issue_ipc_token("chrome")
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{int(port)}/api/shutdown",
+            data=b"{}",
+            headers={
+                "Content-Type": "application/json",
+                "X-JPD-Token": tok,
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=1.5) as resp:
+            sent = 200 <= getattr(resp, "status", 0) < 300
+    except Exception:
+        sent = False
+
+    if sent and wait_s > 0:
+        deadline = time.monotonic() + float(wait_s)
+        while time.monotonic() < deadline:
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{int(port)}/api/ping", timeout=0.3):
+                    time.sleep(0.15)
+            except Exception:
+                # Server stopped listening -> give Tk/pystray a brief moment to finish process teardown
+                time.sleep(0.25)
+                break
+
+    return sent
+
+
 def uninstall_installer_registrations(
     install_dir: str,
     *,
     remove_user_data: bool = False,
     registry_root_prefix: Optional[str] = None,
 ) -> dict[str, Any]:
-    """Cleans up HKCU Native Messaging Host, protocol handler, and startup Run entries owned by `install_dir`."""
+    """Cleans up running app, HKCU Native Messaging Host, protocol handler, and startup Run entries."""
+    if not os.environ.get("PYTEST_CURRENT_TEST"):
+        request_running_app_shutdown(wait_s=2.5)
     abs_install = os.path.abspath(install_dir)
     all_off = {k: False for k in ALL_BROWSER_KEYS}
     sync_res = sync_browser_registrations(
@@ -271,11 +319,15 @@ def uninstall_installer_registrations(
     if remove_user_data:
         data_dir = os.environ.get("JPD_CONFIG_DIR") or get_default_app_data_dir()
         if data_dir and os.path.isdir(data_dir):
-            try:
-                shutil.rmtree(data_dir, ignore_errors=True)
-                data_removed = not os.path.exists(data_dir)
-            except Exception:
-                data_removed = False
+            for _attempt in range(3):
+                try:
+                    shutil.rmtree(data_dir, ignore_errors=True)
+                except Exception:
+                    pass
+                if not os.path.exists(data_dir):
+                    break
+                time.sleep(0.25)
+            data_removed = not os.path.exists(data_dir)
 
     return {
         "ok": True,
@@ -287,11 +339,15 @@ def uninstall_installer_registrations(
 
 
 def run_installer_cli(argv: list[str], default_install_dir: str) -> int:
-    """Dispatches `--installer-apply` / `--installer-uninstall` CLI invocations from Inno Setup."""
+    """Dispatches `--installer-*` CLI invocations from Inno Setup."""
     parser = argparse.ArgumentParser(prog="JustPressDownloadHost", add_help=False)
     parser.add_argument("--installer-apply", action="store_true")
     parser.add_argument("--installer-uninstall", action="store_true")
+    parser.add_argument("--installer-quit-running", action="store_true")
+    parser.add_argument("--installer-download-ffmpeg", action="store_true")
     parser.add_argument("--install-dir", default=default_install_dir)
+    parser.add_argument("--target-dir", default=None)
+    parser.add_argument("--force", default="0")
     parser.add_argument("--lang", default=None)
     parser.add_argument("--download-dir", default=None)
     parser.add_argument("--browsers", default=None)
@@ -303,6 +359,24 @@ def run_installer_cli(argv: list[str], default_install_dir: str) -> int:
     parser.add_argument("--remove-user-data", default="0")
 
     args, _unknown = parser.parse_known_args(argv)
+    if args.installer_quit_running:
+        request_running_app_shutdown(wait_s=3.0)
+        return 0
+
+    if args.installer_download_ffmpeg:
+        from jpd_core.ffmpeg_manager import download_lgpl_ffmpeg, find_existing_ffmpeg
+
+        force_dl = _parse_bool_flag(args.force, default=False)
+        existing_ff, _src = find_existing_ffmpeg(install_dir=args.install_dir)
+        if existing_ff and not force_dl:
+            return 0
+        try:
+            download_lgpl_ffmpeg(dest_dir=args.target_dir or None)
+            return 0
+        except Exception:
+            # Never fail installation if offline; JPD will auto-download FFmpeg on first HD video
+            return 0
+
     if args.installer_apply:
         browsers_list: Optional[list[str]] = None
         if args.browsers is not None:

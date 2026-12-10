@@ -421,6 +421,25 @@ class LocalServerHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
 
+        if path == "/api/shutdown":
+            # Strictly local native process only (no browser Origin) + valid HMAC IPC secret
+            if orig_kind != "none":
+                self._write_json(403, {"status": "error", "code": "forbidden_origin", "message": "Shutdown requires local native caller"})
+                return
+            raw_tok = (self.headers.get("X-JPD-Token") or "").strip()
+            ok_tok, _tok_browser, _ = verify_ipc_token(raw_tok)
+            if not ok_tok:
+                self._write_json(401, {"status": "error", "code": "unauthorized", "message": "Invalid or missing IPC token"})
+                return
+            self._write_json(200, {"status": "ok", "action": "shutting_down"})
+            cb = getattr(self, "on_shutdown_requested", None)
+            if callable(cb):
+                try:
+                    cb()
+                except Exception:
+                    pass
+            return
+
         if path != "/api/download":
             self._write_json(404, {"status": "error", "message": "Not found"})
             return
@@ -592,11 +611,13 @@ class LocalDownloadServer:
         port: int = 19900,
         queue: Optional[DownloadQueue] = None,
         on_task_added: Optional[Callable[[str, dict], None]] = None,
+        on_shutdown_requested: Optional[Callable[[], None]] = None,
     ):
         self.host = host
         self.port = port
         self.queue = queue
         self.on_task_added = on_task_added
+        self.on_shutdown_requested = on_shutdown_requested
         self.server: Optional[_BoundedThreadingHTTPServer] = None
         self.thread: Optional[threading.Thread] = None
         self.bind_error: Optional[str] = None
@@ -607,10 +628,12 @@ class LocalDownloadServer:
 
     def start(self) -> None:
         _on_task_cb = self.on_task_added
+        _on_shutdown_cb = self.on_shutdown_requested
 
         class Handler(LocalServerHandler):
             queue = self.queue
             on_task_added = staticmethod(_on_task_cb) if _on_task_cb is not None else None
+            on_shutdown_requested = staticmethod(_on_shutdown_cb) if _on_shutdown_cb is not None else None
 
         self.bind_error = None
         limiter = _TokenBucketLimiter(rate_per_sec=20.0, burst=30)

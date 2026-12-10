@@ -122,26 +122,11 @@ def is_stream_video_url(url: str, referer: str = "", *, is_media_page: bool = Fa
 
 
 def resolve_ffmpeg_executable() -> Optional[str]:
-    """Finds ffmpeg executable (env override, bundled app dir, or system PATH). Returns None if absent."""
-    env_ff = (os.environ.get("JPD_FFMPEG_PATH") or "").strip()
-    if env_ff:
-        if env_ff.lower() in ("none", "0", "false", "disabled"):
-            return None
-        if os.path.isfile(env_ff):
-            return os.path.abspath(env_ff)
-    candidates: list[str] = []
-    if getattr(sys, "frozen", False):
-        exe_dir = os.path.dirname(os.path.abspath(sys.executable))
-        candidates.extend([
-            os.path.join(exe_dir, "ffmpeg.exe"),
-            os.path.join(exe_dir, "_internal", "ffmpeg.exe"),
-            os.path.join(exe_dir, "bin", "ffmpeg.exe"),
-        ])
-    for cand in candidates:
-        if os.path.isfile(cand):
-            return os.path.abspath(cand)
-    found = shutil.which("ffmpeg")
-    return os.path.abspath(found) if found else None
+    """Finds ffmpeg executable (env override, bundled, managed %LOCALAPPDATA%\\JustPressDownload\\bin, or system PATH)."""
+    from jpd_core.ffmpeg_manager import find_existing_ffmpeg
+
+    ff_path, _src = find_existing_ffmpeg()
+    return ff_path
 
 
 def build_ytdlp_format_opts(ffmpeg_path: Optional[str] = None) -> dict[str, Any]:

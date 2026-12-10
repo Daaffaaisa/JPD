@@ -512,6 +512,8 @@ STRINGS = {
         "tray_notify_minimized": "Aplikasi diminimalkan ke baki sistem",
         "tray_notify_updating": "Pembaruan v{version} siap — memasang otomatis...",
         "tray_check_updates": "Periksa pembaruan...",
+        "notice_downloading_ffmpeg": "Menyiapkan komponen FFmpeg untuk video HD (sekali saja)...",
+        "notice_ffmpeg_ready": "Komponen FFmpeg siap — melanjutkan unduhan HD",
         # Progress Close Confirmation Dialog
         "prog_close_confirm_title": "Tutup jendela progres?",
         "prog_close_confirm_body": "Unduhan \"{fname}\" masih berlangsung. Pilih apakah ingin tetap melanjutkan di latar belakang atau menghentikan unduhan.",
@@ -1055,6 +1057,8 @@ STRINGS = {
         "tray_notify_minimized": "Application minimized to system tray",
         "tray_notify_updating": "Update v{version} ready — installing automatically...",
         "tray_check_updates": "Check for updates...",
+        "notice_downloading_ffmpeg": "Downloading FFmpeg component for HD video (one-time)...",
+        "notice_ffmpeg_ready": "FFmpeg component ready — resuming HD download",
         # Progress Close Confirmation Dialog
         "prog_close_confirm_title": "Close progress window?",
         "prog_close_confirm_body": "\"{fname}\" is still downloading. Choose whether to keep downloading in the background or stop the download.",

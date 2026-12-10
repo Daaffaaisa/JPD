@@ -336,6 +336,7 @@ class JPDApp(_ClipboardTrayMixin, _UiActionsMixin, _SchedulerWorkerMixin, _Resiz
             port=configured_ipc_port,
             queue=self.queue,
             on_task_added=self._on_server_task_added,
+            on_shutdown_requested=lambda: self._post_to_main(self.quit_app),
         )
         try:
             self.server.start()

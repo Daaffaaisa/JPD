@@ -71,7 +71,10 @@ def main() -> None:
     if os.path.exists(src_dir) and src_dir not in sys.path:
         sys.path.insert(0, src_dir)
 
-    if any(a in ("--installer-apply", "--installer-uninstall") for a in sys.argv[1:]):
+    if any(
+        a in ("--installer-apply", "--installer-uninstall", "--installer-quit-running", "--installer-download-ffmpeg")
+        for a in sys.argv[1:]
+    ):
         from jpd_core.installer_setup import run_installer_cli
 
         sys.exit(run_installer_cli(sys.argv[1:], default_install_dir=base_dir))

@@ -370,3 +370,119 @@ def test_tray_notifications_respect_split_settings(tmp_path: Path, monkeypatch):
             root.destroy()
         except Exception:
             pass
+
+
+# ---------------------------------------------------------------------------
+# 6. Authenticated /api/shutdown + FFmpeg auto-detect / on-demand downloader
+# ---------------------------------------------------------------------------
+
+def test_ipc_shutdown_requires_local_native_hmac_token(tmp_path: Path, monkeypatch):
+    import urllib.error
+    import urllib.request
+    from jpd_core.browser_ident import issue_ipc_token
+    from jpd_core.installer_setup import request_running_app_shutdown
+    from jpd_scheduler.queue import DownloadQueue
+    from jpd_server.server import LocalDownloadServer
+
+    monkeypatch.setenv("JPD_CONFIG_DIR", str(tmp_path))
+    shutdown_called = threading.Event()
+    srv = LocalDownloadServer(
+        host="127.0.0.1",
+        port=0,
+        queue=DownloadQueue(),
+        on_shutdown_requested=shutdown_called.set,
+    )
+    srv.start()
+    try:
+        tok = issue_ipc_token("chrome")
+        # 1. Browser Origin MUST be rejected with 403 even with valid token
+        req_browser = urllib.request.Request(
+            f"http://127.0.0.1:{srv.port}/api/shutdown",
+            data=b"{}",
+            headers={
+                "Content-Type": "application/json",
+                "Origin": "chrome-extension://kajaphghkilckiohejdgmogjkhamomnb",
+                "X-JPD-Token": tok,
+            },
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc_b:
+            urllib.request.urlopen(req_browser, timeout=2.0)
+        assert exc_b.value.code == 403
+        assert not shutdown_called.is_set()
+
+        # 2. Missing/invalid token MUST be rejected with 401
+        req_bad = urllib.request.Request(
+            f"http://127.0.0.1:{srv.port}/api/shutdown",
+            data=b"{}",
+            headers={"Content-Type": "application/json", "X-JPD-Token": "bad-token"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc_u:
+            urllib.request.urlopen(req_bad, timeout=2.0)
+        assert exc_u.value.code == 401
+        assert not shutdown_called.is_set()
+
+        # 3. Valid native caller succeeds and fires shutdown callback
+        ok = request_running_app_shutdown(port=srv.port, wait_s=0.1)
+        assert ok is True
+        assert shutdown_called.wait(timeout=1.5)
+    finally:
+        srv.stop()
+
+
+def test_ffmpeg_manager_detect_and_loopback_download(tmp_path: Path, monkeypatch):
+    import io
+    import zipfile
+    from jpd_core.ffmpeg_manager import download_lgpl_ffmpeg, find_existing_ffmpeg, is_trusted_ffmpeg_url
+
+    monkeypatch.setenv("JPD_CONFIG_DIR", str(tmp_path / "appdata"))
+    monkeypatch.delenv("JPD_FFMPEG_PATH", raising=False)
+
+    assert is_trusted_ffmpeg_url("https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-lgpl-8.1.zip") is True
+    assert is_trusted_ffmpeg_url("https://evil.example.com/ffmpeg.zip") is False
+
+    # Build a small fake LGPL zip with bin/ffmpeg.exe (PE MZ header) + LICENSE.txt
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("ffmpeg-n8.1-win64-lgpl/bin/ffmpeg.exe", b"MZ" + b"\x00" * 4096)
+        zf.writestr("ffmpeg-n8.1-win64-lgpl/LICENSE.txt", "GNU LESSER GENERAL PUBLIC LICENSE v2.1")
+    zip_bytes = buf.getvalue()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            return
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(zip_bytes)))
+            self.end_headers()
+            self.wfile.write(zip_bytes)
+
+    srv = HTTPServer(("127.0.0.1", 0), Handler)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        out_exe = download_lgpl_ffmpeg(
+            dest_dir=str(tmp_path / "appdata" / "bin"),
+            url=f"http://127.0.0.1:{srv.server_port}/ffmpeg.zip",
+            verify_runnable=False,
+        )
+        assert Path(out_exe).is_file()
+        assert Path(out_exe).read_bytes().startswith(b"MZ")
+        assert (Path(out_exe).parent / "FFMPEG_LICENSE.txt").is_file()
+
+        found, src = find_existing_ffmpeg()
+        assert found == out_exe
+        assert src == "managed"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    # Verify installer.iss has FFmpeg detection page + StopRunningJPD before uninstall
+    iss = (REPO_ROOT / "packaging" / "windows" / "installer.iss").read_text(encoding="utf-8")
+    assert "FFmpegPage" in iss
+    assert "DetectExistingFFmpeg" in iss
+    assert "StopRunningJPD" in iss
+    assert "--installer-quit-running" in iss
+    assert "--installer-download-ffmpeg" in iss

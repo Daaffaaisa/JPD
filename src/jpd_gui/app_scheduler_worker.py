@@ -1159,6 +1159,33 @@ class _SchedulerWorkerMixin:
                         headers["Cookie"] = extra_hdrs["Cookie"]
 
                     ffmpeg_exe = resolve_ffmpeg_executable()
+                    needs_hd_mux = any(
+                        d in stream_url.lower()
+                        for d in ("youtube.com", "youtu.be", ".m3u8", ".mpd")
+                    )
+                    ff_env_disabled = (os.environ.get("JPD_FFMPEG_PATH") or "").strip().lower() in (
+                        "none",
+                        "0",
+                        "false",
+                        "disabled",
+                    )
+                    if (
+                        ffmpeg_exe is None
+                        and needs_hd_mux
+                        and not ff_env_disabled
+                        and not os.environ.get("PYTEST_CURRENT_TEST")
+                    ):
+                        try:
+                            from jpd_core.ffmpeg_manager import download_lgpl_ffmpeg
+
+                            notice_cb(tr("notice_downloading_ffmpeg"))
+                            ffmpeg_exe = download_lgpl_ffmpeg(cancel_event=stop_event)
+                            notice_cb(tr("notice_ffmpeg_ready"))
+                        except InterruptedError:
+                            raise DownloadAborted("Download stopped by user")
+                        except Exception as ff_exc:
+                            logger.warning("On-demand FFmpeg download failed (%s); falling back to single-file MP4", ff_exc)
+                            ffmpeg_exe = None
                     fmt_opts = build_ytdlp_format_opts(ffmpeg_exe)
 
                     def _build_ydl_opts(*, continuedl_flag: bool, overwrites_flag: bool, strict_fragments: bool = False) -> dict:

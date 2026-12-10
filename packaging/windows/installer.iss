@@ -56,6 +56,7 @@ Name: "{autodesktop}\Just Press Download"; Filename: "{app}\JustPressDownload.ex
 
 [Run]
 Filename: "{app}\JustPressDownloadHost.exe"; Parameters: "{code:GetInstallerApplyParams}"; Flags: runhidden waituntilterminated; StatusMsg: "Applying initial settings and registering browser integration..."; Check: ShouldRunInitialApply
+Filename: "{app}\JustPressDownloadHost.exe"; Parameters: "{code:GetFFmpegDownloadParams}"; Flags: runhidden waituntilterminated; StatusMsg: "Downloading LGPL FFmpeg for 1080p/4K video support (one-time)..."; Check: ShouldDownloadFFmpegNow
 Filename: "{app}\JustPressDownload.exe"; Description: "{cm:LaunchProgram,Just Press Download}"; Flags: nowait postinstall skipifsilent
 Filename: "{app}\JustPressDownload.exe"; Flags: nowait postinstall; Check: IsAutoUpdate
 
@@ -84,6 +85,11 @@ var
   BrowserKeys: array[0..5] of String;
   BrowserLabels: array[0..5] of String;
 
+  FFmpegPage: TWizardPage;
+  FFmpegRadioPrimary: TNewRadioButton;
+  FFmpegRadioSecondary: TNewRadioButton;
+  DetectedFFmpegPath: String;
+
   BehaviorPage: TWizardPage;
   BehaviorCloseToTray: TNewCheckBox;
   BehaviorConfirmDelete: TNewCheckBox;
@@ -105,6 +111,84 @@ begin
     Result := AddBackslash(UserProf) + 'Downloads'
   else
     Result := ExpandConstant('{userdocs}');
+end;
+
+function DetectExistingFFmpeg(): String;
+var
+  ManagedExe, PathEnv, DirPart, Candidate, UserProf, WinDir: String;
+  SemiPos: Integer;
+begin
+  Result := '';
+
+  { 1. JPD managed per-user FFmpeg cache }
+  ManagedExe := ExpandConstant('{localappdata}\JustPressDownload\bin\ffmpeg.exe');
+  if FileExists(ManagedExe) then
+  begin
+    Result := ManagedExe;
+    Exit;
+  end;
+
+  { 2. Scan every folder in system/user PATH }
+  PathEnv := GetEnv('PATH');
+  while PathEnv <> '' do
+  begin
+    SemiPos := Pos(';', PathEnv);
+    if SemiPos > 0 then
+    begin
+      DirPart := Trim(Copy(PathEnv, 1, SemiPos - 1));
+      Delete(PathEnv, 1, SemiPos);
+    end
+    else
+    begin
+      DirPart := Trim(PathEnv);
+      PathEnv := '';
+    end;
+    if (Length(DirPart) >= 2) and (DirPart[1] = '"') and (DirPart[Length(DirPart)] = '"') then
+      DirPart := Copy(DirPart, 2, Length(DirPart) - 2);
+    if DirPart <> '' then
+    begin
+      Candidate := AddBackslash(DirPart) + 'ffmpeg.exe';
+      if FileExists(Candidate) then
+      begin
+        Result := Candidate;
+        Exit;
+      end;
+    end;
+  end;
+
+  { 3. Well-known Windows FFmpeg locations }
+  WinDir := ExpandConstant('{sys}\ffmpeg.exe');
+  if FileExists(WinDir) then begin Result := WinDir; Exit; end;
+  if FileExists('C:\ffmpeg\bin\ffmpeg.exe') then begin Result := 'C:\ffmpeg\bin\ffmpeg.exe'; Exit; end;
+  if FileExists('C:\Program Files\ffmpeg\bin\ffmpeg.exe') then begin Result := 'C:\Program Files\ffmpeg\bin\ffmpeg.exe'; Exit; end;
+  Candidate := ExpandConstant('{localappdata}\Microsoft\WinGet\Links\ffmpeg.exe');
+  if FileExists(Candidate) then begin Result := Candidate; Exit; end;
+  UserProf := GetEnv('USERPROFILE');
+  if UserProf <> '' then
+  begin
+    Candidate := AddBackslash(UserProf) + 'scoop\shims\ffmpeg.exe';
+    if FileExists(Candidate) then begin Result := Candidate; Exit; end;
+  end;
+  if FileExists('C:\ProgramData\chocolatey\bin\ffmpeg.exe') then begin Result := 'C:\ProgramData\chocolatey\bin\ffmpeg.exe'; Exit; end;
+end;
+
+procedure StopRunningJPD(const AppDir: String);
+var
+  HostExe: String;
+  ResultCode: Integer;
+begin
+  { 1. Politely request authenticated graceful quit via Host CLI so tray icon disappears cleanly }
+  if AppDir <> '' then
+  begin
+    HostExe := AddBackslash(AppDir) + 'JustPressDownloadHost.exe';
+    if FileExists(HostExe) then
+      Exec(HostExe, '--installer-quit-running', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  end;
+
+  { 2. Force-terminate any lingering GUI/host process so zero files in app/data dirs stay locked }
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM JustPressDownload.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM JustPressDownloadHost.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(450);
 end;
 
 function CreatePageSubCaption(Page: TWizardPage; const Text: String): TNewStaticText;
@@ -210,9 +294,68 @@ begin
   for I := 0 to 5 do
     BrowserChecks[I] := CreateNativeCheck(BrowserPage, BrowserLabels[I], RowTop + (I * RowStep), BrowserDefaults[I]);
 
-  { 4. Startup & Initial App Behavior (native Win32 checkboxes - DPI-safe) }
-  BehaviorPage := CreateCustomPage(
+  { 4. FFmpeg Setup for HD Video (YouTube 1080p/2K/4K) — auto-detects existing system FFmpeg! }
+  DetectedFFmpegPath := DetectExistingFFmpeg();
+  FFmpegPage := CreateCustomPage(
     BrowserPage.ID,
+    'HD Video Component (FFmpeg)',
+    'FFmpeg merges high-definition 1080p/2K/4K YouTube video and audio streams into MP4.'
+  );
+  if DetectedFFmpegPath <> '' then
+  begin
+    CreatePageSubCaption(
+      FFmpegPage,
+      'FFmpeg is already installed on this PC (' + DetectedFFmpegPath + '). Just Press Download will reuse it automatically without downloading twice.'
+    );
+    RowTop := ScaleY(48);
+    FFmpegRadioPrimary := CreateNativeRadio(
+      FFmpegPage,
+      'Use existing FFmpeg on this PC (Recommended — no extra download)',
+      RowTop,
+      True
+    );
+    FFmpegRadioSecondary := CreateNativeRadio(
+      FFmpegPage,
+      'Download JPD portable LGPL FFmpeg copy instead (~128 MB)',
+      RowTop + ScaleY(30),
+      False
+    );
+  end
+  else
+  begin
+    CreatePageSubCaption(
+      FFmpegPage,
+      'FFmpeg was not detected on this PC. Choose whether to download the official LGPL FFmpeg (~128 MB) now or later:'
+    );
+    RowTop := ScaleY(48);
+    FFmpegRadioPrimary := CreateNativeRadio(
+      FFmpegPage,
+      'Download & install FFmpeg now during setup (Recommended for 1080p/4K video)',
+      RowTop,
+      True
+    );
+    FFmpegRadioSecondary := CreateNativeRadio(
+      FFmpegPage,
+      'Skip for now (Download automatically on first HD video)',
+      RowTop + ScaleY(30),
+      False
+    );
+    with TNewStaticText.Create(FFmpegPage) do
+    begin
+      Parent := FFmpegPage.Surface;
+      Left := ScaleX(22);
+      Top := RowTop + ScaleY(58);
+      Width := FFmpegPage.SurfaceWidth - ScaleX(28);
+      AutoSize := False;
+      WordWrap := True;
+      Height := ScaleY(60);
+      Caption := 'Note: If you skip for now, your first HD video download (e.g. YouTube 1080p/4K) may take longer or require an internet connection because Just Press Download will download the FFmpeg dependency first.';
+    end;
+  end;
+
+  { 5. Startup & Initial App Behavior (native Win32 checkboxes - DPI-safe) }
+  BehaviorPage := CreateCustomPage(
+    FFmpegPage.ID,
     'Startup & Behavior',
     'Configure initial desktop behavior for Just Press Download.'
   );
@@ -326,6 +469,17 @@ begin
   S := S + Space + 'App language: ' + LangLabel + NewLine;
   S := S + Space + 'Download folder: ' + RemoveBackslashUnlessRoot(Trim(DlDirPage.Values[0])) + NewLine;
   S := S + Space + 'Browser integration: ' + GetSelectedBrowsersSummary() + NewLine;
+  if DetectedFFmpegPath <> '' then
+  begin
+    if FFmpegRadioSecondary.Checked then
+      S := S + Space + 'FFmpeg (HD video): Download JPD portable LGPL FFmpeg' + NewLine
+    else
+      S := S + Space + 'FFmpeg (HD video): Reuse existing (' + DetectedFFmpegPath + ')' + NewLine;
+  end
+  else if FFmpegRadioPrimary.Checked then
+    S := S + Space + 'FFmpeg (HD video): Download & install during setup' + NewLine
+  else
+    S := S + Space + 'FFmpeg (HD video): Skip for now (auto-download on first HD video)' + NewLine;
   if BehaviorDesktopIcon.Checked then
     S := S + Space + 'Desktop shortcut: Yes' + NewLine
   else
@@ -413,6 +567,38 @@ end;
 function ShouldRunInitialApply(): Boolean;
 begin
   Result := not IsAutoUpdate();
+end;
+
+function ShouldDownloadFFmpegNow(): Boolean;
+begin
+  if IsAutoUpdate() then
+  begin
+    Result := False;
+    Exit;
+  end;
+  if WizardSilent() then
+  begin
+    Result := HasCmdLineSwitch('/DOWNLOADFFMPEG');
+    Exit;
+  end;
+  if DetectedFFmpegPath <> '' then
+    Result := FFmpegRadioSecondary.Checked
+  else
+    Result := FFmpegRadioPrimary.Checked;
+end;
+
+function GetFFmpegDownloadParams(Param: String): String;
+begin
+  Result := '--installer-download-ffmpeg'
+    + ' --install-dir="' + RemoveBackslashUnlessRoot(ExpandConstant('{app}')) + '"';
+  if (DetectedFFmpegPath <> '') and FFmpegRadioSecondary.Checked then
+    Result := Result + ' --force=1';
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  StopRunningJPD(RemoveBackslashUnlessRoot(ExpandConstant('{app}')));
+  Result := '';
 end;
 
 function ShowCustomUninstallDialog(var RemoveUserData: Boolean): Boolean;
@@ -572,9 +758,12 @@ begin
   begin
     UninstallRemoveUserData := HasCmdLineSwitch('/REMOVEUSERDATA');
     Result := True;
-    Exit;
-  end;
-  Result := ShowCustomUninstallDialog(UninstallRemoveUserData);
+  end
+  else
+    Result := ShowCustomUninstallDialog(UninstallRemoveUserData);
+
+  if Result then
+    StopRunningJPD(RemoveBackslashUnlessRoot(ExpandConstant('{app}')));
 end;
 
 function GetInstallerUninstallParams(Param: String): String;
@@ -586,9 +775,15 @@ end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-  DataDir, AppDir: String;
+  DataDir, LegacyDir, AppDir: String;
+  TryIdx: Integer;
 begin
-  if CurUninstallStep = usPostUninstall then
+  if CurUninstallStep = usUninstall then
+  begin
+    { Belt-and-suspenders check before Inno removes files }
+    StopRunningJPD(RemoveBackslashUnlessRoot(ExpandConstant('{app}')));
+  end
+  else if CurUninstallStep = usPostUninstall then
   begin
     AppDir := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
     if DirExists(AppDir) then
@@ -603,13 +798,27 @@ begin
         DelTree(AppDir + '\extensions', True, True, True);
       if DirExists(AppDir + '\docs') then
         DelTree(AppDir + '\docs', True, True, True);
-      RemoveDir(AppDir);
+      for TryIdx := 1 to 3 do
+      begin
+        if RemoveDir(AppDir) or (not DirExists(AppDir)) then
+          Break;
+        Sleep(250);
+      end;
     end;
     if UninstallRemoveUserData then
     begin
       DataDir := ExpandConstant('{localappdata}\JustPressDownload');
-      if DirExists(DataDir) then
+      for TryIdx := 1 to 3 do
+      begin
+        if not DirExists(DataDir) then
+          Break;
         DelTree(DataDir, True, True, True);
+        if DirExists(DataDir) then
+          Sleep(250);
+      end;
+      LegacyDir := AddBackslash(GetEnv('USERPROFILE')) + '.idm_clone';
+      if (GetEnv('USERPROFILE') <> '') and DirExists(LegacyDir) then
+        DelTree(LegacyDir, True, True, True);
     end;
     if not UninstallWasVerySilent then
     begin
