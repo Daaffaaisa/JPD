@@ -330,10 +330,13 @@ def test_s5a_new_download_dialog_dropdown_escape_and_inline_rename(tmp_path: Pat
         assert dlg.name_var.get() == "archive"
         assert bool(dlg.top.winfo_exists()) is True
 
-        # Space toggles Remember checkbox
-        assert dlg.remember_var.get() is False
+        # Space toggles Remember checkbox (starts True because folder matches saved default)
+        assert dlg.remember_var.get() is True
         dlg.cb_remember._box.focus_set()
         _pump(root, 2)
+        dlg.cb_remember._box.event_generate("<space>")
+        _pump(root, 2)
+        assert dlg.remember_var.get() is False
         dlg.cb_remember._box.event_generate("<space>")
         _pump(root, 2)
         assert dlg.remember_var.get() is True

@@ -169,7 +169,8 @@ class DownloadInfoDialog:
         self.locked_ext = self._init_ext if self.extension_locked else ""
 
         downloads_dir = default_folder or os.path.join(os.path.expanduser("~"), "Downloads")
-        self.cat_folder = settings.get_category_path(self.category, default_base=downloads_dir)
+        self._default_base = downloads_dir
+        self.cat_folder = settings.get_category_path(self.category, default_base=self._default_base)
         self.output_path = os.path.join(self.cat_folder, f"{self._init_base}{self._init_ext}")
 
         self._timers: Optional[ModalAfterTracker] = None
@@ -456,7 +457,10 @@ class DownloadInfoDialog:
         )
 
         # 5. Single Remember Folder Checkbox + Inline Folder Preview
-        self.remember_var = tk.BooleanVar(master=self.top, value=False)
+        self.remember_var = tk.BooleanVar(
+            master=self.top,
+            value=self._is_saved_default_folder(self.cat_folder, self.category),
+        )
         self.cb_remember = GlassCheckBox(
             body_host,
             text=tr("dlg_info_remember", cat=current_display),
@@ -1140,11 +1144,23 @@ class DownloadInfoDialog:
         except Exception:
             pass
 
+    def _get_saved_default_folder(self, category: Optional[str] = None) -> str:
+        cat = category if category is not None else self.category
+        return settings.get_category_path(cat, default_base=getattr(self, "_default_base", None))
+
+    def _is_saved_default_folder(self, folder: str, category: Optional[str] = None) -> bool:
+        if not folder:
+            return False
+        saved = self._get_saved_default_folder(category)
+        if not saved:
+            return False
+        return os.path.normcase(os.path.abspath(folder)) == os.path.normcase(os.path.abspath(saved))
+
     def _on_cat_change(self, event=None):
         cat_disp = self.cat_var.get()
         self.category = get_canonical_category_key(cat_disp)
-        self.cat_folder = settings.get_category_path(self.category)
-        self.remember_var.set(False)
+        self.cat_folder = self._get_saved_default_folder(self.category)
+        self.remember_var.set(self._is_saved_default_folder(self.cat_folder, self.category))
         if hasattr(self, "cb_remember") and self.cb_remember:
             self.cb_remember.config(text=tr("dlg_info_remember", cat=cat_disp))
             self.cb_remember.set_suffix(self.cat_folder)
@@ -1172,6 +1188,7 @@ class DownloadInfoDialog:
         if chosen_dir:
             chosen_dir = os.path.abspath(chosen_dir)
             self.cat_folder = chosen_dir
+            self.remember_var.set(self._is_saved_default_folder(chosen_dir, self.category))
             if hasattr(self, "cb_remember") and self.cb_remember:
                 self.cb_remember.set_suffix(chosen_dir)
             if hasattr(self, "folder_var"):
@@ -1258,7 +1275,7 @@ class DownloadInfoDialog:
                 os.makedirs(target_dir, exist_ok=True)
             except Exception:
                 pass
-        if target_dir and self.remember_var.get():
+        if target_dir and self.remember_var.get() and not self._is_saved_default_folder(target_dir, final_cat):
             settings.set_category_path(final_cat, target_dir)
 
         self._stop_shimmer()

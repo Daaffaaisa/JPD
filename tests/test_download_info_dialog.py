@@ -69,7 +69,7 @@ def test_download_info_dialog_remember_category_path(tk_root):
     # Verify that the category path is now remembered in settings!
     assert settings.get_category_path("Video") == os.path.abspath(custom_dir)
 
-    # Next download dialog for 'Video' must automatically use this custom folder!
+    # Next download dialog for 'Video' must automatically use this custom folder with checkbox ON!
     dlg2 = DownloadInfoDialog(
         parent=tk_root,
         url="https://example.com/another_movie.mp4",
@@ -77,6 +77,7 @@ def test_download_info_dialog_remember_category_path(tk_root):
         category="Video",
     )
     assert os.path.dirname(dlg2.output_path) == os.path.abspath(custom_dir)
+    assert dlg2.remember_var.get() is True
     dlg2.top.destroy()
 
 
@@ -84,8 +85,9 @@ def test_download_info_dialog_browse_folder_button(tk_root, monkeypatch):
     from jpd_gui.settings import settings
     from tkinter import filedialog
 
+    saved_default = settings.get_category_path("Program")
     browsed_dir = os.path.join(os.path.expanduser("~"), "Downloads", "BrowsedFolderTest")
-    # Mock askdirectory to simulate user clicking [...] and picking a folder
+    # Mock askdirectory to simulate user clicking [...] and picking a different folder
     monkeypatch.setattr(filedialog, "askdirectory", lambda **kwargs: browsed_dir)
 
     dlg = DownloadInfoDialog(
@@ -95,17 +97,25 @@ def test_download_info_dialog_browse_folder_button(tk_root, monkeypatch):
         category="Program",
     )
 
-    # Click [...]
-    dlg._on_browse()
+    # Initially on the saved default folder -> checkbox starts CHECKED (True)
+    assert dlg.remember_var.get() is True
 
-    # Verify that Save to path_var displays full path in browsed_dir and checkbox stays UNCHECKED
-    # (changing folders must never auto-enable saving as the default category folder).
+    # Click [...] -> choose a different folder -> checkbox automatically turns OFF (False)
+    dlg._on_browse()
     assert os.path.dirname(dlg.path_var.get()) == os.path.abspath(browsed_dir)
     assert os.path.dirname(dlg.output_path) == os.path.abspath(browsed_dir)
     assert os.path.basename(dlg.output_path) == "browse_test.mp4"
     assert dlg.remember_var.get() is False
 
-    # User explicitly opts in to remember this folder as the default
+    # Browse back to the saved default folder -> checkbox turns ON (True) again
+    monkeypatch.setattr(filedialog, "askdirectory", lambda **kwargs: saved_default)
+    dlg._on_browse()
+    assert dlg.remember_var.get() is True
+
+    # Browse to browsed_dir again -> turns OFF; user explicitly checks it to make it the new default
+    monkeypatch.setattr(filedialog, "askdirectory", lambda **kwargs: browsed_dir)
+    dlg._on_browse()
+    assert dlg.remember_var.get() is False
     dlg.remember_var.set(True)
 
     # Start download
@@ -162,20 +172,23 @@ def test_uncheck_remember_path_does_not_save_to_settings(tk_root, monkeypatch):
         category="Umum",
     )
 
-    # User browses to temp_folder without touching the default-folder checkbox
+    # Starts on saved default path -> checkbox is ON
+    assert dlg.remember_var.get() is True
+
+    # User browses to temp_folder (differs from default) -> checkbox turns OFF automatically
     dlg._on_browse()
     assert os.path.dirname(dlg.path_var.get()) == os.path.abspath(temp_folder)
     assert os.path.dirname(dlg.output_path) == os.path.abspath(temp_folder)
     assert dlg.remember_var.get() is False
 
-    # User clicks Start Download (checkbox remains unchecked by default)
+    # User clicks Start Download without checking it
     dlg._on_start()
 
     # Verify that the category path was NOT remembered!
     assert settings.get_category_path("Umum") == initial_path
     assert settings.get_category_path("Umum") != os.path.abspath(temp_folder)
 
-    # Next download dialog for 'Umum' should still open in initial_path, NOT temp_folder!
+    # Next download dialog for 'Umum' should still open in initial_path with checkbox ON!
     dlg2 = DownloadInfoDialog(
         parent=tk_root,
         url="https://example.com/another_photo.jpg",
@@ -183,6 +196,7 @@ def test_uncheck_remember_path_does_not_save_to_settings(tk_root, monkeypatch):
         category="Umum",
     )
     assert os.path.dirname(dlg2.output_path) == initial_path
+    assert dlg2.remember_var.get() is True
     dlg2.top.destroy()
 
 
