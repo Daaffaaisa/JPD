@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Privacy Policy — Just Press Download (JPD)</title>
+  <meta name="description" content="Privacy Policy and local-only data flow table for Just Press Download and the JPD Integration Module browser extension." />
+  <meta name="theme-color" content="#0a0d14" />
+  <link rel="icon" type="image/png" href="./assets/icon-128.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="ambient-mesh" aria-hidden="true"></div>
+  <div class="grain-overlay" aria-hidden="true"></div>
+  <div class="page-curtain" aria-hidden="true"></div>
+
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a href="./index.html" class="brand">
+        <img src="./assets/icon-128.png" alt="Just Press Download icon" class="brand-icon" width="28" height="28" />
+        <span class="brand-name">Just Press Download</span>
+        <span class="brand-tag">MIT</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a href="./index.html#features" data-i18n="nav.features">Features</a>
+        <a href="./index.html#security" data-i18n="nav.security">Security</a>
+        <a href="./index.html#extensions" data-i18n="nav.extensions">Extensions</a>
+        <a href="./index.html#download" data-i18n="nav.install">Install</a>
+        <a href="./privacy.html" class="active" data-i18n="nav.privacy">Privacy</a>
+      </nav>
+
+      <div class="nav-actions">
+        <div class="lang-toggle" role="group" aria-label="Language">
+          <button type="button" class="lang-btn" data-lang="en" aria-pressed="true">EN</button>
+          <button type="button" class="lang-btn" data-lang="id" aria-pressed="false">ID</button>
+        </div>
+        <a href="./index.html" class="btn btn-secondary btn-sm reveal-back" data-i18n="priv.back">← Back to Home</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="section" style="padding-top:44px">
+    <div class="container">
+      <article class="glass-elevated prose-shell reveal-visual">
+        <div>
+          <div class="eyebrow-pill reveal-eyebrow">
+            <span class="dot-live" aria-hidden="true"></span>
+            <span data-i18n="priv.eyebrow">Privacy Policy · Effective 2026-12-03</span>
+          </div>
+          <h1 class="reveal-title" data-i18n="priv.title">Local-Only Processing. Zero External Servers.</h1>
+          <p class="reveal-lead" data-i18n="priv.lead">
+            Just Press Download (JPD) and the JPD Integration Module browser extension operate strictly on your own Windows computer. Zero bytes of browsing history, analytics, or credentials are sent to any developer or third-party server.
+          </p>
+        </div>
+
+        <section class="reveal-block">
+          <h2 data-i18n="priv.s1.title">1. Prominent Disclosure</h2>
+          <p style="margin-bottom:10px" data-i18n="priv.s1.p1">
+            When you download a supported file or click “Download with JPD”, the browser extension sends the download URL and minimal request metadata exclusively to the Just Press Download desktop app running on your own machine via 127.0.0.1 loopback IPC or Native Messaging stdio.
+          </p>
+          <p data-i18n="priv.s1.p2">
+            Session cookies are never read by default. Per-origin cookies are accessed only if you explicitly click “Include login for this site” in the popup and approve your browser’s native permission dialog for that single site—and can be revoked in one click.
+          </p>
+        </section>
+
+        <section class="reveal-block">
+          <h2 data-i18n="priv.s2.title">2. Data Flow Table</h2>
+          <div class="data-table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Data Element</th>
+                  <th>When Accessed</th>
+                  <th>Destination</th>
+                  <th>External Server</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td class="mono" style="color:var(--taste-ink)">url &amp; referer</td>
+                  <td>Only when an eligible download starts or you click “Download with JPD”</td>
+                  <td>Local JPD app (<code class="mono">127.0.0.1</code> / Native Messaging)</td>
+                  <td style="color:var(--ok);font-weight:600">0 bytes</td>
+                </tr>
+                <tr>
+                  <td class="mono" style="color:var(--taste-ink)">user_agent</td>
+                  <td>Sent alongside a queued task for origin server compatibility</td>
+                  <td>Local JPD app (<code class="mono">127.0.0.1</code>)</td>
+                  <td style="color:var(--ok);font-weight:600">0 bytes</td>
+                </tr>
+                <tr>
+                  <td class="mono" style="color:var(--taste-ink)">title &amp; file_size</td>
+                  <td>Provided by browser download metadata or active tab title</td>
+                  <td>Local JPD app (<code class="mono">127.0.0.1</code>)</td>
+                  <td style="color:var(--ok);font-weight:600">0 bytes</td>
+                </tr>
+                <tr>
+                  <td class="mono" style="color:var(--taste-ink)">cookie (optional)</td>
+                  <td>Disabled by default. Read only after explicit per-origin user opt-in</td>
+                  <td>Local JPD app (<code class="mono">127.0.0.1</code>)</td>
+                  <td style="color:var(--ok);font-weight:600">0 bytes</td>
+                </tr>
+                <tr>
+                  <td class="mono" style="color:var(--taste-ink)">Extension settings</td>
+                  <td>Language &amp; local site blacklist stored inside browser storage</td>
+                  <td>Stays in local browser profile</td>
+                  <td style="color:var(--ok);font-weight:600">0 bytes</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="reveal-block">
+          <h2 data-i18n="priv.s3.title">3. Local Security &amp; Data Deletion</h2>
+          <p style="margin-bottom:10px" data-i18n="priv.s3.p1">
+            Loopback requests to http://127.0.0.1:19900 reject cross-origin callers (no CORS wildcard, no PNA allowance) and require a per-installation HMAC token (X-JPD-Token) issued only over OS Native Messaging to allowlisted extension IDs. Logs and NTFS Zone.Identifier metadata strip query strings and tokens.
+          </p>
+          <p data-i18n="priv.s3.p2">
+            All settings, download history, and saved files live locally in %LOCALAPPDATA%\JustPressDownload and your chosen download folders. Uninstalling the extension and deleting that folder permanently removes all stored data.
+          </p>
+        </section>
+      </article>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span data-i18n="footer.license">Just Press Download · Released under the MIT License.</span>
+      <div class="footer-links">
+        <a href="./index.html" data-i18n="priv.back">← Back to Home</a>
+        <span class="footer-ipc"><span class="dot-live" aria-hidden="true"></span>IPC 127.0.0.1:19900 · Local-First</span>
+      </div>
+    </div>
+  </footer>
+
+  <script src="./app.js"></script>
+</body>
+</html>
