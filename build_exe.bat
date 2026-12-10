@@ -11,8 +11,12 @@ taskkill /F /IM "Just Press Download.exe" >nul 2>&1
 taskkill /F /IM "JustPressDownloadHost.exe" >nul 2>&1
 if exist "dist\*.exe" del /Q "dist\*.exe" >nul 2>&1
 
-set "PY_CMD=uv run python"
-if exist ".venv\Scripts\python.exe" set "PY_CMD=.venv\Scripts\python.exe"
+set "PY_CMD=python"
+if exist ".venv\Scripts\python.exe" (
+    set "PY_CMD=.venv\Scripts\python.exe"
+) else (
+    where python >nul 2>&1 || set "PY_CMD=uv run python"
+)
 
 "%PY_CMD%" -m PyInstaller -y --noupx --noconsole --onedir --manifest "packaging\windows\app.manifest" --version-file "packaging\windows\version_info.txt" --name "JustPressDownload" --icon "icon.ico" --add-data "icon.ico;." --add-data "icon.png;." --add-data "manifests\extension_allowlist.json;manifests" --paths "src" --hidden-import "PIL" --hidden-import "PIL.ImageTk" --hidden-import "requests" --hidden-import "yt_dlp" --hidden-import "pystray" --hidden-import "pystray._win32" --hidden-import "jpd_core.browser_ident" --hidden-import "jpd_core.extension_allowlist" --hidden-import "jpd_core.rules" --hidden-import "jpd_core.clipboard" --hidden-import "jpd_core.browser_registry" --hidden-import "jpd_core.updater" --hidden-import "jpd_core.ffmpeg_manager" main_app.py || goto :build_failed
 

@@ -652,8 +652,20 @@ def test_hostile_e_quirks_chunked_star_case_cd_and_gzip_stream(tmp_path):
         th.join(timeout=2.0)
 
 
-def test_s3b_stream_hd_real_ytdlp_local_progressive_and_hls_resume(tmp_path):
+def test_s3b_stream_hd_real_ytdlp_local_progressive_and_hls_resume(tmp_path, monkeypatch):
     """A.4 REAL un-stubbed yt-dlp Pause & Resume via JPDApp on local HTTP Range progressive MP4 and local HLS .m3u8 fragments."""
+    import shutil as _shutil
+
+    # This test serves synthetic random bytes for `.ts` segments to verify exact byte-count fragment
+    # concatenation on resume; disable FFmpeg discovery so yt-dlp does not invoke FFmpegFixupM3u8 on
+    # non-video random bytes when ffmpeg is installed on the host/CI runner.
+    monkeypatch.setenv("JPD_FFMPEG_PATH", "none")
+    _orig_which = _shutil.which
+    monkeypatch.setattr(
+        _shutil,
+        "which",
+        lambda cmd, *a, **kw: None if str(cmd or "").lower().startswith(("ffmpeg", "ffprobe", "avconv", "avprobe")) else _orig_which(cmd, *a, **kw),
+    )
     mp4_payload = (b"\x00\x00\x00\x20ftypisom" + os.urandom(128 * 1024) * 8)  # ~1 MiB valid binary payload
     mp4_sha = hashlib.sha256(mp4_payload).hexdigest()
     hls_segs = [os.urandom(96 * 1024) for _ in range(8)]

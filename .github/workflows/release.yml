@@ -59,9 +59,23 @@ jobs:
           Copy-Item -Force "README.md" $stage
           Compress-Archive -Path "$stage\*" -DestinationPath "release_artifacts\JustPressDownload-windows-x64-unsigned.zip" -Force
 
-      - name: Build Windows Per-User Installer (.exe via Inno Setup 6)
+      - name: Ensure Inno Setup 6.6+ & build Windows Per-User Installer (.exe)
         shell: pwsh
         run: |
+          $isccCmd = Get-Command iscc -ErrorAction SilentlyContinue
+          $needUpgrade = $true
+          if ($isccCmd) {
+            try {
+              $fv = [version](Get-Item $isccCmd.Source).VersionInfo.FileVersion
+              Write-Host "Found preinstalled Inno Setup ISCC $fv at $($isccCmd.Source)"
+              if ($fv -ge [version]"6.6.0") { $needUpgrade = $false }
+            } catch {}
+          }
+          if ($needUpgrade) {
+            Write-Host "Installing/upgrading Inno Setup 6.6+ via Chocolatey..."
+            choco upgrade innosetup -y --no-progress
+            $env:PATH = "C:\Program Files (x86)\Inno Setup 6;C:\Program Files\Inno Setup 6;$env:PATH"
+          }
           $ver = (Select-String -Path pyproject.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
           $stage = Join-Path $env:RUNNER_TEMP "JustPressDownload-windows-x64"
           $outDir = (Resolve-Path "release_artifacts").Path
@@ -94,4 +108,9 @@ jobs:
         run: |
           $tag = $env:GITHUB_REF_NAME
           $files = @(Get-ChildItem "release_artifacts\*" -Include "*.exe","*.zip","SHA256SUMS.txt" | ForEach-Object { $_.FullName })
-          gh release create $tag @files --title "Just Press Download $tag" --generate-notes --latest
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag @files --clobber
+          } else {
+            gh release create $tag @files --title "Just Press Download $tag" --generate-notes --latest
+          }
