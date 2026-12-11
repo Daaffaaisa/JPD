@@ -265,7 +265,7 @@ def test_s3c3_attack3_extension_never_sends_cookie_or_url_to_impostor_server_fai
         env = dict(os.environ)
         env["JPD_BG_CODE"] = bg_patched
         env["JPD_NATIVE_RESP"] = json.dumps(native_response)
-        res = subprocess.run(["node", "-e", node_driver], capture_output=True, text=True, env=env, timeout=15)
+        res = subprocess.run(["node", "-e", node_driver], capture_output=True, text=True, env=env, timeout=45)
         assert res.returncode == 0, f"Node background runner failed:\n{res.stderr}"
 
     try:

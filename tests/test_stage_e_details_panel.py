@@ -22,6 +22,8 @@ from jpd_scheduler.queue import TaskStatus
 
 
 def _create_app(geom: str = "1280x800+30+30", lang: str = "en", reduced_motion: bool = False):
+    from jpd_core.updater import APP_VERSION
+
     tmp_dir = tempfile.mkdtemp(prefix="jpd_stage_e_")
     settings.config_path = os.path.join(tmp_dir, "settings.json")
     settings.data = {
@@ -30,6 +32,9 @@ def _create_app(geom: str = "1280x800+30+30", lang: str = "en", reduced_motion: 
         "language": lang,
         "reduced_motion": reduced_motion,
         "opaque_mode": False,
+        "show_extension_guide_on_startup": False,
+        "last_seen_version": APP_VERSION,
+        "auto_update_enabled": False,
     }
     os.makedirs(settings.data["category_paths"]["General"], exist_ok=True)
     root = tk.Tk()

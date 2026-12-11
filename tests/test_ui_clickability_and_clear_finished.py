@@ -88,10 +88,18 @@ def real_mode_app(monkeypatch):
     monkeypatch.setattr(DownloadQueue, "load_from_file", lambda self, *a, **kw: None)
     monkeypatch.setattr(DownloadQueue, "save_to_file", lambda self, *a, **kw: None)
 
+    from jpd_core.updater import APP_VERSION
+
     orig_lang = settings.get_language()
     orig_confirm = settings.get_confirm_on_delete()
     orig_reduced = settings.data.get("reduced_motion", False)
+    orig_ext_guide = settings.data.get("show_extension_guide_on_startup", True)
+    orig_last_seen = settings.data.get("last_seen_version", "")
+    orig_auto_upd = settings.data.get("auto_update_enabled", True)
     settings.data["reduced_motion"] = False
+    settings.data["show_extension_guide_on_startup"] = False
+    settings.data["last_seen_version"] = APP_VERSION
+    settings.data["auto_update_enabled"] = False
 
     errors: list[tuple[str, str]] = []
     root = tk.Tk()
@@ -106,6 +114,9 @@ def real_mode_app(monkeypatch):
     settings.set_language(orig_lang)
     settings.set_confirm_on_delete(orig_confirm)
     settings.data["reduced_motion"] = orig_reduced
+    settings.data["show_extension_guide_on_startup"] = orig_ext_guide
+    settings.data["last_seen_version"] = orig_last_seen
+    settings.data["auto_update_enabled"] = orig_auto_upd
     try:
         app.server.stop()
     except Exception:
