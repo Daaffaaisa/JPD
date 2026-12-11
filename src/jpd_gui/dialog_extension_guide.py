@@ -32,6 +32,7 @@ from jpd_gui.theme import (
     bind_dark_titlebar_lifecycle,
     create_modern_button,
     dialog_font,
+    is_reduced_motion,
     scale_px,
     setup_global_ttk_theme,
 )
@@ -54,6 +55,201 @@ _BROWSER_COPY_URLS: dict[str, str] = {
     "chromium": "chrome://extensions",
     "firefox": "about:debugging#/runtime/this-firefox",
 }
+
+
+class AnimatedStepIndicator(tk.Canvas):
+    """4x-supersampled anti-aliased step indicator with smooth animated pill morph/slide between bullets."""
+
+    def __init__(
+        self,
+        parent: tk.Widget,
+        *,
+        total: int,
+        current: int = 0,
+        accent_rgb: tuple[int, int, int] = (56, 189, 248),
+        bg_hex: str = "#161d2e",
+        scale: float = 1.0,
+        on_select: Optional[Callable[[int], None]] = None,
+    ):
+        self._scale = max(0.75, float(scale or 1.0))
+        self._bg_hex = bg_hex
+        self._accent = accent_rgb
+        self._muted = (112, 128, 158)
+        self._on_select = on_select
+        self._total = max(1, int(total))
+        self._target_idx = max(0, min(self._total - 1, int(current)))
+        self._anim_from = float(self._target_idx)
+        self._anim_to = float(self._target_idx)
+        self._anim_t = 1.0
+        self._anim_after_id: Optional[str] = None
+        self._photo: Optional[ImageTk.PhotoImage] = None
+        self._hit_boxes: list[tuple[int, int]] = []
+
+        self._dot_d = max(7, scale_px(8, scale=self._scale))
+        self._pill_w = max(18, scale_px(24, scale=self._scale))
+        self._gap = max(5, scale_px(6, scale=self._scale))
+        self._pad_x = max(2, scale_px(2, scale=self._scale))
+        self._pad_y = max(2, scale_px(3, scale=self._scale))
+
+        w, h = self._compute_canvas_size()
+        super().__init__(
+            parent,
+            width=w,
+            height=h,
+            bg=bg_hex,
+            highlightthickness=0,
+            bd=0,
+            cursor="hand2",
+            takefocus=False,
+        )
+        self.bind("<Button-1>", self._on_click, add="+")
+        self._render_frame(self._anim_from, self._anim_to, 1.0)
+
+    def _compute_canvas_size(self) -> tuple[int, int]:
+        n = self._total
+        w = self._pad_x * 2 + self._pill_w + max(0, n - 1) * (self._dot_d + self._gap)
+        h = self._pad_y * 2 + self._dot_d
+        return w, h
+
+    def configure_steps(
+        self,
+        total: int,
+        current: int,
+        *,
+        accent_rgb: tuple[int, int, int],
+        animate: bool = True,
+    ) -> None:
+        new_total = max(1, int(total))
+        new_idx = max(0, min(new_total - 1, int(current)))
+        self._accent = accent_rgb
+
+        if new_total != self._total:
+            self._cancel_anim()
+            self._total = new_total
+            self._target_idx = new_idx
+            self._anim_from = float(new_idx)
+            self._anim_to = float(new_idx)
+            self._anim_t = 1.0
+            w, h = self._compute_canvas_size()
+            self.configure(width=w, height=h)
+            self._render_frame(self._anim_from, self._anim_to, 1.0)
+            return
+
+        if new_idx == self._target_idx and self._anim_t >= 1.0:
+            self._render_frame(float(new_idx), float(new_idx), 1.0)
+            return
+
+        prev_idx = self._target_idx
+        self._target_idx = new_idx
+        self._cancel_anim()
+
+        if not animate or is_reduced_motion():
+            self._anim_from = float(new_idx)
+            self._anim_to = float(new_idx)
+            self._anim_t = 1.0
+            self._render_frame(self._anim_from, self._anim_to, 1.0)
+            return
+
+        self._anim_from = float(prev_idx)
+        self._anim_to = float(new_idx)
+        self._anim_t = 0.0
+        self._step_anim()
+
+    def _cancel_anim(self) -> None:
+        if self._anim_after_id is not None:
+            try:
+                self.after_cancel(self._anim_after_id)
+            except Exception:
+                pass
+            self._anim_after_id = None
+
+    def _step_anim(self) -> None:
+        self._anim_after_id = None
+        try:
+            if not self.winfo_exists():
+                return
+        except Exception:
+            return
+        self._anim_t = min(1.0, self._anim_t + 0.085)  # ~12 frames * 16ms ~= 190-220ms
+        # Smooth ease-out cubic curve
+        eased = 1.0 - (1.0 - self._anim_t) ** 3
+        self._render_frame(self._anim_from, self._anim_to, eased)
+        if self._anim_t < 1.0:
+            try:
+                self._anim_after_id = self.after(16, self._step_anim)
+            except Exception:
+                self._anim_after_id = None
+
+    def _render_frame(self, from_idx: float, to_idx: float, progress: float) -> None:
+        from PIL import Image, ImageDraw
+
+        w, h = self._compute_canvas_size()
+        ss = 4
+        try:
+            rgb16 = self.winfo_rgb(self._bg_hex)
+            bg_rgba = (rgb16[0] >> 8, rgb16[1] >> 8, rgb16[2] >> 8, 255)
+        except Exception:
+            bg_rgba = (22, 29, 46, 255)
+
+        im = Image.new("RGBA", (w * ss, h * ss), bg_rgba)
+        draw = ImageDraw.Draw(im, "RGBA")
+
+        # Per-bullet weights: smoothly morph old active pill -> dot while growing new active pill
+        from_i = int(round(from_idx))
+        to_i = int(round(to_idx))
+        weights: list[float] = []
+        for i in range(self._total):
+            if from_i == to_i:
+                w_i = 1.0 if i == to_i else 0.0
+            elif i == from_i:
+                w_i = 1.0 - progress
+            elif i == to_i:
+                w_i = progress
+            else:
+                w_i = 0.0
+            weights.append(w_i)
+
+        # Normalize active extra width so total bar width stays rock-steady during slide
+        extra_total = float(self._pill_w - self._dot_d)
+        cur_x = float(self._pad_x)
+        y1 = float(self._pad_y)
+        y2 = float(self._pad_y + self._dot_d)
+        hit_boxes: list[tuple[int, int]] = []
+
+        for i in range(self._total):
+            wi = weights[i]
+            bw = float(self._dot_d) + extra_total * wi
+            r = int(round((self._dot_d * ss) / 2.0))
+            cr = int(round(self._muted[0] + (self._accent[0] - self._muted[0]) * wi))
+            cg = int(round(self._muted[1] + (self._accent[1] - self._muted[1]) * wi))
+            cb = int(round(self._muted[2] + (self._accent[2] - self._muted[2]) * wi))
+            alpha = int(round(165 + 90 * wi))
+            x1_hi = int(round(cur_x * ss))
+            x2_hi = int(round((cur_x + bw) * ss))
+            y1_hi = int(round(y1 * ss))
+            y2_hi = int(round(y2 * ss))
+            draw.rounded_rectangle((x1_hi, y1_hi, x2_hi, y2_hi), radius=r, fill=(cr, cg, cb, alpha))
+            hit_boxes.append((int(cur_x - self._gap * 0.5), int(cur_x + bw + self._gap * 0.5)))
+            cur_x += bw + self._gap
+
+        self._hit_boxes = hit_boxes
+        final_im = im.resize((w, h), Image.Resampling.LANCZOS)
+        self._photo = ImageTk.PhotoImage(final_im, master=self)
+        self.delete("all")
+        self.create_image(0, 0, image=self._photo, anchor=tk.NW)
+
+    def _on_click(self, event) -> None:
+        if not callable(self._on_select):
+            return
+        ex = int(getattr(event, "x", -1))
+        for idx, (x1, x2) in enumerate(self._hit_boxes):
+            if x1 <= ex <= x2:
+                self._on_select(idx)
+                return
+
+    def cleanup(self) -> None:
+        self._cancel_anim()
+        self._photo = None
 
 
 class ExtensionInstallGuideDialog:
@@ -98,7 +294,7 @@ class ExtensionInstallGuideDialog:
         bg = self._pal["modal"]
         card_bg = self._pal["card"]
         footer_bg = self._pal["footer"]
-        self._scale = get_dpi_scale(self.top)
+        self._scale = get_dpi_scale(self.parent or self.top)
         s = self._scale
 
         self.top.configure(bg=bg)
@@ -235,9 +431,16 @@ class ExtensionInstallGuideDialog:
         )
         self.lbl_step_counter.pack(side=tk.LEFT)
 
-        self._dots_frame = tk.Frame(step_meta_row, bg=card_bg)
-        self._dots_frame.pack(side=tk.RIGHT)
-        self._dot_widgets: list[tk.Canvas] = []
+        self.step_indicator = AnimatedStepIndicator(
+            step_meta_row,
+            total=len(_BROWSER_STEPS[self._active_browser]),
+            current=0,
+            accent_rgb=(56, 189, 248),
+            bg_hex=card_bg,
+            scale=s,
+            on_select=self.set_step,
+        )
+        self.step_indicator.pack(side=tk.RIGHT, anchor=tk.CENTER)
 
         self.lbl_step_title = tk.Label(
             self._step_card.body,
@@ -317,6 +520,7 @@ class ExtensionInstallGuideDialog:
                 variable=self.never_show_var,
                 command=self._on_never_show_toggled,
                 parent_bg=bg,
+                font=self._body_font,
             )
             self.cb_never_show.pack(fill=tk.X, padx=pad_x, pady=(0, scale_px(6, scale=s)))
 
@@ -401,8 +605,8 @@ class ExtensionInstallGuideDialog:
         )
         self.btn_close.pack(side=tk.RIGHT)
 
-        # Render initial step before measuring geometry
-        self._render_current_step()
+        # Render initial step before measuring geometry (no animation on initial open)
+        self._render_current_step(animate=False)
 
         self.top.protocol("WM_DELETE_WINDOW", self.close)
         try:
@@ -459,13 +663,15 @@ class ExtensionInstallGuideDialog:
         self._step_index = 0
         for bkey, btn in self._browser_tabs.items():
             btn.set_active(bkey == key)
-        self._render_current_step()
+        self._render_current_step(animate=False)
 
     def set_step(self, idx: int) -> None:
         steps = _BROWSER_STEPS[self._active_browser]
         clamped = max(0, min(len(steps) - 1, int(idx)))
+        if clamped == self._step_index and self._step_photo is not None:
+            return
         self._step_index = clamped
-        self._render_current_step()
+        self._render_current_step(animate=True)
 
     def prev_step(self) -> None:
         if self._step_index > 0:
@@ -476,39 +682,7 @@ class ExtensionInstallGuideDialog:
         if self._step_index < len(steps) - 1:
             self.set_step(self._step_index + 1)
 
-    def _rebuild_step_dots(self, total: int) -> None:
-        for w in self._dot_widgets:
-            try:
-                w.destroy()
-            except Exception:
-                pass
-        self._dot_widgets.clear()
-        s = self._scale
-        card_bg = self._pal["card"]
-        accent = "#fb923c" if self._active_browser == "firefox" else THEME["accent_primary"]
-        for idx in range(total):
-            is_cur = idx == self._step_index
-            dw = scale_px(20 if is_cur else 8, scale=s)
-            dh = scale_px(8, scale=s)
-            cv = tk.Canvas(
-                self._dots_frame,
-                width=dw,
-                height=dh,
-                bg=card_bg,
-                highlightthickness=0,
-                bd=0,
-                cursor="hand2",
-            )
-            cv.pack(side=tk.LEFT, padx=(scale_px(4, scale=s) if idx > 0 else 0, 0))
-            col = accent if is_cur else THEME["text_muted"]
-            cv.create_oval(0, 0, dh - 1, dh - 1, fill=col, outline=col)
-            if dw > dh:
-                cv.create_oval(dw - dh, 0, dw - 1, dh - 1, fill=col, outline=col)
-                cv.create_rectangle(dh // 2, 0, dw - dh // 2, dh - 1, fill=col, outline=col)
-            cv.bind("<Button-1>", lambda _e, i=idx: self.set_step(i))
-            self._dot_widgets.append(cv)
-
-    def _render_current_step(self) -> None:
+    def _render_current_step(self, *, animate: bool = False) -> None:
         steps = _BROWSER_STEPS[self._active_browser]
         total = len(steps)
         idx = max(0, min(total - 1, self._step_index))
@@ -516,13 +690,14 @@ class ExtensionInstallGuideDialog:
         title_key, desc_key = steps[idx]
 
         accent = "#fb923c" if self._active_browser == "firefox" else THEME["accent_primary"]
+        accent_rgb = (251, 146, 60) if self._active_browser == "firefox" else (56, 189, 248)
         self.lbl_step_counter.config(
             text=tr("ext_guide_step_counter", cur=idx + 1, total=total),
             fg=accent,
         )
         self.lbl_step_title.config(text=tr(title_key))
         self.lbl_step_desc.config(text=tr(desc_key))
-        self._rebuild_step_dots(total)
+        self.step_indicator.configure_steps(total, idx, accent_rgb=accent_rgb, animate=animate)
 
         self.btn_prev.config(state="normal" if idx > 0 else "disabled")
         self.btn_next.config(state="normal" if idx < total - 1 else "disabled")
@@ -534,6 +709,7 @@ class ExtensionInstallGuideDialog:
                 width=self._illus_w,
                 height=self._illus_h,
                 lang=self._current_lang(),
+                scale=self._scale,
             )
             self._step_photo = ImageTk.PhotoImage(pil_im, master=self.top)
             self.lbl_illustration.config(image=self._step_photo)
@@ -618,6 +794,10 @@ class ExtensionInstallGuideDialog:
                 self._on_never_show_toggled()
             except Exception:
                 pass
+        try:
+            self.step_indicator.cleanup()
+        except Exception:
+            pass
         try:
             self._timers.cancel_all()
         except Exception:

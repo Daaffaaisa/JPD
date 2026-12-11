@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import tkinter as tk
 import webbrowser
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 from jpd_core.release_notes import get_whats_new_content
 from jpd_core.updater import APP_VERSION
@@ -68,8 +68,9 @@ class WhatsNewDialog:
         bg = self._pal["modal"]
         card_bg = self._pal["card"]
         footer_bg = self._pal["footer"]
-        self._scale = get_dpi_scale(self.top)
+        self._scale = get_dpi_scale(self.parent or self.top)
         s = self._scale
+        self._dot_photos: list[Any] = []
 
         self.top.configure(bg=bg)
         self.top.title(self.content["title"])
@@ -152,7 +153,22 @@ class WhatsNewDialog:
             dot_sz = scale_px(8, scale=s)
             dot = tk.Canvas(row, width=dot_sz, height=dot_sz, bg=card_bg, highlightthickness=0, bd=0)
             dot.pack(side=tk.LEFT, anchor=tk.N, pady=(scale_px(5, scale=s), 0), padx=(0, scale_px(10, scale=s)))
-            dot.create_oval(0, 0, dot_sz - 1, dot_sz - 1, fill=THEME["accent_primary"], outline=THEME["accent_primary"])
+            try:
+                from PIL import Image, ImageDraw, ImageTk
+
+                ss = 4
+                rgb16 = dot.winfo_rgb(card_bg)
+                bg_rgba = (rgb16[0] >> 8, rgb16[1] >> 8, rgb16[2] >> 8, 255)
+                di = Image.new("RGBA", (dot_sz * ss, dot_sz * ss), bg_rgba)
+                ImageDraw.Draw(di, "RGBA").ellipse(
+                    (ss // 2, ss // 2, dot_sz * ss - ss // 2 - 1, dot_sz * ss - ss // 2 - 1),
+                    fill=(56, 189, 248, 255),
+                )
+                dph = ImageTk.PhotoImage(di.resize((dot_sz, dot_sz), Image.Resampling.LANCZOS), master=dot)
+                self._dot_photos.append(dph)
+                dot.create_image(0, 0, image=dph, anchor=tk.NW)
+            except Exception:
+                dot.create_oval(0, 0, dot_sz - 1, dot_sz - 1, fill=THEME["accent_primary"], outline=THEME["accent_primary"])
 
             col = tk.Frame(row, bg=card_bg)
             col.pack(side=tk.LEFT, fill=tk.X, expand=True)

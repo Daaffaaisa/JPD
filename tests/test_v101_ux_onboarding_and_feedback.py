@@ -62,15 +62,17 @@ def isolated_v101_app(tmp_path, monkeypatch):
 
 
 def test_extension_guide_illustrations_render_crisp_for_all_steps_and_langs():
-    for lang in ("id", "en"):
-        for step_idx in range(4):
-            im = render_extension_step_image("chromium", step_idx, width=480, height=200, lang=lang)
-            assert im.size == (480, 200)
-            assert len(im.getcolors(maxcolors=4096) or [1] * 25) > 20
-        for step_idx in range(3):
-            im = render_extension_step_image("firefox", step_idx, width=480, height=200, lang=lang)
-            assert im.size == (480, 200)
-            assert len(im.getcolors(maxcolors=4096) or [1] * 25) > 20
+    for scale in (1.0, 1.5, 2.0):
+        w, h = int(round(526 * scale)), int(round(214 * scale))
+        for lang in ("id", "en"):
+            for step_idx in range(4):
+                im = render_extension_step_image("chromium", step_idx, width=w, height=h, lang=lang, scale=scale)
+                assert im.size == (w, h)
+                assert len(im.getcolors(maxcolors=4096) or [1] * 25) > 20
+            for step_idx in range(3):
+                im = render_extension_step_image("firefox", step_idx, width=w, height=h, lang=lang, scale=scale)
+                assert im.size == (w, h)
+                assert len(im.getcolors(maxcolors=4096) or [1] * 25) > 20
 
 
 def test_visual_extension_guide_stepper_and_never_show_again_onboarding(isolated_v101_app):
@@ -93,15 +95,19 @@ def test_visual_extension_guide_stepper_and_never_show_again_onboarding(isolated
     assert "Langkah 1 dari 4" in guide.lbl_step_counter.cget("text")
     assert guide._step_photo is not None
 
-    # Navigate Chromium steps 1 -> 4
+    # Navigate Chromium steps 1 -> 4 (verifying animated pill indicator tracks step transitions cleanly)
     guide.next_step()
     assert "Langkah 2 dari 4" in guide.lbl_step_counter.cget("text")
+    assert guide.step_indicator._target_idx == 1
+    assert guide.step_indicator._photo is not None
     guide.next_step()
     guide.next_step()
     assert "Langkah 4 dari 4" in guide.lbl_step_counter.cget("text")
+    assert guide.step_indicator._target_idx == 3
     assert guide.btn_next.cget("state") == "disabled"
     guide.prev_step()
     assert "Langkah 3 dari 4" in guide.lbl_step_counter.cget("text")
+    assert guide.step_indicator._target_idx == 2
 
     # Switch to Firefox tab -> 3 steps
     guide.select_browser("firefox")

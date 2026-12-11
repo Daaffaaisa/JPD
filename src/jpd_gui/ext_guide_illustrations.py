@@ -1,433 +1,416 @@
-"""Procedural 2x-supersampled PIL visual illustrations for the Step-by-Step Extension Guide.
+"""Two-pass HD PIL visual illustrations for the Step-by-Step Extension Guide.
 
-Generates crisp, lightweight, DPI-aware, bilingual UI diagrams of browser setup steps
-(Chromium: Chrome/Edge/Brave/Opera & Firefox) without adding external binary image bloat.
+Rendering architecture for razor-sharp 1080p, 2K (150%), and 4K (200%) quality:
+- Pass 1 (4x SSAA Shapes): All curves, rounded cards, glowing callout rings, toggles,
+  arrows, folder icons, and numbered badge circles are drawn at 4x physical resolution
+  and downsampled with Lanczos to exact physical pixels `(width, height)`.
+- Pass 2 (Native 1:1 Text): All typography is drawn directly onto the final native
+  physical-pixel image using DPI-scaled FreeType sizes so text is never blurred by
+  resampling filters.
 """
 
 from __future__ import annotations
 
 import os
-from typing import Any, Optional
+from typing import Any
 
 from PIL import Image, ImageDraw, ImageFont
 
 
-def _load_font(size_px: int, bold: bool = False, mono: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+def _load_font(size_px: float, bold: bool = False, mono: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     win_fonts = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
     if mono:
         candidates = ("consolab.ttf" if bold else "consola.ttf", "lucon.ttf", "cour.ttf")
     elif bold:
-        candidates = ("segoeuib.ttf", "seguisb.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf")
+        candidates = ("seguisb.ttf", "segoeuib.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf")
     else:
         candidates = ("segoeui.ttf", "arial.ttf", "DejaVuSans.ttf")
+    px = max(9, int(round(size_px)))
     for fname in candidates:
         fp = os.path.join(win_fonts, fname)
         if os.path.isfile(fp):
             try:
-                return ImageFont.truetype(fp, size=max(8, int(size_px)))
+                return ImageFont.truetype(fp, size=px)
             except Exception:
                 pass
         try:
-            return ImageFont.truetype(fname, size=max(8, int(size_px)))
+            return ImageFont.truetype(fname, size=px)
         except Exception:
             pass
     return ImageFont.load_default()
 
 
+def _text_wh(font: Any, text: str) -> tuple[int, int]:
+    try:
+        bb = font.getbbox(text)
+        return max(1, int(bb[2] - bb[0])), max(1, int(bb[3] - bb[1]))
+    except Exception:
+        return (len(text) * 7, 12)
+
+
+def _draw_centered_text(draw: ImageDraw.ImageDraw, cx: float, cy: float, text: str, font: Any, fill: tuple[int, ...]) -> None:
+    bb = draw.textbbox((0, 0), text, font=font)
+    tw, th = bb[2] - bb[0], bb[3] - bb[1]
+    draw.text((round(cx - tw / 2 - bb[0]), round(cy - th / 2 - bb[1])), text, fill=fill, font=font)
+
+
+def _draw_left_vcenter_text(draw: ImageDraw.ImageDraw, x: float, cy: float, text: str, font: Any, fill: tuple[int, ...]) -> None:
+    bb = draw.textbbox((0, 0), text, font=font)
+    th = bb[3] - bb[1]
+    draw.text((round(x - bb[0]), round(cy - th / 2 - bb[1])), text, fill=fill, font=font)
+
+
 def _draw_glow_box(
     draw: ImageDraw.ImageDraw,
-    box: tuple[int, int, int, int],
-    radius: int,
+    box: tuple[float, float, float, float],
+    radius: float,
     *,
-    color: tuple[int, int, int] = (56, 189, 248),
-    ss: int = 2,
+    color: tuple[int, int, int],
+    u: float,
 ) -> None:
     x1, y1, x2, y2 = box
-    for expand, alpha in ((5 * ss, 45), (3 * ss, 95), (1 * ss, 200)):
+    for expand, alpha in ((4.5, 42), (2.5, 95), (1.0, 195)):
+        e = expand * u
         draw.rounded_rectangle(
-            (x1 - expand, y1 - expand, x2 + expand, y2 + expand),
-            radius=radius + expand,
+            (x1 - e, y1 - e, x2 + e, y2 + e),
+            radius=radius + e,
             outline=(*color, alpha),
-            width=max(1, ss),
+            width=max(1, int(round(u))),
         )
-    draw.rounded_rectangle(box, radius=radius, outline=(*color, 255), width=max(2, int(1.5 * ss)))
-
-
-def _draw_step_badge(
-    draw: ImageDraw.ImageDraw,
-    cx: int,
-    cy: int,
-    r: int,
-    label: str,
-    font: Any,
-    *,
-    bg: tuple[int, int, int, int] = (56, 189, 248, 255),
-    fg: tuple[int, int, int, int] = (10, 18, 34, 255),
-) -> None:
-    draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=bg, outline=(255, 255, 255, 190), width=max(1, r // 8))
-    bb = draw.textbbox((0, 0), label, font=font)
-    tw, th = bb[2] - bb[0], bb[3] - bb[1]
-    draw.text((cx - tw / 2 - bb[0], cy - th / 2 - bb[1]), label, fill=fg, font=font)
-
-
-def _draw_browser_shell(
-    draw: ImageDraw.ImageDraw,
-    w: int,
-    h: int,
-    url_text: str,
-    tab_title: str,
-    *,
-    ss: int,
-    highlight_url: bool = False,
-    highlight_puzzle: bool = False,
-    accent: tuple[int, int, int] = (56, 189, 248),
-) -> tuple[int, int, int, int]:
-    """Draws a sleek dark browser frame and returns the inner content rect `(x1, y1, x2, y2)`."""
-    pad = 12 * ss
-    bx1, by1, bx2, by2 = pad, pad, w - pad, h - pad
-    # Outer glass browser window
-    draw.rounded_rectangle(
-        (bx1, by1, bx2, by2),
-        radius=12 * ss,
-        fill=(18, 25, 42, 255),
-        outline=(110, 148, 200, 95),
-        width=max(1, ss),
-    )
-    # Top tab strip
-    tab_h = 26 * ss
-    draw.rounded_rectangle(
-        (bx1 + ss, by1 + ss, bx2 - ss, by1 + tab_h),
-        radius=11 * ss,
-        fill=(13, 19, 33, 255),
-    )
-    draw.rectangle((bx1 + ss, by1 + tab_h // 2, bx2 - ss, by1 + tab_h), fill=(13, 19, 33, 255))
-
-    # Window traffic dots (subtle)
-    for idx, col in enumerate(((248, 113, 113, 185), (251, 191, 36, 185), (52, 211, 153, 185))):
-        dx = bx1 + (14 + idx * 11) * ss
-        dy = by1 + tab_h // 2
-        dr = int(3.2 * ss)
-        draw.ellipse((dx - dr, dy - dr, dx + dr, dy + dr), fill=col)
-
-    # Active tab pill
-    f_tab = _load_font(10 * ss, bold=True)
-    tx1, ty1, tx2, ty2 = bx1 + 52 * ss, by1 + 5 * ss, bx1 + 190 * ss, by1 + tab_h
-    draw.rounded_rectangle((tx1, ty1, tx2, ty2 + 2 * ss), radius=7 * ss, fill=(24, 34, 56, 255))
-    draw.text((tx1 + 10 * ss, ty1 + 4 * ss), tab_title, fill=(226, 236, 250, 240), font=f_tab)
-
-    # Address bar strip
-    nav_y1 = by1 + tab_h
-    nav_h = 30 * ss
-    draw.rectangle((bx1 + ss, nav_y1, bx2 - ss, nav_y1 + nav_h), fill=(24, 34, 56, 255))
-    draw.line((bx1 + ss, nav_y1 + nav_h, bx2 - ss, nav_y1 + nav_h), fill=(110, 148, 200, 65), width=max(1, ss))
-
-    # URL pill
-    ux1 = bx1 + 18 * ss
-    uy1 = nav_y1 + 5 * ss
-    ux2 = bx2 - 58 * ss
-    uy2 = nav_y1 + nav_h - 5 * ss
-    draw.rounded_rectangle(
-        (ux1, uy1, ux2, uy2),
-        radius=9 * ss,
-        fill=(14, 21, 36, 255),
-        outline=(*accent, 210) if highlight_url else (120, 150, 195, 75),
-        width=max(1, ss),
-    )
-    f_url = _load_font(10.5 * ss, mono=True, bold=highlight_url)
-    draw.text(
-        (ux1 + 10 * ss, uy1 + 4 * ss),
-        url_text,
-        fill=(186, 230, 253, 255) if highlight_url else (175, 196, 224, 210),
-        font=f_url,
-    )
-    if highlight_url:
-        _draw_glow_box(draw, (ux1, uy1, ux2, uy2), radius=9 * ss, color=accent, ss=ss)
-
-    # Puzzle / extension icon on right of address bar
-    px1, py1, px2, py2 = bx2 - 44 * ss, nav_y1 + 6 * ss, bx2 - 22 * ss, nav_y1 + nav_h - 6 * ss
-    draw.rounded_rectangle(
-        (px1, py1, px2, py2),
-        radius=5 * ss,
-        fill=(38, 56, 88, 255) if highlight_puzzle else (30, 42, 68, 230),
-        outline=(*accent, 255) if highlight_puzzle else (130, 160, 205, 90),
-        width=max(1, ss),
-    )
-    # Mini puzzle/JPD glyph inside toolbar button
-    pcx, pcy = (px1 + px2) // 2, (py1 + py2) // 2
-    pr = 4 * ss
-    draw.rounded_rectangle((pcx - pr, pcy - pr, pcx + pr, pcy + pr), radius=2 * ss, fill=(*accent, 240))
-    if highlight_puzzle:
-        _draw_glow_box(draw, (px1, py1, px2, py2), radius=5 * ss, color=accent, ss=ss)
-
-    return (bx1 + 12 * ss, nav_y1 + nav_h + 10 * ss, bx2 - 12 * ss, by2 - 12 * ss)
+    draw.rounded_rectangle(box, radius=radius, outline=(*color, 255), width=max(2, int(round(1.5 * u))))
 
 
 def render_extension_step_image(
     browser: str,
     step_index: int,
     *,
-    width: int = 476,
-    height: int = 196,
+    width: int = 526,
+    height: int = 214,
     lang: str = "id",
+    scale: float = 1.0,
 ) -> Image.Image:
-    """Renders a 2x-supersampled PIL illustration for `(browser, step_index)`.
+    """Renders a razor-sharp two-pass (4x-SSAA shapes + native 1:1 text) step illustration."""
+    phys_w = max(240, int(round(width)))
+    phys_h = max(120, int(round(height)))
+    s = max(0.75, float(scale or 1.0))
+    # Derive effective layout scale from both explicit DPI scale and target pixel size
+    eff_s = max(s, phys_w / 526.0)
+    ss = 4
+    w_hi, h_hi = phys_w * ss, phys_h * ss
+    u = eff_s * ss  # 1 logical px in 4x supersampled space
 
-    `browser`: `'chromium'` (steps 0..3) or `'firefox'` (steps 0..2).
-    """
-    ss = 2
-    w, h = max(240, int(width)) * ss, max(120, int(height)) * ss
+    def sc(v: float) -> float:
+        return v * eff_s
+
+    def hi(v: float) -> float:
+        return v * ss
+
     is_id = str(lang or "").lower().startswith("id")
     is_ff = str(browser or "").lower() == "firefox"
-    accent = (251, 146, 60) if is_ff else (56, 189, 248)  # Firefox orange vs JPD cyan
+    accent = (251, 146, 60) if is_ff else (56, 189, 248)
+    badge_bg = (251, 146, 60, 255) if is_ff else (56, 189, 248, 255)
+    badge_fg = (12, 18, 34, 255)
 
-    im = Image.new("RGBA", (w, h), (13, 19, 32, 255))
-    draw = ImageDraw.Draw(im, "RGBA")
+    # Native 1:1 physical-pixel fonts (drawn AFTER downscaling so text has zero blur!)
+    f_tab = _load_font(11 * eff_s, bold=True)
+    f_url = _load_font(11.5 * eff_s, mono=True, bold=False)
+    f_url_bold = _load_font(11.5 * eff_s, mono=True, bold=True)
+    f_bold = _load_font(12 * eff_s, bold=True)
+    f_reg = _load_font(11 * eff_s)
+    f_small = _load_font(10.5 * eff_s)
+    f_mono = _load_font(11 * eff_s, mono=True)
+    f_badge = _load_font(11 * eff_s, bold=True)
 
-    # Subtle ambient top-left glow
-    draw.ellipse((-40 * ss, -60 * ss, 200 * ss, 130 * ss), fill=(*accent, 22))
-    draw.ellipse((w - 180 * ss, h - 120 * ss, w + 60 * ss, h + 60 * ss), fill=(99, 102, 241, 20))
+    # --- PASS 1: 4x SSAA Shapes Layer ---
+    im_hi = Image.new("RGBA", (w_hi, h_hi), (13, 19, 32, 255))
+    d_hi = ImageDraw.Draw(im_hi, "RGBA")
 
-    f_bold = _load_font(11.5 * ss, bold=True)
-    f_reg = _load_font(10.5 * ss)
-    f_small = _load_font(9.5 * ss)
-    f_mono = _load_font(10 * ss, mono=True)
-    f_badge = _load_font(10.5 * ss, bold=True)
+    # Subtle ambient glow orbs
+    d_hi.ellipse((-40 * u, -60 * u, 210 * u, 130 * u), fill=(*accent, 22))
+    d_hi.ellipse((w_hi - 190 * u, h_hi - 125 * u, w_hi + 60 * u, h_hi + 60 * u), fill=(99, 102, 241, 20))
+
+    # Browser frame geometry (in physical 1:1 coords, multiplied by ss for Pass 1)
+    pad = sc(12)
+    bx1, by1, bx2, by2 = pad, pad, phys_w - pad, phys_h - pad
+    tab_h = sc(26)
+    nav_y1 = by1 + tab_h
+    nav_h = sc(30)
+    cx1, cy1, cx2, cy2 = bx1 + sc(12), nav_y1 + nav_h + sc(10), bx2 - sc(12), by2 - sc(12)
+
+    # Browser window background
+    d_hi.rounded_rectangle(
+        (hi(bx1), hi(by1), hi(bx2), hi(by2)),
+        radius=12 * u,
+        fill=(18, 25, 42, 255),
+        outline=(110, 148, 200, 95),
+        width=max(2, int(round(u))),
+    )
+    # Top tab bar
+    d_hi.rounded_rectangle((hi(bx1) + u, hi(by1) + u, hi(bx2) - u, hi(by1 + tab_h)), radius=11 * u, fill=(13, 19, 33, 255))
+    d_hi.rectangle((hi(bx1) + u, hi(by1 + tab_h * 0.5), hi(bx2) - u, hi(by1 + tab_h)), fill=(13, 19, 33, 255))
+    for idx, col in enumerate(((248, 113, 113, 195), (251, 191, 36, 195), (52, 211, 153, 195))):
+        dx = hi(bx1 + sc(14 + idx * 11))
+        dy = hi(by1 + tab_h * 0.5)
+        dr = 3.3 * u
+        d_hi.ellipse((dx - dr, dy - dr, dx + dr, dy + dr), fill=col)
+
+    # Active tab pill
+    tx1, ty1, tx2, ty2 = bx1 + sc(52), by1 + sc(5), bx1 + sc(196), by1 + tab_h
+    d_hi.rounded_rectangle((hi(tx1), hi(ty1), hi(tx2), hi(ty2 + sc(2))), radius=7 * u, fill=(24, 34, 56, 255))
+
+    # Address bar
+    d_hi.rectangle((hi(bx1) + u, hi(nav_y1), hi(bx2) - u, hi(nav_y1 + nav_h)), fill=(24, 34, 56, 255))
+    d_hi.line((hi(bx1) + u, hi(nav_y1 + nav_h), hi(bx2) - u, hi(nav_y1 + nav_h)), fill=(110, 148, 200, 68), width=max(1, int(round(u))))
+
+    ux1, uy1, ux2, uy2 = bx1 + sc(18), nav_y1 + sc(5), bx2 - sc(58), nav_y1 + nav_h - sc(5)
+    highlight_url = (not is_ff and step_index == 0) or (is_ff and step_index == 0)
+    highlight_puzzle = (not is_ff and step_index >= 3)
+
+    d_hi.rounded_rectangle(
+        (hi(ux1), hi(uy1), hi(ux2), hi(uy2)),
+        radius=9 * u,
+        fill=(14, 21, 36, 255),
+        outline=(*accent, 215) if highlight_url else (120, 150, 195, 78),
+        width=max(2, int(round(u))),
+    )
+    if highlight_url:
+        _draw_glow_box(d_hi, (hi(ux1), hi(uy1), hi(ux2), hi(uy2)), radius=9 * u, color=accent, u=u)
+
+    # Puzzle button
+    px1, py1, px2, py2 = bx2 - sc(44), nav_y1 + sc(6), bx2 - sc(22), nav_y1 + nav_h - sc(6)
+    d_hi.rounded_rectangle(
+        (hi(px1), hi(py1), hi(px2), hi(py2)),
+        radius=5 * u,
+        fill=(38, 56, 88, 255) if highlight_puzzle else (30, 42, 68, 230),
+        outline=(*accent, 255) if highlight_puzzle else (130, 160, 205, 90),
+        width=max(2, int(round(u))),
+    )
+    pcx, pcy = hi((px1 + px2) * 0.5), hi((py1 + py2) * 0.5)
+    pr = 4 * u
+    d_hi.rounded_rectangle((pcx - pr, pcy - pr, pcx + pr, pcy + pr), radius=2 * u, fill=(*accent, 245))
+    if highlight_puzzle:
+        _draw_glow_box(d_hi, (hi(px1), hi(py1), hi(px2), hi(py2)), radius=5 * u, color=accent, u=u)
+
+    # Collect Pass 2 text draws as callables `(draw_phys) -> None`
+    text_ops: list[Any] = []
+
+    def add_badge(cx_p: float, cy_p: float, label: str) -> None:
+        r_hi = 11 * u
+        d_hi.ellipse(
+            (hi(cx_p) - r_hi, hi(cy_p) - r_hi, hi(cx_p) + r_hi, hi(cy_p) + r_hi),
+            fill=badge_bg,
+            outline=(255, 255, 255, 200),
+            width=max(2, int(round(1.2 * u))),
+        )
+        text_ops.append(lambda dp, _x=cx_p, _y=cy_p, _t=label: _draw_centered_text(dp, _x, _y, _t, f_badge, badge_fg))
+
+    # Browser header text (tab + URL)
+    tab_lbl = ("Firefox Debugging" if is_ff else ("YouTube" if step_index >= 3 else ("Ekstensi" if is_id else "Extensions")))
+    url_str = (
+        "about:debugging#/runtime/this-firefox"
+        if is_ff
+        else ("https://youtube.com/watch?v=..." if step_index >= 3 else "chrome://extensions")
+    )
+    text_ops.append(lambda dp: _draw_left_vcenter_text(dp, tx1 + sc(10), (ty1 + ty2) * 0.5, tab_lbl, f_tab, (228, 238, 252, 245)))
+    text_ops.append(
+        lambda dp: _draw_left_vcenter_text(
+            dp,
+            ux1 + sc(10),
+            (uy1 + uy2) * 0.5,
+            url_str,
+            f_url_bold if highlight_url else f_url,
+            (196, 234, 255, 255) if highlight_url else (178, 198, 226, 220),
+        )
+    )
 
     if not is_ff:
-        # CHROMIUM STEPS (0..3)
-        tab_lbl = "Ekstensi" if is_id else "Extensions"
+        page_lbl = "Ekstensi" if is_id else "Extensions"
         if step_index == 0:
-            cx1, cy1, cx2, cy2 = _draw_browser_shell(
-                draw, w, h, "chrome://extensions", tab_lbl, ss=ss, highlight_url=True, accent=accent
-            )
-            # Hint pills showing other Chromium addresses
-            y_mid = cy1 + 18 * ss
-            draw.text(
-                (cx1 + 8 * ss, y_mid),
-                "Atau ketik sesuai browser kamu:" if is_id else "Or type for your browser:",
-                fill=(165, 186, 214, 230),
-                font=f_reg,
-            )
+            y_mid = cy1 + sc(18)
+            hint_str = "Atau ketik sesuai browser kamu:" if is_id else "Or type for your browser:"
+            text_ops.append(lambda dp: _draw_left_vcenter_text(dp, cx1 + sc(8), y_mid, hint_str, f_reg, (172, 194, 222, 235)))
             urls = ("edge://extensions", "brave://extensions", "opera://extensions")
-            px = cx1 + 8 * ss
-            py = y_mid + 24 * ss
-            for u in urls:
-                bb = draw.textbbox((0, 0), u, font=f_mono)
-                pw = (bb[2] - bb[0]) + 18 * ss
-                draw.rounded_rectangle(
-                    (px, py, px + pw, py + 24 * ss),
-                    radius=8 * ss,
-                    fill=(28, 40, 66, 240),
-                    outline=(56, 189, 248, 110),
-                    width=max(1, ss),
+            px = cx1 + sc(8)
+            py = y_mid + sc(18)
+            pill_h = sc(26)
+            for u_txt in urls:
+                tw, _ = _text_wh(f_mono, u_txt)
+                pw = tw + sc(18)
+                d_hi.rounded_rectangle(
+                    (hi(px), hi(py), hi(px + pw), hi(py + pill_h)),
+                    radius=8 * u,
+                    fill=(28, 40, 66, 245),
+                    outline=(56, 189, 248, 125),
+                    width=max(2, int(round(u))),
                 )
-                draw.text((px + 9 * ss, py + 5 * ss), u, fill=(186, 230, 253, 255), font=f_mono)
-                px += pw + 8 * ss
-            _draw_step_badge(draw, cx2 - 22 * ss, cy1 + 4 * ss, 11 * ss, "1", f_badge)
+                text_ops.append(lambda dp, _x=px + sc(9), _y=py + pill_h * 0.5, _t=u_txt: _draw_left_vcenter_text(dp, _x, _y, _t, f_mono, (192, 232, 255, 255)))
+                px += pw + sc(8)
+            add_badge(cx2 - sc(20), cy1 + sc(14), "1")
 
         elif step_index == 1:
-            cx1, cy1, cx2, cy2 = _draw_browser_shell(
-                draw, w, h, "chrome://extensions", tab_lbl, ss=ss, accent=accent
-            )
-            # Extensions header bar inside page
-            hdr_y2 = cy1 + 36 * ss
-            draw.rounded_rectangle(
-                (cx1, cy1, cx2, hdr_y2),
-                radius=8 * ss,
+            hdr_y2 = cy1 + sc(38)
+            d_hi.rounded_rectangle(
+                (hi(cx1), hi(cy1), hi(cx2), hi(hdr_y2)),
+                radius=8 * u,
                 fill=(26, 36, 58, 255),
-                outline=(120, 150, 195, 65),
-                width=max(1, ss),
+                outline=(120, 150, 195, 68),
+                width=max(2, int(round(u))),
             )
-            draw.text((cx1 + 12 * ss, cy1 + 10 * ss), tab_lbl, fill=(235, 243, 255, 255), font=f_bold)
+            text_ops.append(lambda dp: _draw_left_vcenter_text(dp, cx1 + sc(12), (cy1 + hdr_y2) * 0.5, page_lbl, f_bold, (238, 245, 255, 255)))
 
-            # Right side: Developer mode label + ON toggle switch with glow
             dev_lbl = "Mode pengembang" if is_id else "Developer mode"
-            bb = draw.textbbox((0, 0), dev_lbl, font=f_bold)
-            dw = bb[2] - bb[0]
-            sw_x2 = cx2 - 12 * ss
-            sw_x1 = sw_x2 - 34 * ss
-            sw_y1 = cy1 + 9 * ss
-            sw_y2 = cy1 + 27 * ss
-            box_x1 = sw_x1 - dw - 16 * ss
-            _draw_glow_box(draw, (box_x1, cy1 + 4 * ss, sw_x2 + 6 * ss, hdr_y2 - 4 * ss), radius=8 * ss, color=accent, ss=ss)
-            draw.text((box_x1 + 8 * ss, cy1 + 10 * ss), dev_lbl, fill=(186, 230, 253, 255), font=f_bold)
-            draw.rounded_rectangle((sw_x1, sw_y1, sw_x2, sw_y2), radius=9 * ss, fill=(56, 189, 248, 255))
-            knob_r = 7 * ss
-            draw.ellipse((sw_x2 - 2 * ss - knob_r * 2, sw_y1 + 2 * ss, sw_x2 - 2 * ss, sw_y2 - 2 * ss), fill=(255, 255, 255, 255))
+            dw, _ = _text_wh(f_bold, dev_lbl)
+            sw_x2 = cx2 - sc(12)
+            sw_x1 = sw_x2 - sc(34)
+            sw_y1 = cy1 + sc(10)
+            sw_y2 = hdr_y2 - sc(10)
+            box_x1 = sw_x1 - dw - sc(16)
+            _draw_glow_box(d_hi, (hi(box_x1), hi(cy1 + sc(4)), hi(sw_x2 + sc(6)), hi(hdr_y2 - sc(4))), radius=8 * u, color=accent, u=u)
+            text_ops.append(lambda dp: _draw_left_vcenter_text(dp, box_x1 + sc(8), (cy1 + hdr_y2) * 0.5, dev_lbl, f_bold, (196, 234, 255, 255)))
 
-            # Subtle placeholder cards underneath
+            d_hi.rounded_rectangle((hi(sw_x1), hi(sw_y1), hi(sw_x2), hi(sw_y2)), radius=9 * u, fill=(56, 189, 248, 255))
+            knob_d = (sw_y2 - sw_y1) - sc(4)
+            d_hi.ellipse(
+                (hi(sw_x2 - sc(2) - knob_d), hi(sw_y1 + sc(2)), hi(sw_x2 - sc(2)), hi(sw_y2 - sc(2))),
+                fill=(255, 255, 255, 255),
+            )
             for ci in range(2):
-                kx1 = cx1 + ci * ((cx2 - cx1) // 2 + 6 * ss)
-                kx2 = kx1 + (cx2 - cx1) // 2 - 6 * ss
-                draw.rounded_rectangle(
-                    (kx1, hdr_y2 + 10 * ss, kx2, cy2),
-                    radius=8 * ss,
-                    fill=(20, 29, 48, 210),
-                    outline=(100, 130, 175, 50),
-                    width=max(1, ss),
+                kx1 = cx1 + ci * ((cx2 - cx1) * 0.5 + sc(6))
+                kx2 = kx1 + (cx2 - cx1) * 0.5 - sc(6)
+                d_hi.rounded_rectangle(
+                    (hi(kx1), hi(hdr_y2 + sc(10)), hi(kx2), hi(cy2)),
+                    radius=8 * u,
+                    fill=(20, 29, 48, 215),
+                    outline=(100, 130, 175, 52),
+                    width=max(2, int(round(u))),
                 )
-            _draw_step_badge(draw, box_x1 - 14 * ss, cy1 + 18 * ss, 11 * ss, "2", f_badge)
+            add_badge(box_x1 - sc(16), (cy1 + hdr_y2) * 0.5, "2")
 
         elif step_index == 2:
-            cx1, cy1, cx2, cy2 = _draw_browser_shell(
-                draw, w, h, "chrome://extensions", tab_lbl, ss=ss, accent=accent
-            )
-            # Top-left action button: Load unpacked
             btn_txt = "Muat yang belum dikemas" if is_id else "Load unpacked"
-            bb = draw.textbbox((0, 0), btn_txt, font=f_bold)
-            bw = (bb[2] - bb[0]) + 22 * ss
-            bx1, by1, bx2, by2 = cx1 + 4 * ss, cy1 + 2 * ss, cx1 + 4 * ss + bw, cy1 + 28 * ss
-            draw.rounded_rectangle((bx1, by1, bx2, by2), radius=7 * ss, fill=(32, 62, 98, 255))
-            draw.text((bx1 + 11 * ss, by1 + 6 * ss), btn_txt, fill=(224, 244, 255, 255), font=f_bold)
-            _draw_glow_box(draw, (bx1, by1, bx2, by2), radius=7 * ss, color=accent, ss=ss)
+            tw, _ = _text_wh(f_bold, btn_txt)
+            bw = tw + sc(22)
+            lbx1, lby1, lbx2, lby2 = cx1 + sc(4), cy1 + sc(2), cx1 + sc(4) + bw, cy1 + sc(30)
+            d_hi.rounded_rectangle((hi(lbx1), hi(lby1), hi(lbx2), hi(lby2)), radius=7 * u, fill=(32, 62, 98, 255))
+            _draw_glow_box(d_hi, (hi(lbx1), hi(lby1), hi(lbx2), hi(lby2)), radius=7 * u, color=accent, u=u)
+            text_ops.append(lambda dp: _draw_left_vcenter_text(dp, lbx1 + sc(11), (lby1 + lby2) * 0.5, btn_txt, f_bold, (232, 246, 255, 255)))
 
-            # Arrow down into mini folder picker card
-            ax = bx1 + 46 * ss
-            draw.line((ax, by2 + 4 * ss, ax, by2 + 16 * ss), fill=(*accent, 230), width=max(2, ss))
-            draw.polygon([(ax - 4 * ss, by2 + 13 * ss), (ax + 4 * ss, by2 + 13 * ss), (ax, by2 + 19 * ss)], fill=(*accent, 230))
+            ax = lbx1 + sc(46)
+            d_hi.line((hi(ax), hi(lby2 + sc(4)), hi(ax), hi(lby2 + sc(17))), fill=(*accent, 235), width=max(2, int(round(1.5 * u))))
+            d_hi.polygon(
+                [(hi(ax - sc(4)), hi(lby2 + sc(13))), (hi(ax + sc(4)), hi(lby2 + sc(13))), (hi(ax), hi(lby2 + sc(19)))],
+                fill=(*accent, 235),
+            )
 
-            # Folder selection card
-            fx1, fy1, fx2, fy2 = cx1 + 12 * ss, by2 + 22 * ss, cx2 - 12 * ss, cy2 - 2 * ss
-            draw.rounded_rectangle(
-                (fx1, fy1, fx2, fy2),
-                radius=9 * ss,
+            fx1, fy1, fx2, fy2 = cx1 + sc(10), lby2 + sc(22), cx2 - sc(10), cy2 - sc(2)
+            d_hi.rounded_rectangle(
+                (hi(fx1), hi(fy1), hi(fx2), hi(fy2)),
+                radius=9 * u,
                 fill=(22, 33, 55, 255),
-                outline=(56, 189, 248, 120),
-                width=max(1, ss),
+                outline=(56, 189, 248, 128),
+                width=max(2, int(round(u))),
             )
-            # Folder icon
-            icx1, icy1 = fx1 + 14 * ss, fy1 + 12 * ss
-            draw.rounded_rectangle((icx1, icy1 + 4 * ss, icx1 + 26 * ss, icy1 + 22 * ss), radius=3 * ss, fill=(250, 204, 21, 235))
-            draw.rounded_rectangle((icx1, icy1 + 1 * ss, icx1 + 12 * ss, icy1 + 7 * ss), radius=2 * ss, fill=(250, 204, 21, 235))
-            draw.text((icx1 + 36 * ss, icy1 + 2 * ss), "extensions \\ extension-chromium", fill=(235, 245, 255, 255), font=f_mono)
-            draw.text(
-                (icx1 + 36 * ss, icy1 + 19 * ss),
-                "Pilih folder ini lalu klik 'Select Folder'" if is_id else "Pick this folder and click 'Select Folder'",
-                fill=(155, 182, 214, 230),
-                font=f_small,
-            )
-            _draw_step_badge(draw, bx2 + 18 * ss, (by1 + by2) // 2, 11 * ss, "3", f_badge)
+            icx1, icy1 = fx1 + sc(14), (fy1 + fy2) * 0.5 - sc(11)
+            d_hi.rounded_rectangle((hi(icx1), hi(icy1 + sc(4)), hi(icx1 + sc(26)), hi(icy1 + sc(22))), radius=3 * u, fill=(250, 204, 21, 240))
+            d_hi.rounded_rectangle((hi(icx1), hi(icy1), hi(icx1 + sc(12)), hi(icy1 + sc(7))), radius=2 * u, fill=(250, 204, 21, 240))
+            sub_str = "Pilih folder ini lalu klik 'Select Folder'" if is_id else "Pick this folder and click 'Select Folder'"
+            text_ops.append(lambda dp: _draw_left_vcenter_text(dp, icx1 + sc(36), icy1 + sc(6), "extensions \\ extension-chromium", f_mono, (238, 246, 255, 255)))
+            text_ops.append(lambda dp: _draw_left_vcenter_text(dp, icx1 + sc(36), icy1 + sc(21), sub_str, f_small, (162, 188, 220, 235)))
+            add_badge(lbx2 + sc(18), (lby1 + lby2) * 0.5, "3")
 
         else:
-            # Step 3 (4th step): Pin JPD icon to toolbar
-            cx1, cy1, cx2, cy2 = _draw_browser_shell(
-                draw, w, h, "https://youtube.com/watch?v=...", "YouTube", ss=ss, highlight_puzzle=True, accent=accent
-            )
-            # Dropdown extensions menu under puzzle icon
-            mx2 = cx2 + 4 * ss
-            mx1 = mx2 - 245 * ss
-            my1 = cy1 - 2 * ss
-            my2 = cy2 - 4 * ss
-            draw.rounded_rectangle(
-                (mx1, my1, mx2, my2),
-                radius=10 * ss,
+            mx2 = cx2 + sc(4)
+            mx1 = mx2 - sc(258)
+            my1, my2 = cy1 - sc(2), cy2 - sc(4)
+            d_hi.rounded_rectangle(
+                (hi(mx1), hi(my1), hi(mx2), hi(my2)),
+                radius=10 * u,
                 fill=(24, 35, 58, 255),
-                outline=(120, 158, 210, 125),
-                width=max(1, ss),
+                outline=(120, 158, 210, 130),
+                width=max(2, int(round(u))),
             )
-            draw.text((mx1 + 12 * ss, my1 + 9 * ss), "Ekstensi" if is_id else "Extensions", fill=(165, 188, 216, 230), font=f_small)
-            # Row for Just Press Download
-            ry1, ry2 = my1 + 30 * ss, my1 + 64 * ss
-            draw.rounded_rectangle((mx1 + 8 * ss, ry1, mx2 - 8 * ss, ry2), radius=7 * ss, fill=(32, 52, 86, 255))
-            # JPD square badge
-            draw.rounded_rectangle((mx1 + 15 * ss, ry1 + 7 * ss, mx1 + 35 * ss, ry1 + 27 * ss), radius=5 * ss, fill=(56, 189, 248, 255))
-            draw.text((mx1 + 43 * ss, ry1 + 9 * ss), "Just Press Download", fill=(240, 247, 255, 255), font=f_bold)
-            # Pin pill on right with glow
-            pin_x2 = mx2 - 14 * ss
-            pin_x1 = pin_x2 - 44 * ss
-            pin_y1, pin_y2 = ry1 + 7 * ss, ry2 - 7 * ss
-            draw.rounded_rectangle((pin_x1, pin_y1, pin_x2, pin_y2), radius=6 * ss, fill=(56, 189, 248, 55))
-            _draw_glow_box(draw, (pin_x1, pin_y1, pin_x2, pin_y2), radius=6 * ss, color=accent, ss=ss)
-            draw.text((pin_x1 + 9 * ss, pin_y1 + 3 * ss), "PIN", fill=(186, 230, 253, 255), font=f_small)
-            draw.text(
-                (cx1 + 8 * ss, cy1 + 26 * ss),
-                "Siap dipakai!\nKlik ikon JPD kapan saja." if is_id else "Ready to use!\nClick JPD icon anytime.",
-                fill=(185, 210, 238, 230),
-                font=f_reg,
-            )
-            _draw_step_badge(draw, mx1 - 16 * ss, (ry1 + ry2) // 2, 11 * ss, "4", f_badge)
+            text_ops.append(lambda dp: _draw_left_vcenter_text(dp, mx1 + sc(12), my1 + sc(14), page_lbl, f_small, (168, 192, 220, 235)))
+            ry1, ry2 = my1 + sc(30), my1 + sc(66)
+            d_hi.rounded_rectangle((hi(mx1 + sc(8)), hi(ry1), hi(mx2 - sc(8)), hi(ry2)), radius=7 * u, fill=(32, 52, 86, 255))
+            d_hi.rounded_rectangle((hi(mx1 + sc(15)), hi(ry1 + sc(8)), hi(mx1 + sc(35)), hi(ry1 + sc(28))), radius=5 * u, fill=(56, 189, 248, 255))
+            text_ops.append(lambda dp: _draw_left_vcenter_text(dp, mx1 + sc(43), (ry1 + ry2) * 0.5, "Just Press Download", f_bold, (242, 248, 255, 255)))
+
+            pin_x2 = mx2 - sc(14)
+            pin_x1 = pin_x2 - sc(42)
+            pin_y1, pin_y2 = ry1 + sc(7), ry2 - sc(7)
+            d_hi.rounded_rectangle((hi(pin_x1), hi(pin_y1), hi(pin_x2), hi(pin_y2)), radius=6 * u, fill=(56, 189, 248, 58))
+            _draw_glow_box(d_hi, (hi(pin_x1), hi(pin_y1), hi(pin_x2), hi(pin_y2)), radius=6 * u, color=accent, u=u)
+            text_ops.append(lambda dp: _draw_centered_text(dp, (pin_x1 + pin_x2) * 0.5, (pin_y1 + pin_y2) * 0.5, "PIN", f_small, (196, 234, 255, 255)))
+
+            done1 = "Siap dipakai!" if is_id else "Ready to use!"
+            done2 = "Klik ikon JPD kapan saja." if is_id else "Click JPD icon anytime."
+            text_ops.append(lambda dp: _draw_left_vcenter_text(dp, cx1 + sc(8), cy1 + sc(34), done1, f_bold, (226, 240, 255, 245)))
+            text_ops.append(lambda dp: _draw_left_vcenter_text(dp, cx1 + sc(8), cy1 + sc(54), done2, f_small, (172, 198, 226, 235)))
+            add_badge(mx1 - sc(18), (ry1 + ry2) * 0.5, "4")
     else:
-        # FIREFOX STEPS (0..2)
-        tab_lbl = "Firefox Debugging"
         if step_index == 0:
-            cx1, cy1, cx2, cy2 = _draw_browser_shell(
-                draw, w, h, "about:debugging#/runtime/this-firefox", tab_lbl, ss=ss, highlight_url=True, accent=accent
+            d_hi.rounded_rectangle(
+                (hi(cx1 + sc(8)), hi(cy1 + sc(10)), hi(cx2 - sc(8)), hi(cy2 - sc(8))),
+                radius=9 * u,
+                fill=(22, 31, 50, 242),
+                outline=(251, 146, 60, 100),
+                width=max(2, int(round(u))),
             )
-            draw.rounded_rectangle(
-                (cx1 + 8 * ss, cy1 + 12 * ss, cx2 - 8 * ss, cy2 - 8 * ss),
-                radius=9 * ss,
-                fill=(22, 31, 50, 240),
-                outline=(251, 146, 60, 95),
-                width=max(1, ss),
-            )
-            draw.text(
-                (cx1 + 22 * ss, cy1 + 24 * ss),
-                "Buka tab baru di Firefox, lalu tempel alamat di atas." if is_id else "Open a new tab in Firefox and paste the address above.",
-                fill=(235, 242, 255, 245),
-                font=f_bold,
-            )
-            draw.text(
-                (cx1 + 22 * ss, cy1 + 48 * ss),
-                "Tips: Klik tombol 'Salin URL' di bawah biar tidak salah ketik." if is_id else "Tip: Use the 'Copy URL' button below to avoid typos.",
-                fill=(170, 192, 220, 220),
-                font=f_small,
-            )
-            _draw_step_badge(draw, cx2 - 22 * ss, cy1 + 4 * ss, 11 * ss, "1", f_badge, bg=(251, 146, 60, 255))
+            l1 = "Buka tab baru di Firefox, lalu tempel alamat di atas." if is_id else "Open a new tab in Firefox and paste the address above."
+            l2 = "Tips: Klik tombol 'Salin URL' di atas biar tidak salah ketik." if is_id else "Tip: Use 'Copy URL' above to avoid typos."
+            text_ops.append(lambda dp: _draw_left_vcenter_text(dp, cx1 + sc(22), cy1 + sc(34), l1, f_bold, (238, 244, 255, 250)))
+            text_ops.append(lambda dp: _draw_left_vcenter_text(dp, cx1 + sc(22), cy1 + sc(58), l2, f_small, (178, 198, 224, 230)))
+            add_badge(cx2 - sc(20), cy1 + sc(12), "1")
 
         elif step_index == 1:
-            cx1, cy1, cx2, cy2 = _draw_browser_shell(
-                draw, w, h, "about:debugging#/runtime/this-firefox", tab_lbl, ss=ss, accent=accent
-            )
-            # Left sidebar + main panel
-            sb_x2 = cx1 + 108 * ss
-            draw.rounded_rectangle((cx1, cy1, sb_x2, cy2), radius=8 * ss, fill=(19, 27, 45, 235))
-            draw.rounded_rectangle((cx1 + 6 * ss, cy1 + 12 * ss, sb_x2 - 6 * ss, cy1 + 36 * ss), radius=6 * ss, fill=(251, 146, 60, 45))
-            draw.text((cx1 + 14 * ss, cy1 + 18 * ss), "This Firefox", fill=(254, 215, 170, 255), font=f_small)
+            sb_x2 = cx1 + sc(108)
+            d_hi.rounded_rectangle((hi(cx1), hi(cy1), hi(sb_x2), hi(cy2)), radius=8 * u, fill=(19, 27, 45, 240))
+            d_hi.rounded_rectangle((hi(cx1 + sc(6)), hi(cy1 + sc(12)), hi(sb_x2 - sc(6)), hi(cy1 + sc(38))), radius=6 * u, fill=(251, 146, 60, 48))
+            text_ops.append(lambda dp: _draw_left_vcenter_text(dp, cx1 + sc(14), cy1 + sc(25), "This Firefox", f_small, (254, 215, 170, 255)))
 
-            # Main right area: Temporary Extensions card + highlighted button
-            mx1 = sb_x2 + 12 * ss
-            draw.rounded_rectangle(
-                (mx1, cy1, cx2, cy2),
-                radius=8 * ss,
+            mx1 = sb_x2 + sc(12)
+            d_hi.rounded_rectangle(
+                (hi(mx1), hi(cy1), hi(cx2), hi(cy2)),
+                radius=8 * u,
                 fill=(24, 34, 56, 255),
-                outline=(120, 150, 195, 70),
-                width=max(1, ss),
+                outline=(120, 150, 195, 72),
+                width=max(2, int(round(u))),
             )
-            draw.text((mx1 + 14 * ss, cy1 + 12 * ss), "Temporary Extensions", fill=(235, 243, 255, 255), font=f_bold)
+            text_ops.append(lambda dp: _draw_left_vcenter_text(dp, mx1 + sc(14), cy1 + sc(20), "Temporary Extensions", f_bold, (238, 245, 255, 255)))
             btn_lbl = "Load Temporary Add-on..."
-            bb = draw.textbbox((0, 0), btn_lbl, font=f_bold)
-            bw = (bb[2] - bb[0]) + 22 * ss
-            bx1, by1, bx2, by2 = mx1 + 14 * ss, cy1 + 42 * ss, mx1 + 14 * ss + bw, cy1 + 70 * ss
-            draw.rounded_rectangle((bx1, by1, bx2, by2), radius=7 * ss, fill=(84, 52, 32, 255))
-            draw.text((bx1 + 11 * ss, by1 + 7 * ss), btn_lbl, fill=(255, 237, 213, 255), font=f_bold)
-            _draw_glow_box(draw, (bx1, by1, bx2, by2), radius=7 * ss, color=accent, ss=ss)
-            _draw_step_badge(draw, bx2 + 18 * ss, (by1 + by2) // 2, 11 * ss, "2", f_badge, bg=(251, 146, 60, 255))
+            tw, _ = _text_wh(f_bold, btn_lbl)
+            bw = tw + sc(22)
+            fbx1, fby1, fbx2, fby2 = mx1 + sc(14), cy1 + sc(42), mx1 + sc(14) + bw, cy1 + sc(72)
+            d_hi.rounded_rectangle((hi(fbx1), hi(fby1), hi(fbx2), hi(fby2)), radius=7 * u, fill=(84, 52, 32, 255))
+            _draw_glow_box(d_hi, (hi(fbx1), hi(fby1), hi(fbx2), hi(fby2)), radius=7 * u, color=accent, u=u)
+            text_ops.append(lambda dp: _draw_left_vcenter_text(dp, fbx1 + sc(11), (fby1 + fby2) * 0.5, btn_lbl, f_bold, (255, 240, 218, 255)))
+            add_badge(fbx2 + sc(18), (fby1 + fby2) * 0.5, "2")
 
         else:
-            cx1, cy1, cx2, cy2 = _draw_browser_shell(
-                draw, w, h, "about:debugging#/runtime/this-firefox", tab_lbl, ss=ss, accent=accent
-            )
-            # File picker mockup highlighting manifest.json
-            fx1, fy1, fx2, fy2 = cx1 + 16 * ss, cy1 + 6 * ss, cx2 - 16 * ss, cy2 - 4 * ss
-            draw.rounded_rectangle(
-                (fx1, fy1, fx2, fy2),
-                radius=10 * ss,
+            fx1, fy1, fx2, fy2 = cx1 + sc(14), cy1 + sc(6), cx2 - sc(14), cy2 - sc(4)
+            d_hi.rounded_rectangle(
+                (hi(fx1), hi(fy1), hi(fx2), hi(fy2)),
+                radius=10 * u,
                 fill=(22, 32, 54, 255),
-                outline=(251, 146, 60, 130),
-                width=max(1, ss),
+                outline=(251, 146, 60, 135),
+                width=max(2, int(round(u))),
             )
-            draw.text((fx1 + 14 * ss, fy1 + 10 * ss), "extensions \\ extension-firefox", fill=(175, 198, 226, 235), font=f_mono)
-            # Highlighted file row: manifest.json
-            ry1, ry2 = fy1 + 34 * ss, fy1 + 66 * ss
-            draw.rounded_rectangle((fx1 + 12 * ss, ry1, fx2 - 12 * ss, ry2), radius=7 * ss, fill=(76, 48, 30, 235))
-            _draw_glow_box(draw, (fx1 + 12 * ss, ry1, fx2 - 12 * ss, ry2), radius=7 * ss, color=accent, ss=ss)
-            draw.text((fx1 + 24 * ss, ry1 + 9 * ss), "manifest.json", fill=(255, 243, 226, 255), font=f_mono)
-            draw.text(
-                (fx2 - 120 * ss, ry1 + 10 * ss),
-                "Klik -> Open" if is_id else "Select -> Open",
-                fill=(254, 215, 170, 255),
-                font=f_small,
-            )
-            _draw_step_badge(draw, fx2 - 8 * ss, fy1 + 10 * ss, 11 * ss, "3", f_badge, bg=(251, 146, 60, 255))
+            text_ops.append(lambda dp: _draw_left_vcenter_text(dp, fx1 + sc(14), fy1 + sc(18), "extensions \\ extension-firefox", f_mono, (182, 204, 232, 240)))
+            ry1, ry2 = fy1 + sc(36), fy1 + sc(70)
+            d_hi.rounded_rectangle((hi(fx1 + sc(12)), hi(ry1), hi(fx2 - sc(12)), hi(ry2)), radius=7 * u, fill=(76, 48, 30, 240))
+            _draw_glow_box(d_hi, (hi(fx1 + sc(12)), hi(ry1), hi(fx2 - sc(12)), hi(ry2)), radius=7 * u, color=accent, u=u)
+            text_ops.append(lambda dp: _draw_left_vcenter_text(dp, fx1 + sc(24), (ry1 + ry2) * 0.5, "manifest.json", f_mono, (255, 245, 230, 255)))
+            sel_txt = "Klik -> Open" if is_id else "Select -> Open"
+            tw_s, _ = _text_wh(f_small, sel_txt)
+            text_ops.append(lambda dp: _draw_left_vcenter_text(dp, fx2 - sc(22) - tw_s, (ry1 + ry2) * 0.5, sel_txt, f_small, (254, 215, 170, 255)))
+            add_badge(fx2 - sc(10), fy1 + sc(10), "3")
 
-    return im.resize((w // ss, h // ss), Image.Resampling.LANCZOS)
+    # Downsample 4x SSAA shapes to exact physical pixel grid
+    im_phys = im_hi.resize((phys_w, phys_h), Image.Resampling.LANCZOS)
+
+    # --- PASS 2: Draw ALL Typography Crisp at Exact 1:1 Physical Pixels ---
+    d_phys = ImageDraw.Draw(im_phys, "RGBA")
+    for op in text_ops:
+        op(d_phys)
+
+    return im_phys

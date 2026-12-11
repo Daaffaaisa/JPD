@@ -99,7 +99,7 @@ class FeedbackDialog:
         bg = self._pal["modal"]
         card_bg = self._pal["card"]
         footer_bg = self._pal["footer"]
-        self._scale = get_dpi_scale(self.top)
+        self._scale = get_dpi_scale(self.parent or self.top)
         s = self._scale
 
         self.top.configure(bg=bg)

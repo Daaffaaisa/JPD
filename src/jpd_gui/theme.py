@@ -153,14 +153,28 @@ def is_opaque_mode() -> bool:
 
 
 def get_window_dpi(window: Any = None) -> int:
-    """Returns the effective DPI for the window on Windows (e.g. 96=100%, 120=125%, 144=150%)."""
+    """Returns the effective DPI for the window on Windows (e.g. 96=100%, 120=125%, 144=150%, 192=200%)."""
     if sys.platform == "win32":
         try:
             import ctypes
             user32 = ctypes.windll.user32
+            target = window
+            if target is not None and hasattr(target, "winfo_toplevel"):
+                try:
+                    top = target.winfo_toplevel()
+                    # Unmapped/withdrawn Toplevels haven't been placed on their target monitor yet;
+                    # inherit DPI from their mapped parent monitor so 2K/4K popups render razor-sharp.
+                    if top is not None and not top.winfo_ismapped():
+                        master = getattr(top, "master", None)
+                        if master is not None and hasattr(master, "winfo_toplevel"):
+                            parent_top = master.winfo_toplevel()
+                            if parent_top is not None and parent_top is not top and parent_top.winfo_ismapped():
+                                target = parent_top
+                except Exception:
+                    pass
             hwnd = 0
-            if window and hasattr(window, "winfo_id"):
-                raw_hwnd = window.winfo_id()
+            if target and hasattr(target, "winfo_id"):
+                raw_hwnd = target.winfo_id()
                 if isinstance(raw_hwnd, int) and raw_hwnd > 0:
                     hwnd = raw_hwnd
             if hwnd > 0 and hasattr(user32, "GetDpiForWindow"):
@@ -745,22 +759,22 @@ class Tooltip:
             pass
         tw.configure(bg=THEME["border"])
 
+        try:
+            s = get_window_dpi(self.widget) / 96.0
+        except Exception:
+            s = 1.0
         lbl_kw: dict[str, Any] = {
             "text": self.text,
             "background": THEME["surface"],
             "foreground": THEME["text_primary"],
-            "font": FONT_SMALL,
-            "padx": 10,
-            "pady": 6,
+            "font": dialog_font(12, scale=s),
+            "padx": scale_px(10, scale=s),
+            "pady": scale_px(6, scale=s),
             "relief": tk.FLAT,
             "justify": tk.LEFT,
             "anchor": tk.W,
         }
         if self.wraplength and self.wraplength > 0:
-            try:
-                s = get_window_dpi(self.widget) / 96.0
-            except Exception:
-                s = 1.0
             lbl_kw["wraplength"] = max(180, int(round(self.wraplength * s)))
 
         lbl = tk.Label(tw, **lbl_kw)
