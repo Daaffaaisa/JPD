@@ -1,7 +1,7 @@
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(1, 0, 0, 0),
-    prodvers=(1, 0, 0, 0),
+    filevers=(1, 0, 1, 0),
+    prodvers=(1, 0, 1, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -17,12 +17,12 @@ VSVersionInfo(
           [
             StringStruct(u'CompanyName', u'Just Press Download'),
             StringStruct(u'FileDescription', u'Just Press Download - Download Manager'),
-            StringStruct(u'FileVersion', u'1.0.0.0'),
+            StringStruct(u'FileVersion', u'1.0.1.0'),
             StringStruct(u'InternalName', u'JustPressDownload'),
             StringStruct(u'LegalCopyright', u'Copyright (c) 2026 Daaffaaisa'),
             StringStruct(u'OriginalFilename', u'JustPressDownload.exe'),
             StringStruct(u'ProductName', u'Just Press Download'),
-            StringStruct(u'ProductVersion', u'1.0.0.0'),
+            StringStruct(u'ProductVersion', u'1.0.1.0'),
           ]
         )
       ]

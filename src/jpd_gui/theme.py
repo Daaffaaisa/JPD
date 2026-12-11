@@ -683,12 +683,13 @@ def apply_theme_to_toplevel(top: tk.Toplevel, width: int, height: int, title: st
 
 
 class Tooltip:
-    """Lightweight tooltip appearing on hover after a delay (400ms)."""
+    """Lightweight tooltip appearing on hover after a delay, with optional wrapping and screen clamping."""
 
-    def __init__(self, widget: tk.Widget, text: str, delay: int = 400):
+    def __init__(self, widget: tk.Widget, text: str, delay: int = 400, wraplength: int = 320):
         self.widget = widget
         self.text = text
         self.delay = delay
+        self.wraplength = wraplength
         self.tip_window: Optional[tk.Toplevel] = None
         self.id_after: Optional[str] = None
         setattr(widget, "tooltip_obj", self)
@@ -727,27 +728,57 @@ class Tooltip:
         if self.tip_window or not self.text:
             return
         try:
-            x = self.widget.winfo_rootx() + (self.widget.winfo_width() // 2)
-            y = self.widget.winfo_rooty() + self.widget.winfo_height() + 6
+            wx = self.widget.winfo_rootx()
+            wy = self.widget.winfo_rooty()
+            ww = self.widget.winfo_width()
+            wh = self.widget.winfo_height()
+            x = wx + (ww // 2)
+            y = wy + wh + 6
         except Exception:
             return
 
         self.tip_window = tw = tk.Toplevel(self.widget)
         tw.wm_overrideredirect(True)
-        tw.wm_geometry(f"+{x}+{y}")
+        try:
+            tw.attributes("-topmost", True)
+        except Exception:
+            pass
         tw.configure(bg=THEME["border"])
 
-        lbl = tk.Label(
-            tw,
-            text=self.text,
-            background=THEME["surface"],
-            foreground=THEME["text_primary"],
-            font=FONT_SMALL,
-            padx=8,
-            pady=3,
-            relief=tk.FLAT,
-        )
+        lbl_kw: dict[str, Any] = {
+            "text": self.text,
+            "background": THEME["surface"],
+            "foreground": THEME["text_primary"],
+            "font": FONT_SMALL,
+            "padx": 10,
+            "pady": 6,
+            "relief": tk.FLAT,
+            "justify": tk.LEFT,
+            "anchor": tk.W,
+        }
+        if self.wraplength and self.wraplength > 0:
+            try:
+                s = get_window_dpi(self.widget) / 96.0
+            except Exception:
+                s = 1.0
+            lbl_kw["wraplength"] = max(180, int(round(self.wraplength * s)))
+
+        lbl = tk.Label(tw, **lbl_kw)
         lbl.pack(padx=1, pady=1)
+
+        try:
+            tw.update_idletasks()
+            tip_w = tw.winfo_reqwidth()
+            tip_h = tw.winfo_reqheight()
+            scr_w = tw.winfo_screenwidth()
+            scr_h = tw.winfo_screenheight()
+            if x + tip_w > scr_w - 10:
+                x = max(10, scr_w - tip_w - 10)
+            if y + tip_h > scr_h - 10:
+                y = max(10, wy - tip_h - 6)
+        except Exception:
+            pass
+        tw.wm_geometry(f"+{int(x)}+{int(y)}")
 
     def _hide(self):
         if self.tip_window:

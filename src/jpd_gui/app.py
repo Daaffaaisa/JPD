@@ -509,6 +509,11 @@ class JPDApp(_ClipboardTrayMixin, _UiActionsMixin, _SchedulerWorkerMixin, _Resiz
                     self.root.after(8000, self._schedule_background_update_check)
             except Exception:
                 pass
+            if not (is_autostart or is_incoming or self.settings.get_start_minimized()):
+                try:
+                    self.root.after(450, self._maybe_show_startup_onboarding)
+                except Exception:
+                    pass
 
 
     def _schedule_tick_ui(self, delay_ms: int = 1000):

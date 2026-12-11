@@ -186,6 +186,14 @@ def apply_installer_settings(
     else:
         sm = SettingsManager()
 
+    # Fresh installation via installer -> mark so first launch opens the visual Extension Guide popup
+    if not getattr(sm, "had_existing_config_on_load", False):
+        sm.update_fields(
+            fresh_installer_setup=True,
+            show_extension_guide_on_startup=True,
+            last_seen_version="",
+        )
+
     if lang in ("id", "en"):
         sm.set_language(lang)
 

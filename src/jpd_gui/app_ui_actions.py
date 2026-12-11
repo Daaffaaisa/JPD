@@ -1337,6 +1337,8 @@ class _UiActionsMixin:
             on_save_callback=self._on_options_saved,
             ipc_server=getattr(self, "server", None),
             on_open_extension_guide=lambda parent_win=None: self.open_extension_install_docs(parent=parent_win),
+            on_open_feedback=lambda parent_win=None: self.open_feedback_dialog(parent=parent_win),
+            on_open_whats_new=lambda parent_win=None: self.open_whats_new_dialog(parent=parent_win),
             on_install_update=self._install_update_from_result,
         )
         self._options_dialog = dlg
@@ -1886,8 +1888,13 @@ class _UiActionsMixin:
                 return cand
         return None
 
-    def open_extension_install_docs(self, parent: Optional[tk.Misc] = None) -> bool:
-        """Opens the in-app Liquid Glass browser extension installation guide popup."""
+    def open_extension_install_docs(
+        self,
+        parent: Optional[tk.Misc] = None,
+        *,
+        show_never_again: bool = False,
+    ) -> bool:
+        """Opens the in-app Liquid Glass visual step-by-step browser extension installation guide popup."""
         target_parent = parent if (parent is not None and parent.winfo_exists()) else self.root
         existing = getattr(self, "_ext_guide_dialog", None)
         if existing is not None:
@@ -1934,9 +1941,115 @@ class _UiActionsMixin:
             on_open_folder=_open_dir if ext_dir else None,
             on_open_docs=_open_md if doc_path else None,
             on_close=_on_closed,
+            show_never_again=show_never_again,
+            settings_manager=self.settings,
         )
         self._ext_guide_dialog = dlg
         return True
+
+    def open_feedback_dialog(self, parent: Optional[tk.Misc] = None) -> bool:
+        """Opens the hybrid Feedback & Bug Report dialog (GitHub Issues, Discord PM, Email)."""
+        target_parent = parent if (parent is not None and parent.winfo_exists()) else self.root
+        existing = getattr(self, "_feedback_dialog", None)
+        if existing is not None:
+            try:
+                if existing.top.winfo_exists():
+                    if getattr(existing, "parent", None) is target_parent:
+                        existing.top.deiconify()
+                        existing.top.lift()
+                        return True
+                    existing.close()
+            except Exception:
+                self._feedback_dialog = None
+
+        from jpd_gui.dialogs import FeedbackDialog
+
+        def _on_closed():
+            if getattr(self, "_feedback_dialog", None) is dlg:
+                self._feedback_dialog = None
+
+        dlg = FeedbackDialog(target_parent, on_close=_on_closed)
+        self._feedback_dialog = dlg
+        return True
+
+    def open_whats_new_dialog(self, parent: Optional[tk.Misc] = None, version: Optional[str] = None) -> bool:
+        """Opens the 'What's New in vX.Y.Z' changelog popup."""
+        from jpd_core.updater import APP_VERSION
+
+        target_parent = parent if (parent is not None and parent.winfo_exists()) else self.root
+        existing = getattr(self, "_whats_new_dialog", None)
+        if existing is not None:
+            try:
+                if existing.top.winfo_exists():
+                    if getattr(existing, "parent", None) is target_parent:
+                        existing.top.deiconify()
+                        existing.top.lift()
+                        return True
+                    existing.close()
+            except Exception:
+                self._whats_new_dialog = None
+
+        from jpd_gui.dialogs import WhatsNewDialog
+
+        def _on_closed():
+            if getattr(self, "_whats_new_dialog", None) is dlg:
+                self._whats_new_dialog = None
+
+        dlg = WhatsNewDialog(
+            target_parent,
+            version=version or APP_VERSION,
+            lang=self.settings.get_language(),
+            on_close=_on_closed,
+        )
+        self._whats_new_dialog = dlg
+        return True
+
+    def _maybe_show_startup_onboarding(self) -> Optional[str]:
+        """Shows either the post-update 'What's New' popup OR the fresh-install Extension Guide popup."""
+        if getattr(self, "_shutting_down", False) or getattr(self, "_is_destroyed", False):
+            return None
+        try:
+            if not self.root.winfo_exists():
+                return None
+        except Exception:
+            return None
+
+        from jpd_core.updater import APP_VERSION, is_newer_version
+
+        last_seen = (
+            self.settings.get_last_seen_version()
+            if hasattr(self.settings, "get_last_seen_version")
+            else str(self.settings.data.get("last_seen_version", "") or "").strip()
+        )
+        had_existing = bool(getattr(self.settings, "had_existing_config_on_load", False))
+        fresh_installer = bool(self.settings.data.get("fresh_installer_setup", False))
+
+        # 1. Post-update case: user upgraded from an older version (or existing pre-1.0.1 settings without last_seen_version)
+        upgraded = (bool(last_seen) and is_newer_version(APP_VERSION, last_seen)) or (
+            not last_seen and had_existing and not fresh_installer
+        )
+        if upgraded:
+            if hasattr(self.settings, "set_last_seen_version"):
+                self.settings.set_last_seen_version(APP_VERSION)
+            if fresh_installer:
+                self.settings.update_fields(fresh_installer_setup=False)
+            self.open_whats_new_dialog(parent=self.root, version=APP_VERSION)
+            return "whats_new"
+
+        # Record current version so future updates detect the version jump cleanly
+        if last_seen != APP_VERSION or fresh_installer:
+            self.settings.update_fields(last_seen_version=APP_VERSION, fresh_installer_setup=False)
+
+        # 2. Fresh install / startup Extension Guide (until user checks "Don't show this again")
+        show_guide = (
+            self.settings.get_show_extension_guide_on_startup()
+            if hasattr(self.settings, "get_show_extension_guide_on_startup")
+            else True
+        )
+        if show_guide:
+            self.open_extension_install_docs(parent=self.root, show_never_again=True)
+            return "extension_guide"
+        return None
 
     def open_selected_folder(self):
         target_dir: Optional[str] = None

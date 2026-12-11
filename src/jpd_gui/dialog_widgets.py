@@ -5035,3 +5035,100 @@ class FileWarningBanner(tk.Canvas):
         return super().cget(key)
 
 
+class GlassHelpBadge(tk.Canvas):
+    """Crisp circular '?' inline help badge that explains technical settings in plain language on hover."""
+
+    def __init__(
+        self,
+        parent: tk.Widget,
+        help_text: str,
+        *,
+        parent_bg: str,
+        size_px: int = 15,
+        scale: Optional[float] = None,
+    ):
+        self._scale = float(scale) if scale is not None else get_dpi_scale(parent)
+        self._sz = max(13, scale_px(size_px, scale=self._scale))
+        self._parent_bg = parent_bg
+        self.help_text = str(help_text or "")
+        self._hovered = False
+        self._photo_rest = None
+        self._photo_hover = None
+
+        super().__init__(
+            parent,
+            width=self._sz,
+            height=self._sz,
+            bg=parent_bg,
+            highlightthickness=0,
+            bd=0,
+            cursor="question_arrow",
+            takefocus=False,
+        )
+        self._glyph_font = dialog_font(10, weight="bold", scale=self._scale)
+        self._render_circle_photos()
+        self._redraw()
+
+        self.tooltip_obj = Tooltip(self, self.help_text, delay=120, wraplength=310)
+        self.bind("<Enter>", self._on_enter, add="+")
+        self.bind("<Leave>", self._on_leave, add="+")
+
+    def _render_circle_photos(self):
+        try:
+            from PIL import Image, ImageDraw, ImageTk
+
+            ss = 4
+            n = self._sz * ss
+            bg_rgb = self.winfo_rgb(self._parent_bg)
+            bg_rgba = (bg_rgb[0] >> 8, bg_rgb[1] >> 8, bg_rgb[2] >> 8, 255)
+            for hover in (False, True):
+                im = Image.new("RGBA", (n, n), bg_rgba)
+                dr = ImageDraw.Draw(im, "RGBA")
+                pad = ss // 2
+                fill = (56, 189, 248, 42) if hover else (255, 255, 255, 16)
+                outline = (56, 189, 248, 225) if hover else (165, 188, 218, 125)
+                dr.ellipse((pad, pad, n - pad - 1, n - pad - 1), fill=fill, outline=outline, width=max(2, ss))
+                ph = ImageTk.PhotoImage(im.resize((self._sz, self._sz), Image.Resampling.LANCZOS), master=self)
+                if hover:
+                    self._photo_hover = ph
+                else:
+                    self._photo_rest = ph
+        except Exception:
+            self._photo_rest = None
+            self._photo_hover = None
+
+    def _redraw(self):
+        self.delete("all")
+        ph = self._photo_hover if self._hovered else self._photo_rest
+        if ph is not None:
+            self.create_image(0, 0, image=ph, anchor=tk.NW)
+        else:
+            outline = THEME["accent_primary"] if self._hovered else THEME["text_muted"]
+            self.create_oval(1, 1, self._sz - 2, self._sz - 2, outline=outline, width=1)
+        fg = THEME["accent_glow"] if self._hovered else THEME["text_secondary"]
+        self.create_text(
+            self._sz // 2,
+            self._sz // 2,
+            text="?",
+            fill=fg,
+            font=self._glyph_font,
+            anchor=tk.CENTER,
+        )
+
+    def _on_enter(self, _event=None):
+        if not self._hovered:
+            self._hovered = True
+            self._redraw()
+
+    def _on_leave(self, _event=None):
+        if self._hovered:
+            self._hovered = False
+            self._redraw()
+
+    def set_help_text(self, text: str):
+        self.help_text = str(text or "")
+        if hasattr(self, "tooltip_obj") and self.tooltip_obj is not None:
+            self.tooltip_obj.set_text(self.help_text)
+
+
+

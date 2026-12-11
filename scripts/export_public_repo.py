@@ -108,6 +108,9 @@ PERSONAL_EMAIL_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Intentional public support contact explicitly approved by the repository maintainer.
+APPROVED_PUBLIC_SUPPORT_EMAILS: frozenset[str] = frozenset({"daffakurama1@gmail.com"})
+
 
 def is_excluded_relpath(rel_posix: str) -> bool:
     norm = rel_posix.replace("\\", "/")
@@ -247,9 +250,18 @@ def scan_exported_repo(export_dir: Path) -> dict[str, Any]:
         # Scan text for PII (skip uv.lock and scanner self-definitions)
         if rel not in ("uv.lock", "scripts/export_public_repo.py"):
             for label, pat in pii_terms:
-                m = pat.search(text)
-                if m:
-                    pii_findings.append({"file": rel, "kind": label, "detail": f"Matched {label}"})
+                if label == "personal_email":
+                    unapproved = [
+                        m.group(0)
+                        for m in pat.finditer(text)
+                        if m.group(0).lower() not in APPROVED_PUBLIC_SUPPORT_EMAILS
+                    ]
+                    if unapproved:
+                        pii_findings.append({"file": rel, "kind": label, "detail": f"Matched {label}"})
+                else:
+                    m = pat.search(text)
+                    if m:
+                        pii_findings.append({"file": rel, "kind": label, "detail": f"Matched {label}"})
 
     # License & notice audit
     lic_path = export_dir / "LICENSE"

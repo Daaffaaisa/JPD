@@ -146,7 +146,7 @@ def _download_archive(
     cancel_event: Optional[threading.Event] = None,
     timeout: float = 180.0,
 ) -> None:
-    req = urllib.request.Request(url, headers={"User-Agent": "JustPressDownload/1.0.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "JustPressDownload/1.0.1"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             try:

@@ -22,7 +22,7 @@ from typing import Any, Callable, Optional
 
 logger = logging.getLogger(__name__)
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 GITHUB_OWNER = "Daaffaaisa"
 GITHUB_REPO = "JPD"
 RELEASES_LATEST_API = f"https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/releases/latest"

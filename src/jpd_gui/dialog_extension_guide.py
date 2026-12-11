@@ -1,4 +1,4 @@
-"""ExtensionInstallGuideDialog: Liquid Glass in-app popup explaining browser extension setup."""
+"""ExtensionInstallGuideDialog: Visual step-by-step Liquid Glass popup for browser extension setup."""
 
 from __future__ import annotations
 
@@ -6,9 +6,13 @@ import os
 import tkinter as tk
 from typing import Callable, Optional
 
+from PIL import ImageTk
+
 from jpd_gui.dialog_common import get_dpi_scale
 from jpd_gui.dialog_widgets import (
     GlassCardBox,
+    GlassCheckBox,
+    GlassSegmentedTabButton,
     ModalAfterTracker,
     ScrollableModalBody,
     bind_modal_keyboard_focus_navigation,
@@ -18,7 +22,9 @@ from jpd_gui.dialog_widgets import (
     release_widget_tree_photos,
     set_programmatic_focus,
 )
+from jpd_gui.ext_guide_illustrations import render_extension_step_image
 from jpd_gui.i18n import tr
+from jpd_gui.settings import settings
 from jpd_gui.theme import (
     THEME,
     apply_dark_titlebar,
@@ -30,9 +36,28 @@ from jpd_gui.theme import (
     setup_global_ttk_theme,
 )
 
+_BROWSER_STEPS: dict[str, tuple[tuple[str, str], ...]] = {
+    "chromium": (
+        ("ext_guide_c_s1_title", "ext_guide_c_s1_desc"),
+        ("ext_guide_c_s2_title", "ext_guide_c_s2_desc"),
+        ("ext_guide_c_s3_title", "ext_guide_c_s3_desc"),
+        ("ext_guide_c_s4_title", "ext_guide_c_s4_desc"),
+    ),
+    "firefox": (
+        ("ext_guide_f_s1_title", "ext_guide_f_s1_desc"),
+        ("ext_guide_f_s2_title", "ext_guide_f_s2_desc"),
+        ("ext_guide_f_s3_title", "ext_guide_f_s3_desc"),
+    ),
+}
+
+_BROWSER_COPY_URLS: dict[str, str] = {
+    "chromium": "chrome://extensions",
+    "firefox": "about:debugging#/runtime/this-firefox",
+}
+
 
 class ExtensionInstallGuideDialog:
-    """In-app Liquid Glass popup guide for installing the browser extension."""
+    """In-app Liquid Glass visual step-by-step guide for installing the browser extension."""
 
     def __init__(
         self,
@@ -43,6 +68,8 @@ class ExtensionInstallGuideDialog:
         on_open_folder: Optional[Callable[[], None]] = None,
         on_open_docs: Optional[Callable[[], None]] = None,
         on_close: Optional[Callable[[], None]] = None,
+        show_never_again: bool = False,
+        settings_manager=None,
     ):
         self.parent = parent
         self.extensions_dir = extensions_dir
@@ -50,8 +77,15 @@ class ExtensionInstallGuideDialog:
         self.on_open_folder = on_open_folder
         self.on_open_docs = on_open_docs
         self.on_close = on_close
+        self.show_never_again = bool(show_never_again)
+        self._sm = settings_manager if settings_manager is not None else settings
         self._closed: bool = False
         self._restore_parent_grab: bool = isinstance(self.parent, tk.Toplevel)
+
+        self._active_browser: str = "chromium"
+        self._step_index: int = 0
+        self._step_photo: Optional[ImageTk.PhotoImage] = None
+        self._copy_reset_after_id: Optional[str] = None
 
         try:
             setup_global_ttk_theme()
@@ -76,14 +110,17 @@ class ExtensionInstallGuideDialog:
 
         self._title_font = dialog_font(16, weight="bold", display=True, scale=s)
         self._sub_font = dialog_font(12, scale=s)
-        self._hdr_font = dialog_font(13, semibold=True, scale=s)
+        self._step_kicker_font = dialog_font(11, weight="bold", scale=s)
+        self._step_title_font = dialog_font(14, weight="bold", scale=s)
         self._body_font = dialog_font(12, scale=s)
         self._note_font = dialog_font(11, scale=s)
         self._btn_sec_font = dialog_font(12, semibold=True, scale=s)
         self._btn_prim_font = dialog_font(13, weight="bold", scale=s)
 
-        win_w = scale_px(560, scale=s)
+        win_w = scale_px(600, scale=s)
         pad_x = scale_px(22, scale=s)
+        self._illus_w = scale_px(526, scale=s)
+        self._illus_h = scale_px(214, scale=s)
         wrap_w = win_w - pad_x * 2 - scale_px(32, scale=s)
 
         self._root_panel = tk.Frame(self.top, bg=bg, bd=0, highlightthickness=0)
@@ -98,7 +135,7 @@ class ExtensionInstallGuideDialog:
 
         # Header
         hdr_frame = tk.Frame(body, bg=bg)
-        hdr_frame.pack(fill=tk.X, padx=pad_x, pady=(scale_px(18, scale=s), scale_px(12, scale=s)))
+        hdr_frame.pack(fill=tk.X, padx=pad_x, pady=(scale_px(16, scale=s), scale_px(10, scale=s)))
         self.lbl_title = tk.Label(
             hdr_frame,
             text=tr("ext_guide_title"),
@@ -121,69 +158,167 @@ class ExtensionInstallGuideDialog:
         )
         self.lbl_subtitle.pack(fill=tk.X, pady=(scale_px(4, scale=s), 0))
 
-        # Card 1: Chromium browsers
-        self._card_chromium = GlassCardBox(
-            body,
-            padx=14,
-            pady=12,
-            radius=12,
-            parent_bg=bg,
-            min_height=80,
-        )
-        self._card_chromium.pack(fill=tk.X, padx=pad_x, pady=(0, scale_px(10, scale=s)))
-        self.lbl_chromium_hdr = tk.Label(
-            self._card_chromium.body,
-            text=tr("ext_guide_chromium_hdr"),
-            bg=card_bg,
-            fg=THEME["accent_primary"],
-            font=self._hdr_font,
-            anchor="w",
-            justify=tk.LEFT,
-        )
-        self.lbl_chromium_hdr.pack(fill=tk.X)
-        self.lbl_chromium_steps = tk.Label(
-            self._card_chromium.body,
-            text=tr("ext_guide_chromium_steps"),
-            bg=card_bg,
-            fg=THEME["text_primary"],
-            font=self._body_font,
-            anchor="w",
-            justify=tk.LEFT,
-            wraplength=wrap_w,
-        )
-        self.lbl_chromium_steps.pack(fill=tk.X, pady=(scale_px(6, scale=s), 0))
+        # Browser tab switcher (Chromium vs Firefox)
+        tab_bar = tk.Frame(body, bg=bg, height=scale_px(32, scale=s))
+        tab_bar.pack(fill=tk.X, padx=pad_x, pady=(0, scale_px(10, scale=s)))
+        tab_bar.pack_propagate(False)
 
-        # Card 2: Firefox
-        self._card_firefox = GlassCardBox(
+        self._browser_tabs: dict[str, GlassSegmentedTabButton] = {}
+        self.tab_chromium = GlassSegmentedTabButton(
+            tab_bar,
+            text=tr("ext_guide_tab_chromium"),
+            command=lambda: self.select_browser("chromium"),
+            active=True,
+            parent_bg=bg,
+        )
+        self.tab_chromium.pack(side=tk.LEFT, padx=(0, scale_px(6, scale=s)))
+        self._browser_tabs["chromium"] = self.tab_chromium
+
+        self.tab_firefox = GlassSegmentedTabButton(
+            tab_bar,
+            text=tr("ext_guide_tab_firefox"),
+            command=lambda: self.select_browser("firefox"),
+            active=False,
+            parent_bg=bg,
+        )
+        self.tab_firefox.pack(side=tk.LEFT)
+        self._browser_tabs["firefox"] = self.tab_firefox
+
+        # Copy browser URL quick button on right of tab bar
+        self.btn_copy_url = create_modern_button(
+            tab_bar,
+            tr("ext_guide_copy_url"),
+            self._handle_copy_url,
+            kind="secondary",
+            height=scale_px(28, scale=s),
+            padx=scale_px(10, scale=s),
+            pady=0,
+            radius=scale_px(8, scale=s),
+            font=dialog_font(11, semibold=True, scale=s),
+            surface_rgba=self._pal["btn_sec_rgba"],
+            hover_rgba=self._pal["btn_sec_hover_rgba"],
+            border_rgba=self._pal["btn_sec_border_rgba"],
+            specular=False,
+        )
+        self.btn_copy_url.pack(side=tk.RIGHT)
+
+        # Visual Step Card
+        self._step_card = GlassCardBox(
             body,
             padx=14,
             pady=12,
-            radius=12,
+            radius=14,
             parent_bg=bg,
-            min_height=70,
+            min_height=310,
         )
-        self._card_firefox.pack(fill=tk.X, padx=pad_x, pady=(0, scale_px(10, scale=s)))
-        self.lbl_firefox_hdr = tk.Label(
-            self._card_firefox.body,
-            text=tr("ext_guide_firefox_hdr"),
+        self._step_card.pack(fill=tk.X, padx=pad_x, pady=(0, scale_px(10, scale=s)))
+
+        # Illustration canvas/label
+        self.lbl_illustration = tk.Label(
+            self._step_card.body,
+            bg=card_bg,
+            bd=0,
+            highlightthickness=0,
+        )
+        self.lbl_illustration.pack(pady=(0, scale_px(10, scale=s)))
+
+        # Step header + counter row
+        step_meta_row = tk.Frame(self._step_card.body, bg=card_bg)
+        step_meta_row.pack(fill=tk.X)
+        self.lbl_step_counter = tk.Label(
+            step_meta_row,
+            text="",
             bg=card_bg,
             fg=THEME["accent_primary"],
-            font=self._hdr_font,
+            font=self._step_kicker_font,
             anchor="w",
-            justify=tk.LEFT,
         )
-        self.lbl_firefox_hdr.pack(fill=tk.X)
-        self.lbl_firefox_steps = tk.Label(
-            self._card_firefox.body,
-            text=tr("ext_guide_firefox_steps"),
+        self.lbl_step_counter.pack(side=tk.LEFT)
+
+        self._dots_frame = tk.Frame(step_meta_row, bg=card_bg)
+        self._dots_frame.pack(side=tk.RIGHT)
+        self._dot_widgets: list[tk.Canvas] = []
+
+        self.lbl_step_title = tk.Label(
+            self._step_card.body,
+            text="",
             bg=card_bg,
             fg=THEME["text_primary"],
-            font=self._body_font,
+            font=self._step_title_font,
             anchor="w",
             justify=tk.LEFT,
             wraplength=wrap_w,
         )
-        self.lbl_firefox_steps.pack(fill=tk.X, pady=(scale_px(6, scale=s), 0))
+        self.lbl_step_title.pack(fill=tk.X, pady=(scale_px(4, scale=s), scale_px(4, scale=s)))
+
+        self.lbl_step_desc = tk.Label(
+            self._step_card.body,
+            text="",
+            bg=card_bg,
+            fg=THEME["text_secondary"],
+            font=self._body_font,
+            anchor="w",
+            justify=tk.LEFT,
+            wraplength=wrap_w,
+            height=3,
+        )
+        self.lbl_step_desc.pack(fill=tk.X)
+
+        # Step navigation row (Prev / Next)
+        nav_row = tk.Frame(self._step_card.body, bg=card_bg)
+        nav_row.pack(fill=tk.X, pady=(scale_px(8, scale=s), 0))
+
+        self.btn_prev = create_modern_button(
+            nav_row,
+            tr("ext_guide_btn_prev"),
+            self.prev_step,
+            kind="secondary",
+            height=scale_px(30, scale=s),
+            padx=scale_px(12, scale=s),
+            pady=0,
+            radius=scale_px(8, scale=s),
+            font=self._btn_sec_font,
+            surface_rgba=self._pal["btn_sec_rgba"],
+            hover_rgba=self._pal["btn_sec_hover_rgba"],
+            border_rgba=self._pal["btn_sec_border_rgba"],
+            specular=False,
+        )
+        self.btn_prev.pack(side=tk.LEFT)
+
+        self.btn_next = create_modern_button(
+            nav_row,
+            tr("ext_guide_btn_next"),
+            self.next_step,
+            kind="secondary",
+            height=scale_px(30, scale=s),
+            padx=scale_px(12, scale=s),
+            pady=0,
+            radius=scale_px(8, scale=s),
+            font=self._btn_sec_font,
+            surface_rgba=self._pal["btn_sec_rgba"],
+            hover_rgba=self._pal["btn_sec_hover_rgba"],
+            border_rgba=self._pal["btn_sec_border_rgba"],
+            specular=False,
+        )
+        self.btn_next.pack(side=tk.RIGHT)
+
+        # Optional "Never show this again on startup" checkbox
+        init_never = not (
+            self._sm.get_show_extension_guide_on_startup()
+            if hasattr(self._sm, "get_show_extension_guide_on_startup")
+            else True
+        )
+        self.never_show_var = tk.BooleanVar(master=self.top, value=bool(init_never))
+        self.cb_never_show: Optional[GlassCheckBox] = None
+        if self.show_never_again:
+            self.cb_never_show = GlassCheckBox(
+                body,
+                text=tr("ext_guide_never_show"),
+                variable=self.never_show_var,
+                command=self._on_never_show_toggled,
+                parent_bg=bg,
+            )
+            self.cb_never_show.pack(fill=tk.X, padx=pad_x, pady=(0, scale_px(6, scale=s)))
 
         # Subtle note
         self.lbl_note = tk.Label(
@@ -196,7 +331,7 @@ class ExtensionInstallGuideDialog:
             justify=tk.LEFT,
             wraplength=win_w - pad_x * 2,
         )
-        self.lbl_note.pack(fill=tk.X, padx=pad_x, pady=(0, scale_px(14, scale=s)))
+        self.lbl_note.pack(fill=tk.X, padx=pad_x, pady=(0, scale_px(12, scale=s)))
 
         # Footer divider + action bar
         tk.Frame(self._root_panel, bg=self._pal["divider"], height=1).grid(row=1, column=0, sticky=tk.EW)
@@ -266,6 +401,9 @@ class ExtensionInstallGuideDialog:
         )
         self.btn_close.pack(side=tk.RIGHT)
 
+        # Render initial step before measuring geometry
+        self._render_current_step()
+
         self.top.protocol("WM_DELETE_WINDOW", self.close)
         try:
             self.top.transient(self.parent)
@@ -279,12 +417,24 @@ class ExtensionInstallGuideDialog:
         req_h = min(self._body_scroller.content_reqheight() + footer_h + scale_px(6, scale=s), max_h)
         center_modal_on_parent(self.top, self.parent, req_w, req_h)
 
+        explicit_list = [
+            self.tab_chromium,
+            self.tab_firefox,
+            self.btn_copy_url,
+            self.btn_prev,
+            self.btn_next,
+            self.btn_open_folder,
+            self.btn_open_md,
+            self.btn_close,
+        ]
         bind_modal_keyboard_focus_navigation(
             self.top,
             on_default_enter=self.close,
             on_escape=self.close,
-            explicit_enter_widgets=(self.btn_open_folder, self.btn_open_md, self.btn_close),
+            explicit_enter_widgets=tuple(explicit_list),
         )
+        self.top.bind("<Left>", lambda _e: self.prev_step(), add="+")
+        self.top.bind("<Right>", lambda _e: self.next_step(), add="+")
         bind_dark_titlebar_lifecycle(self.top)
         self.top.deiconify()
         try:
@@ -294,6 +444,127 @@ class ExtensionInstallGuideDialog:
         except Exception:
             pass
         set_programmatic_focus(self.top, self.btn_close)
+
+    def _current_lang(self) -> str:
+        try:
+            return self._sm.get_language() if hasattr(self._sm, "get_language") else settings.get_language()
+        except Exception:
+            return "id"
+
+    def select_browser(self, browser: str) -> None:
+        key = "firefox" if str(browser or "").lower() == "firefox" else "chromium"
+        if key == self._active_browser and self._step_photo is not None:
+            return
+        self._active_browser = key
+        self._step_index = 0
+        for bkey, btn in self._browser_tabs.items():
+            btn.set_active(bkey == key)
+        self._render_current_step()
+
+    def set_step(self, idx: int) -> None:
+        steps = _BROWSER_STEPS[self._active_browser]
+        clamped = max(0, min(len(steps) - 1, int(idx)))
+        self._step_index = clamped
+        self._render_current_step()
+
+    def prev_step(self) -> None:
+        if self._step_index > 0:
+            self.set_step(self._step_index - 1)
+
+    def next_step(self) -> None:
+        steps = _BROWSER_STEPS[self._active_browser]
+        if self._step_index < len(steps) - 1:
+            self.set_step(self._step_index + 1)
+
+    def _rebuild_step_dots(self, total: int) -> None:
+        for w in self._dot_widgets:
+            try:
+                w.destroy()
+            except Exception:
+                pass
+        self._dot_widgets.clear()
+        s = self._scale
+        card_bg = self._pal["card"]
+        accent = "#fb923c" if self._active_browser == "firefox" else THEME["accent_primary"]
+        for idx in range(total):
+            is_cur = idx == self._step_index
+            dw = scale_px(20 if is_cur else 8, scale=s)
+            dh = scale_px(8, scale=s)
+            cv = tk.Canvas(
+                self._dots_frame,
+                width=dw,
+                height=dh,
+                bg=card_bg,
+                highlightthickness=0,
+                bd=0,
+                cursor="hand2",
+            )
+            cv.pack(side=tk.LEFT, padx=(scale_px(4, scale=s) if idx > 0 else 0, 0))
+            col = accent if is_cur else THEME["text_muted"]
+            cv.create_oval(0, 0, dh - 1, dh - 1, fill=col, outline=col)
+            if dw > dh:
+                cv.create_oval(dw - dh, 0, dw - 1, dh - 1, fill=col, outline=col)
+                cv.create_rectangle(dh // 2, 0, dw - dh // 2, dh - 1, fill=col, outline=col)
+            cv.bind("<Button-1>", lambda _e, i=idx: self.set_step(i))
+            self._dot_widgets.append(cv)
+
+    def _render_current_step(self) -> None:
+        steps = _BROWSER_STEPS[self._active_browser]
+        total = len(steps)
+        idx = max(0, min(total - 1, self._step_index))
+        self._step_index = idx
+        title_key, desc_key = steps[idx]
+
+        accent = "#fb923c" if self._active_browser == "firefox" else THEME["accent_primary"]
+        self.lbl_step_counter.config(
+            text=tr("ext_guide_step_counter", cur=idx + 1, total=total),
+            fg=accent,
+        )
+        self.lbl_step_title.config(text=tr(title_key))
+        self.lbl_step_desc.config(text=tr(desc_key))
+        self._rebuild_step_dots(total)
+
+        self.btn_prev.config(state="normal" if idx > 0 else "disabled")
+        self.btn_next.config(state="normal" if idx < total - 1 else "disabled")
+
+        try:
+            pil_im = render_extension_step_image(
+                self._active_browser,
+                idx,
+                width=self._illus_w,
+                height=self._illus_h,
+                lang=self._current_lang(),
+            )
+            self._step_photo = ImageTk.PhotoImage(pil_im, master=self.top)
+            self.lbl_illustration.config(image=self._step_photo)
+        except Exception:
+            pass
+
+    def _handle_copy_url(self) -> None:
+        url = _BROWSER_COPY_URLS.get(self._active_browser, "chrome://extensions")
+        try:
+            self.top.clipboard_clear()
+            self.top.clipboard_append(url)
+            self.top.update()
+        except Exception:
+            pass
+        try:
+            self.btn_copy_url.config(text=tr("ext_guide_copied"))
+            if self._copy_reset_after_id:
+                try:
+                    self.top.after_cancel(self._copy_reset_after_id)
+                except Exception:
+                    pass
+            self._copy_reset_after_id = self.top.after(
+                1800,
+                lambda: self.btn_copy_url.config(text=tr("ext_guide_copy_url")) if not self._closed else None,
+            )
+        except Exception:
+            pass
+
+    def _on_never_show_toggled(self) -> None:
+        if hasattr(self._sm, "set_show_extension_guide_on_startup"):
+            self._sm.set_show_extension_guide_on_startup(not bool(self.never_show_var.get()))
 
     def _handle_open_folder(self):
         if callable(self.on_open_folder):
@@ -316,58 +587,63 @@ class ExtensionInstallGuideDialog:
                 pass
 
     def refresh_language(self):
-        """Re-translates all live strings when the user switches EN <-> ID."""
+        """Re-translates all live strings and re-renders illustration when switching EN <-> ID."""
         try:
             if not self.top.winfo_exists():
                 return
+            self.top.title(tr("ext_guide_title"))
+            self.lbl_title.config(text=tr("ext_guide_title"))
+            self.lbl_subtitle.config(text=tr("ext_guide_subtitle"))
+            self.tab_chromium.config(text=tr("ext_guide_tab_chromium"))
+            self.tab_firefox.config(text=tr("ext_guide_tab_firefox"))
+            self.btn_copy_url.config(text=tr("ext_guide_copy_url"))
+            self.btn_prev.config(text=tr("ext_guide_btn_prev"))
+            self.btn_next.config(text=tr("ext_guide_btn_next"))
+            if self.cb_never_show is not None:
+                self.cb_never_show.config(text=tr("ext_guide_never_show"))
+            self.lbl_note.config(text=tr("ext_guide_note"))
+            self.btn_open_folder.config(text=tr("ext_guide_open_folder"))
+            self.btn_open_md.config(text=tr("ext_guide_open_md"))
+            self.btn_close.config(text=tr("ext_guide_close"))
+            self._render_current_step()
         except Exception:
-            return
-        self.top.title(tr("ext_guide_title"))
-        self.lbl_title.config(text=tr("ext_guide_title"))
-        self.lbl_subtitle.config(text=tr("ext_guide_subtitle"))
-        self.lbl_chromium_hdr.config(text=tr("ext_guide_chromium_hdr"))
-        self.lbl_chromium_steps.config(text=tr("ext_guide_chromium_steps"))
-        self.lbl_firefox_hdr.config(text=tr("ext_guide_firefox_hdr"))
-        self.lbl_firefox_steps.config(text=tr("ext_guide_firefox_steps"))
-        self.lbl_note.config(text=tr("ext_guide_note"))
-        self.btn_open_folder.config(text=tr("ext_guide_open_folder"))
-        self.btn_open_md.config(text=tr("ext_guide_open_md"))
-        self.btn_close.config(text=tr("ext_guide_close"))
+            pass
 
     def close(self):
         if self._closed:
             return
         self._closed = True
+        if self.show_never_again:
+            try:
+                self._on_never_show_toggled()
+            except Exception:
+                pass
         try:
             self._timers.cancel_all()
         except Exception:
             pass
         try:
-            if self._restore_parent_grab:
-                self.top.grab_release()
+            self.top.grab_release()
         except Exception:
             pass
         try:
+            self._step_photo = None
             release_widget_tree_photos(self.top)
         except Exception:
             pass
         try:
-            if self.top.winfo_exists():
-                self.top.destroy()
+            self.top.destroy()
         except Exception:
             pass
-        if self._restore_parent_grab and self.parent is not None:
+        if self._restore_parent_grab:
             try:
-                if self.parent.winfo_exists():
+                if self.parent is not None and self.parent.winfo_exists():
                     self.parent.grab_set()
                     self.parent.lift()
-                    self.parent.focus_set()
             except Exception:
                 pass
-        cb = self.on_close
-        self.on_close = None
-        if callable(cb):
+        if callable(self.on_close):
             try:
-                cb()
+                self.on_close()
             except Exception:
                 pass

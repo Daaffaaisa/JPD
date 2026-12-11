@@ -62,6 +62,14 @@ def __getattr__(name: str) -> Any:
         from jpd_gui.dialog_extension_guide import ExtensionInstallGuideDialog
         globals()[name] = ExtensionInstallGuideDialog
         return ExtensionInstallGuideDialog
+    if name == "FeedbackDialog":
+        from jpd_gui.dialog_feedback import FeedbackDialog
+        globals()[name] = FeedbackDialog
+        return FeedbackDialog
+    if name == "WhatsNewDialog":
+        from jpd_gui.dialog_whats_new import WhatsNewDialog
+        globals()[name] = WhatsNewDialog
+        return WhatsNewDialog
     if name == "DownloadInfoDialog":
         from jpd_gui.dialog_info import DownloadInfoDialog
         globals()[name] = DownloadInfoDialog
@@ -87,8 +95,10 @@ __all__ = [
     "DownloadInfoDialog",
     "DownloadProgressDialog",
     "ExtensionInstallGuideDialog",
+    "FeedbackDialog",
     "MAX_WINDOWS_PATH_LEN",
     "OptionsDialog",
+    "WhatsNewDialog",
     "WINDOWS_FORBIDDEN_NAME_CHARS",
     "WINDOWS_RESERVED_STEMS",
     "_folder_display_path",

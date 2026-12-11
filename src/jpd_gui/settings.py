@@ -241,6 +241,7 @@ class SettingsManager:
         "notify_download_events": True,
         "notify_system_tray": True,
         "auto_update_enabled": True,
+        "show_extension_guide_on_startup": True,
         "monitor_clipboard": False,
         "reduced_motion": False,
         "opaque_mode": False,
@@ -332,6 +333,7 @@ class SettingsManager:
         self.last_corrupt_backup: Optional[str] = None
         self.last_migration_backup: Optional[str] = None
         self._pending_corrupt_notice: Optional[str] = None
+        self.had_existing_config_on_load: bool = os.path.isfile(self.config_path)
         self.data: dict = self._load()
 
     @property
@@ -379,6 +381,7 @@ class SettingsManager:
             "file_types": cls.DEFAULT_FILE_TYPES,
             "exceptions": cls.DEFAULT_EXCEPTIONS,
             "temp_dir": cls.default_temp_dir(),
+            "last_seen_version": "",
         }
         d.update(cls.DEFAULT_BOOLS)
         return d
@@ -928,6 +931,24 @@ class SettingsManager:
     def set_auto_update_enabled(self, val: bool) -> None:
         with self._lock:
             self.data["auto_update_enabled"] = bool(val)
+            self._save()
+
+    def get_show_extension_guide_on_startup(self) -> bool:
+        return self._get_bool("show_extension_guide_on_startup", True)
+
+    def set_show_extension_guide_on_startup(self, val: bool) -> None:
+        with self._lock:
+            self.data["show_extension_guide_on_startup"] = bool(val)
+            self._save()
+
+    def get_last_seen_version(self) -> str:
+        with self._lock:
+            raw = self.data.get("last_seen_version", "")
+            return str(raw or "").strip()
+
+    def set_last_seen_version(self, ver: str) -> None:
+        with self._lock:
+            self.data["last_seen_version"] = str(ver or "").strip()
             self._save()
 
     def get_file_types(self) -> str:

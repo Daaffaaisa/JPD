@@ -60,6 +60,7 @@ from jpd_gui.dialog_widgets import (
     release_widget_tree_photos,
     GlassCheckBox,
     GlassGradientProgressBar,
+    GlassHelpBadge,
     GlassInputBox,
     GlassPathField,
     GlassPillBadge,
@@ -130,13 +131,18 @@ class OptionsDialog:
         ipc_active: Optional[bool] = None,
         ipc_port: Optional[int] = None,
         on_open_extension_guide: Optional[Callable[[Any], Any]] = None,
+        on_open_feedback: Optional[Callable[[Any], Any]] = None,
+        on_open_whats_new: Optional[Callable[[Any], Any]] = None,
         on_install_update: Optional[Callable[[Any], Any]] = None,
     ):
         self.parent = parent
         self.sm = settings_mgr or settings_manager or settings
         self.on_save_callback = on_save_callback
         self.on_open_extension_guide = on_open_extension_guide
+        self.on_open_feedback = on_open_feedback
+        self.on_open_whats_new = on_open_whats_new
         self.on_install_update = on_install_update
+        self._help_badges: list[GlassHelpBadge] = []
         self._pending_update_result: Optional[Any] = None
         self._update_check_busy: bool = False
         self._ipc_server = ipc_server or getattr(parent, "_ipc_server", None)
@@ -219,6 +225,7 @@ class OptionsDialog:
         bg: str,
         scale: float,
         tooltip_text: str = "",
+        help_text: str = "",
     ) -> tk.Frame:
         hdr = tk.Frame(parent, bg=bg)
         lbl = tk.Label(
@@ -235,6 +242,12 @@ class OptionsDialog:
         lbl.pack(side=tk.LEFT, anchor=tk.W)
         if tooltip_text:
             hdr._section_tip = Tooltip(lbl, tooltip_text)  # type: ignore[attr-defined]
+        badge_tip = help_text or tooltip_text
+        if badge_tip:
+            badge = GlassHelpBadge(hdr, badge_tip, parent_bg=bg, size_px=14, scale=scale)
+            badge.pack(side=tk.LEFT, padx=(scale_px(6, scale=scale), 0), anchor=tk.CENTER)
+            hdr._help_badge = badge  # type: ignore[attr-defined]
+            self._help_badges.append(badge)
         min_h = max(
             scale_px(19, scale=scale),
             lbl.winfo_reqheight(),
@@ -252,6 +265,7 @@ class OptionsDialog:
         card_bg: str,
         scale: float,
         hint_text: str = "",
+        help_text: str = "",
         dimmed: bool = False,
         wrap_px: int = 0,
         row_height_px: Optional[int] = None,
@@ -268,6 +282,11 @@ class OptionsDialog:
         pad_x = scale_px(10, scale=scale)
         inner = tk.Frame(row, bg=card_bg)
         inner.pack(fill=tk.BOTH, expand=True, padx=(pad_x, max(2, pad_x - scale_px(2, scale=scale))))
+
+        # Pack the right-side switch FIRST so wide labels/hints can never clip the toggle switch
+        sw = GlassSwitch(inner, variable=variable, command=command, parent_bg=card_bg, dimmed=dimmed)
+        sw.pack(side=tk.RIGHT, padx=(scale_px(6, scale=scale), 0), anchor=tk.CENTER)
+        row._switch = sw  # type: ignore[attr-defined]
 
         left = tk.Frame(inner, bg=card_bg)
         left.pack(side=tk.LEFT, fill=tk.X, expand=True, anchor=tk.CENTER)
@@ -286,8 +305,18 @@ class OptionsDialog:
         }
         if wrap_px > 0:
             lbl_kw["wraplength"] = wrap_px
-        lbl = tk.Label(left, **lbl_kw)
-        lbl.pack(anchor=tk.W)
+        if help_text:
+            title_line = tk.Frame(left, bg=card_bg)
+            title_line.pack(anchor=tk.W, fill=tk.X)
+            lbl = tk.Label(title_line, **lbl_kw)
+            lbl.pack(side=tk.LEFT, anchor=tk.W)
+            badge = GlassHelpBadge(title_line, help_text, parent_bg=card_bg, size_px=14, scale=scale)
+            badge.pack(side=tk.LEFT, padx=(scale_px(5, scale=scale), 0), anchor=tk.CENTER)
+            row._help_badge = badge  # type: ignore[attr-defined]
+            self._help_badges.append(badge)
+        else:
+            lbl = tk.Label(left, **lbl_kw)
+            lbl.pack(anchor=tk.W)
 
         if hint_text:
             tk.Label(
@@ -301,10 +330,6 @@ class OptionsDialog:
                 pady=0,
                 bd=0,
             ).pack(anchor=tk.W)
-
-        sw = GlassSwitch(inner, variable=variable, command=command, parent_bg=card_bg, dimmed=dimmed)
-        sw.pack(side=tk.RIGHT, padx=(scale_px(6, scale=scale), 0), anchor=tk.CENTER)
-        row._switch = sw  # type: ignore[attr-defined]
 
         return row
 
@@ -517,6 +542,10 @@ class OptionsDialog:
             explicit_widgets.append(self.btn_ext_guide)
         if getattr(self, "btn_check_update", None) is not None:
             explicit_widgets.append(self.btn_check_update)
+        if getattr(self, "btn_feedback", None) is not None:
+            explicit_widgets.append(self.btn_feedback)
+        if getattr(self, "btn_whats_new", None) is not None:
+            explicit_widgets.append(self.btn_whats_new)
         explicit_widgets.extend(self._browse_btns)
         explicit_widgets.extend(self._select_boxes)
         bind_modal_keyboard_focus_navigation(
@@ -550,7 +579,15 @@ class OptionsDialog:
         self.cb_close_tray_var = tk.BooleanVar(value=self.sm.get_close_to_tray())
         self.cb_start_minimized_var = tk.BooleanVar(value=self.sm.get_start_minimized())
 
-        self._make_switch_row(card_startup.body, tr("opt_row_autorun"), self.cb_startup_var, card_bg, s, row_height_px=34)
+        self._make_switch_row(
+            card_startup.body,
+            tr("opt_row_autorun"),
+            self.cb_startup_var,
+            card_bg,
+            s,
+            help_text=tr("opt_help_autorun"),
+            row_height_px=34,
+        )
         self._add_card_divider(card_startup.body, divider)
         self._make_switch_row(
             card_startup.body,
@@ -559,10 +596,19 @@ class OptionsDialog:
             card_bg,
             s,
             hint_text=tr("opt_hint_close_tray"),
+            help_text=tr("opt_help_close_tray"),
             row_height_px=42,
         )
         self._add_card_divider(card_startup.body, divider)
-        self._make_switch_row(card_startup.body, tr("opt_row_start_min"), self.cb_start_minimized_var, card_bg, s, row_height_px=34)
+        self._make_switch_row(
+            card_startup.body,
+            tr("opt_row_start_min"),
+            self.cb_start_minimized_var,
+            card_bg,
+            s,
+            help_text=tr("opt_help_start_min"),
+            row_height_px=34,
+        )
 
         # --- Left Bottom: NOTIFICATIONS AND DIALOGS ---
         self._make_section_header(col_l, "opt_sec_notifications", bg=bg, scale=s)
@@ -580,15 +626,55 @@ class OptionsDialog:
             value=self.sm.get_notify_system_tray() if hasattr(self.sm, "get_notify_system_tray") else True
         )
 
-        self._make_switch_row(card_notif.body, tr("opt_row_sound"), self.cb_sound_var, card_bg, s, row_height_px=34)
+        self._make_switch_row(
+            card_notif.body,
+            tr("opt_row_sound"),
+            self.cb_sound_var,
+            card_bg,
+            s,
+            help_text=tr("opt_help_sound"),
+            row_height_px=34,
+        )
         self._add_card_divider(card_notif.body, divider)
-        self._make_switch_row(card_notif.body, tr("opt_row_confirm_del"), self.cb_confirm_del_var, card_bg, s, row_height_px=36)
+        self._make_switch_row(
+            card_notif.body,
+            tr("opt_row_confirm_del"),
+            self.cb_confirm_del_var,
+            card_bg,
+            s,
+            help_text=tr("opt_help_confirm_del"),
+            row_height_px=36,
+        )
         self._add_card_divider(card_notif.body, divider)
-        self._make_switch_row(card_notif.body, tr("opt_row_autoclose"), self.cb_autoclose_progress_var, card_bg, s, row_height_px=36)
+        self._make_switch_row(
+            card_notif.body,
+            tr("opt_row_autoclose"),
+            self.cb_autoclose_progress_var,
+            card_bg,
+            s,
+            help_text=tr("opt_help_autoclose"),
+            row_height_px=36,
+        )
         self._add_card_divider(card_notif.body, divider)
-        self._make_switch_row(card_notif.body, tr("opt_row_show_complete"), self.cb_show_complete_var, card_bg, s, row_height_px=34)
+        self._make_switch_row(
+            card_notif.body,
+            tr("opt_row_show_complete"),
+            self.cb_show_complete_var,
+            card_bg,
+            s,
+            help_text=tr("opt_help_show_complete"),
+            row_height_px=34,
+        )
         self._add_card_divider(card_notif.body, divider)
-        self._make_switch_row(card_notif.body, tr("opt_row_notify_download"), self.cb_notify_download_var, card_bg, s, row_height_px=34)
+        self._make_switch_row(
+            card_notif.body,
+            tr("opt_row_notify_download"),
+            self.cb_notify_download_var,
+            card_bg,
+            s,
+            help_text=tr("opt_help_notify_download"),
+            row_height_px=34,
+        )
         self._add_card_divider(card_notif.body, divider)
         self._make_switch_row(
             card_notif.body,
@@ -597,6 +683,7 @@ class OptionsDialog:
             card_bg,
             s,
             hint_text=tr("opt_hint_notify_tray"),
+            help_text=tr("opt_help_notify_tray"),
             row_height_px=42,
         )
 
@@ -617,6 +704,7 @@ class OptionsDialog:
             card_bg,
             s,
             hint_text=tr("opt_hint_auto_update"),
+            help_text=tr("opt_help_auto_update"),
             row_height_px=40,
         )
         self._add_card_divider(card_upd.body, divider)
@@ -696,14 +784,30 @@ class OptionsDialog:
         self.cb_reduced_motion_var = tk.BooleanVar(value=self.sm.get_reduced_motion())
         self.cb_opaque_mode_var = tk.BooleanVar(value=self.sm.get_opaque_mode())
 
-        self._make_switch_row(card_app.body, tr("opt_row_reduce_motion"), self.cb_reduced_motion_var, card_bg, s, row_height_px=35)
+        self._make_switch_row(
+            card_app.body,
+            tr("opt_row_reduce_motion"),
+            self.cb_reduced_motion_var,
+            card_bg,
+            s,
+            help_text=tr("opt_help_reduce_motion"),
+            row_height_px=35,
+        )
         self._add_card_divider(card_app.body, divider)
-        self._make_switch_row(card_app.body, tr("opt_row_opaque"), self.cb_opaque_mode_var, card_bg, s, row_height_px=35)
+        self._make_switch_row(
+            card_app.body,
+            tr("opt_row_opaque"),
+            self.cb_opaque_mode_var,
+            card_bg,
+            s,
+            help_text=tr("opt_help_opaque"),
+            row_height_px=35,
+        )
 
         # --- Right Bottom: BROWSER AND CLIPBOARD ---
-        self._make_section_header(col_r, "opt_sec_browser_clipboard", bg=bg, scale=s)
+        self._make_section_header(col_r, "opt_sec_browser_clipboard", bg=bg, scale=s, help_text=tr("opt_help_browser"))
         card_browser = GlassCardBox(col_r, padx=2, pady=4, radius=14, parent_bg=bg, min_height=110)
-        card_browser.pack(fill=tk.X)
+        card_browser.pack(fill=tk.X, pady=(0, scale_px(10, scale=s)))
 
         bi = self.sm.get_browser_integration() if hasattr(self.sm, "get_browser_integration") else self.sm.data.get("browser_integration", {})
         if not isinstance(bi, dict):
@@ -807,8 +911,9 @@ class OptionsDialog:
             self.cb_clipboard_var,
             card_bg,
             s,
-            wrap_px=scale_px(178, scale=s),
-            row_height_px=40,
+            help_text=tr("opt_help_clipboard"),
+            wrap_px=scale_px(220, scale=s),
+            row_height_px=38,
             command=self._on_clipboard_switch_toggle,
         )
         self.sw_clipboard = getattr(clip_row, "_switch", None)
@@ -844,6 +949,49 @@ class OptionsDialog:
             font=dialog_font(11, weight="bold", scale=s),
         )
         self.btn_ext_guide.pack(side=tk.RIGHT, padx=(scale_px(6, scale=s), 0))
+
+        # --- Right Extra: HELP & FEEDBACK (Hybrid Feedback + What's New) ---
+        self._make_section_header(col_r, "opt_sec_help_feedback", bg=bg, scale=s)
+        card_fb = GlassCardBox(col_r, padx=2, pady=4, radius=14, parent_bg=bg, fixed_height=44)
+        card_fb.pack(fill=tk.X)
+
+        fb_row = tk.Frame(card_fb.body, bg=card_bg, height=scale_px(34, scale=s))
+        fb_row.pack(fill=tk.X)
+        fb_row.pack_propagate(False)
+        fb_inner = tk.Frame(fb_row, bg=card_bg)
+        fb_inner.pack(fill=tk.BOTH, expand=True, padx=scale_px(10, scale=s))
+
+        self.btn_feedback = RoundedButton(
+            fb_inner,
+            text=tr("opt_btn_feedback"),
+            command=self._on_open_feedback,
+            kind="ghost",
+            height=scale_px(26, scale=s),
+            radius=scale_px(8, scale=s),
+            padx=scale_px(10, scale=s),
+            specular=False,
+            hover_rgba=(86, 204, 242, 34),
+            fg_color=THEME["accent_glow"],
+            border_rgba=(86, 204, 242, 110),
+            font=dialog_font(11, weight="bold", scale=s),
+        )
+        self.btn_feedback.pack(side=tk.LEFT, anchor=tk.CENTER)
+
+        self.btn_whats_new = RoundedButton(
+            fb_inner,
+            text=tr("opt_btn_whats_new"),
+            command=self._on_open_whats_new,
+            kind="ghost",
+            height=scale_px(26, scale=s),
+            radius=scale_px(8, scale=s),
+            padx=scale_px(10, scale=s),
+            specular=False,
+            hover_rgba=(255, 255, 255, 20),
+            fg_color=THEME["text_primary"],
+            border_rgba=(255, 255, 255, 42),
+            font=dialog_font(11, semibold=True, scale=s),
+        )
+        self.btn_whats_new.pack(side=tk.RIGHT, anchor=tk.CENTER)
 
     def _on_check_updates_clicked(self):
         if self._update_check_busy:
@@ -954,6 +1102,30 @@ class OptionsDialog:
         from jpd_gui.dialogs import ExtensionInstallGuideDialog
 
         ExtensionInstallGuideDialog(self.top)
+
+    def _on_open_feedback(self):
+        if callable(self.on_open_feedback):
+            try:
+                self.on_open_feedback(self.top)
+                return
+            except TypeError:
+                self.on_open_feedback()
+                return
+        from jpd_gui.dialogs import FeedbackDialog
+
+        FeedbackDialog(self.top)
+
+    def _on_open_whats_new(self):
+        if callable(self.on_open_whats_new):
+            try:
+                self.on_open_whats_new(self.top)
+                return
+            except TypeError:
+                self.on_open_whats_new()
+                return
+        from jpd_gui.dialogs import WhatsNewDialog
+
+        WhatsNewDialog(self.top)
 
     def _current_browser_integration_dict(self) -> dict[str, bool]:
         return {k: bool(v.get()) for k, v in self._browser_vars.items()}
@@ -1081,7 +1253,7 @@ class OptionsDialog:
         tab = tk.Frame(self.tab_content, bg=bg)
         self._tab_frames["file_types"] = tab
 
-        self._make_section_header(tab, "opt_sec_ext_autostart", bg=bg, scale=s)
+        self._make_section_header(tab, "opt_sec_ext_autostart", bg=bg, scale=s, help_text=tr("opt_help_file_types"))
 
         default_exts = getattr(self.sm, "DEFAULT_FILE_TYPES", "")
         exts_val = str(self.sm.data.get("file_types", default_exts) or "")
@@ -1130,7 +1302,7 @@ class OptionsDialog:
         self._sec_exceptions_spacer = tk.Frame(tab, bg=bg, height=scale_px(8, scale=s))
         self._sec_exceptions_spacer.pack(fill=tk.X)
 
-        self._make_section_header(tab, "opt_sec_site_exceptions", bg=bg, scale=s)
+        self._make_section_header(tab, "opt_sec_site_exceptions", bg=bg, scale=s, help_text=tr("opt_help_exceptions"))
 
         exc_val = str(self.sm.data.get("exceptions", "*.speedtest.net *.fast.com") or "")
         self.exceptions_var = tk.StringVar(value=exc_val)
@@ -1180,7 +1352,7 @@ class OptionsDialog:
         tab = tk.Frame(self.tab_content, bg=bg)
         self._tab_frames["save_to"] = tab
 
-        self._make_section_header(tab, "opt_sec_save_category", bg=bg, scale=s)
+        self._make_section_header(tab, "opt_sec_save_category", bg=bg, scale=s, help_text=tr("opt_help_save_category"))
         card_cats = GlassCardBox(tab, padx=2, pady=5, radius=14, parent_bg=bg, min_height=260)
         card_cats.pack(fill=tk.X, pady=(0, scale_px(16, scale=s)))
 
@@ -1258,7 +1430,7 @@ class OptionsDialog:
             self._tab_first_focus["save_to"] = first_field
 
         # Temporary folder
-        self._make_section_header(tab, "opt_sec_temp_folder", bg=bg, scale=s)
+        self._make_section_header(tab, "opt_sec_temp_folder", bg=bg, scale=s, help_text=tr("opt_help_temp_folder"))
         card_temp = GlassCardBox(tab, padx=2, pady=4, radius=14, parent_bg=bg, fixed_height=42)
         card_temp.pack(fill=tk.X)
 
@@ -1329,7 +1501,7 @@ class OptionsDialog:
         tab = tk.Frame(self.tab_content, bg=bg)
         self._tab_frames["connection"] = tab
 
-        self._make_section_header(tab, "opt_sec_conn_type", bg=bg, scale=s)
+        self._make_section_header(tab, "opt_sec_conn_type", bg=bg, scale=s, help_text=tr("opt_help_conn_type"))
 
         conn_types = tr("opt_conn_types")
         if not isinstance(conn_types, (list, tuple)) or len(conn_types) < 3:
@@ -1370,7 +1542,7 @@ class OptionsDialog:
         self.lbl_conn_summary.pack(anchor=tk.W, pady=(scale_px(6, scale=s), scale_px(14, scale=s)))
         self._update_conn_summary()
 
-        self._make_section_header(tab, "opt_sec_max_conn", bg=bg, scale=s)
+        self._make_section_header(tab, "opt_sec_max_conn", bg=bg, scale=s, help_text=tr("opt_help_max_conn"))
 
         norm_conn = self._normalize_max_connections(self.sm.get_max_connections())
         self.conn_var = tk.StringVar(value=norm_conn)
@@ -1399,7 +1571,7 @@ class OptionsDialog:
 
         simul_tip_txt = tr("opt_simul_tip")
         self.hdr_max_simul = self._make_section_header(
-            tab, "opt_sec_max_simul", bg=bg, scale=s, tooltip_text=simul_tip_txt
+            tab, "opt_sec_max_simul", bg=bg, scale=s, tooltip_text=simul_tip_txt, help_text=tr("opt_help_max_simul")
         )
 
         raw_simul = (
