@@ -587,6 +587,21 @@ class _UiActionsMixin:
         self._statusbar_left_tip = Tooltip(self.statusbar, "")
         self.lbl_resume_notice.bind("<Button-1>", lambda _e: self._on_click_resume_notice())
 
+        self._update_notice_state: Optional[tuple[str, dict[str, Any]]] = None
+        self._update_notice_full_text: str = ""
+        self.lbl_update_notice = tk.Label(
+            self.statusbar_container,
+            text="",
+            bd=0,
+            relief=tk.FLAT,
+            anchor=tk.E,
+            bg=THEME["bg_dark"],
+            fg=THEME["accent_glow"],
+            font=FONT_SMALL,
+            padx=8,
+        )
+        self._update_notice_tip = Tooltip(self.lbl_update_notice, "")
+
         # Pack left summary AFTER right-side indicators so narrow 640px windows prioritize active notices
         self.statusbar.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         self.statusbar_container.bind("<Configure>", lambda _e: self._reflow_statusbar(), add="+")
@@ -778,6 +793,26 @@ class _UiActionsMixin:
                 if (hasattr(self, "lbl_settings_notice") and self.lbl_settings_notice.winfo_ismapped())
                 else 0
             )
+            upd_used_w = 0
+            upd_state = getattr(self, "_update_notice_state", None)
+            if upd_state and hasattr(self, "lbl_update_notice"):
+                cur_lang = getattr(self, "_active_lang", None)
+                u_key, u_kwargs = upd_state
+                full_u = tr(u_key, lang=cur_lang, **u_kwargs)
+                self._update_notice_full_text = full_u
+                min_left_reserve = 96 if cont_w < 760 else 170
+                max_upd_px = max(120, cont_w - ipc_w - set_w - min_left_reserve - 26)
+                disp_u = self._end_ellipsis_px(full_u, max_upd_px, FONT_SMALL, self.lbl_update_notice)
+                self.lbl_update_notice.config(text=disp_u)
+                if hasattr(self, "_update_notice_tip") and self._update_notice_tip:
+                    self._update_notice_tip.set_text(full_u if disp_u != full_u else "")
+                upd_used_w = self.lbl_update_notice.winfo_reqwidth() + 10
+            else:
+                self._update_notice_full_text = ""
+                if hasattr(self, "_update_notice_tip") and self._update_notice_tip:
+                    self._update_notice_tip.set_text("")
+                    self._update_notice_tip._hide()
+
             notice_used_w = 0
             if getattr(self, "_resume_notice_raw", None) and hasattr(self, "lbl_resume_notice"):
                 cur_lang = getattr(self, "_active_lang", None)
@@ -785,7 +820,7 @@ class _UiActionsMixin:
                 self._resume_notice_full_text = full_n
                 # Prioritize notice at narrow 640px widths while keeping compact left summary visible
                 min_left_reserve = 96 if cont_w < 760 else 170
-                max_notice_px = max(120, cont_w - ipc_w - set_w - min_left_reserve - 26)
+                max_notice_px = max(120, cont_w - ipc_w - set_w - upd_used_w - min_left_reserve - 26)
                 disp_n = self._end_ellipsis_px(full_n, max_notice_px, FONT_SMALL, self.lbl_resume_notice)
                 self.lbl_resume_notice.config(text=disp_n)
                 if hasattr(self, "_resume_notice_tip") and self._resume_notice_tip:
@@ -801,7 +836,7 @@ class _UiActionsMixin:
 
             full_left = getattr(self, "_statusbar_summary_full", "") or ""
             if full_left and hasattr(self, "statusbar"):
-                avail_left = max(60, cont_w - ipc_w - set_w - notice_used_w - 14)
+                avail_left = max(60, cont_w - ipc_w - set_w - upd_used_w - notice_used_w - 14)
                 disp_left = self._end_ellipsis_px(full_left, avail_left, FONT_SMALL, self.statusbar)
                 self.statusbar.config(text=disp_left)
                 if hasattr(self, "_statusbar_left_tip") and self._statusbar_left_tip:
@@ -907,6 +942,34 @@ class _UiActionsMixin:
             try:
                 self.lbl_resume_notice.pack_forget()
                 self.lbl_resume_notice.config(text="")
+                self._reflow_statusbar()
+            except Exception:
+                pass
+
+    def _set_update_statusbar_notice(self, tr_key: str, **kwargs: Any) -> None:
+        """Shows or updates the subtle background auto-update status indicator in the status bar."""
+        if getattr(self, "_shutting_down", False) or getattr(self, "_is_destroyed", False):
+            return
+        self._update_notice_state = (tr_key, dict(kwargs))
+        if hasattr(self, "lbl_update_notice") and self.lbl_update_notice:
+            try:
+                if self.lbl_update_notice.winfo_manager() != "pack":
+                    if hasattr(self, "statusbar") and self.statusbar.winfo_manager() == "pack":
+                        self.lbl_update_notice.pack(side=tk.RIGHT, padx=(0, 10), before=self.statusbar)
+                    else:
+                        self.lbl_update_notice.pack(side=tk.RIGHT, padx=(0, 10))
+                self._reflow_statusbar()
+            except Exception:
+                pass
+
+    def _clear_update_statusbar_notice(self) -> None:
+        """Hides the background auto-update status indicator from the status bar."""
+        self._update_notice_state = None
+        self._update_notice_full_text = ""
+        if hasattr(self, "lbl_update_notice") and self.lbl_update_notice:
+            try:
+                self.lbl_update_notice.pack_forget()
+                self.lbl_update_notice.config(text="")
                 self._reflow_statusbar()
             except Exception:
                 pass
@@ -1281,6 +1344,19 @@ class _UiActionsMixin:
             for pd in list(self.progress_dialogs.values()):
                 if hasattr(pd, "sync_autoclose_setting"):
                     pd.sync_autoclose_setting(ac_val)
+        if hasattr(self.settings, "get_auto_update_enabled"):
+            if self.settings.get_auto_update_enabled():
+                if (
+                    not os.environ.get("PYTEST_CURRENT_TEST")
+                    and getattr(self, "_update_check_timer_id", None) is None
+                    and not getattr(self, "_update_check_in_flight", False)
+                    and not getattr(self, "_update_in_progress", False)
+                ):
+                    from jpd_core.updater import AUTO_UPDATE_INITIAL_DELAY_MS
+
+                    self._schedule_next_update_check(AUTO_UPDATE_INITIAL_DELAY_MS)
+            else:
+                self._cancel_scheduled_update_check()
         self._advance_slot_scheduler()
 
     def refresh_theme_surfaces(self):
@@ -2351,7 +2427,10 @@ class _UiActionsMixin:
                 self.lbl_settings_notice.config(
                     text=tr("settings_corrupt_notice", backup=os.path.basename(self._corrupt_notice_backup), lang=norm_lang)
                 )
-            if hasattr(self, "lbl_resume_notice") and getattr(self, "_resume_notice_raw", None):
+            if (
+                (hasattr(self, "lbl_resume_notice") and getattr(self, "_resume_notice_raw", None))
+                or (hasattr(self, "lbl_update_notice") and getattr(self, "_update_notice_state", None))
+            ):
                 self._reflow_statusbar()
             if hasattr(self, "tree") and hasattr(self.tree, "refresh_language"):
                 self.tree.refresh_language()
@@ -2496,14 +2575,66 @@ class _UiActionsMixin:
             pass
         return False
 
-    def _schedule_background_update_check(self):
-        """Silently checks GitHub Releases in a background thread and auto-installs when idle."""
+    def _cancel_scheduled_update_check(self) -> None:
+        """Cancels any pending periodic background update timer cleanly."""
+        tid = getattr(self, "_update_check_timer_id", None)
+        self._update_check_timer_id = None
+        if tid is not None and getattr(self, "root", None) is not None:
+            try:
+                self.root.after_cancel(tid)
+            except Exception:
+                pass
+
+    def _schedule_next_update_check(self, delay_ms: Optional[int] = None) -> None:
+        """Arms the next background GitHub Releases check (canceling any prior timer)."""
+        self._cancel_scheduled_update_check()
         if getattr(self, "_shutting_down", False) or getattr(self, "_is_destroyed", False):
-            return
-        if getattr(self, "_update_in_progress", False):
             return
         if hasattr(self.settings, "get_auto_update_enabled") and not self.settings.get_auto_update_enabled():
             return
+        if getattr(self, "_update_in_progress", False) or getattr(self, "_pending_update_installer_path", None):
+            return
+        if not getattr(self, "root", None):
+            return
+        wait_ms = max(
+            100,
+            int(delay_ms if delay_ms is not None else getattr(self, "_auto_update_interval_ms", 30 * 60 * 1000)),
+        )
+        try:
+            if self.root.winfo_exists():
+                self._update_check_timer_id = self.root.after(wait_ms, self._schedule_background_update_check)
+        except Exception:
+            self._update_check_timer_id = None
+
+    def _maybe_trigger_tray_restore_update_check(self) -> bool:
+        """Triggers a gentle background update check after tray restore if cooldown has elapsed."""
+        if getattr(self, "_shutting_down", False) or getattr(self, "_is_destroyed", False):
+            return False
+        if hasattr(self.settings, "get_auto_update_enabled") and not self.settings.get_auto_update_enabled():
+            return False
+        if (
+            getattr(self, "_update_in_progress", False)
+            or getattr(self, "_update_check_in_flight", False)
+            or getattr(self, "_pending_update_installer_path", None)
+        ):
+            return False
+        last_at = float(getattr(self, "_last_update_check_at", 0.0) or 0.0)
+        cooldown_s = float(getattr(self, "_auto_update_tray_cooldown_s", 15 * 60.0) or 0.0)
+        if last_at > 0.0 and (time.monotonic() - last_at) < cooldown_s:
+            return False
+        self._schedule_next_update_check(3000)
+        return True
+
+    def _schedule_background_update_check(self):
+        """Silently checks GitHub Releases (with ETag) in a background thread, re-arms periodically, and auto-installs when idle."""
+        self._update_check_timer_id = None
+        if getattr(self, "_shutting_down", False) or getattr(self, "_is_destroyed", False):
+            return
+        if getattr(self, "_update_in_progress", False) or getattr(self, "_update_check_in_flight", False):
+            return
+        if hasattr(self.settings, "get_auto_update_enabled") and not self.settings.get_auto_update_enabled():
+            return
+        self._update_check_in_flight = True
 
         def _bg_worker():
             from jpd_core.updater import (
@@ -2513,20 +2644,54 @@ class _UiActionsMixin:
                 download_update_installer,
             )
 
+            rearm = True
             try:
-                res = check_for_updates(APP_VERSION)
+                cached_etag = str(getattr(self, "_last_update_check_etag", "") or "")
+                res = check_for_updates(APP_VERSION, etag=cached_etag)
+                self._last_update_check_at = time.monotonic()
+                if res.ok and not res.update_available:
+                    if getattr(res, "etag", ""):
+                        self._last_update_check_etag = res.etag
+                    return
                 if not res.ok or not res.update_available:
                     return
                 if not can_self_update_install():
                     return
+
+                self._last_update_check_etag = ""
                 self._update_in_progress = True
-                installer_path = download_update_installer(res)
+                ver = res.latest_version
+                self._post_to_main(
+                    lambda v=ver: self._set_update_statusbar_notice("statusbar_update_downloading", version=v, pct=0)
+                )
+
+                last_emit = {"pct": 0, "t": time.monotonic()}
+
+                def _on_bg_prog(done: int, total: int):
+                    pct = int((done * 100) / total) if total > 0 else 0
+                    now = time.monotonic()
+                    if pct >= 100 or (pct - last_emit["pct"]) >= 2 or (now - last_emit["t"]) >= 0.25:
+                        last_emit["pct"] = pct
+                        last_emit["t"] = now
+                        self._post_to_main(
+                            lambda v=ver, p=pct: self._set_update_statusbar_notice(
+                                "statusbar_update_downloading", version=v, pct=p
+                            )
+                        )
+
+                installer_path = download_update_installer(res, progress_cb=_on_bg_prog)
                 self._pending_update_installer_path = installer_path
-                self._pending_update_version = res.latest_version
+                self._pending_update_version = ver
+                rearm = False
                 self._post_to_main(self._maybe_apply_pending_update)
             except Exception as exc:
                 self._update_in_progress = False
+                self._post_to_main(self._clear_update_statusbar_notice)
                 logger.debug("Background auto-update check skipped/failed: %s", exc)
+            finally:
+                self._update_check_in_flight = False
+                if rearm:
+                    self._post_to_main(lambda: self._schedule_next_update_check())
 
         threading.Thread(target=_bg_worker, daemon=True).start()
 
@@ -2534,8 +2699,11 @@ class _UiActionsMixin:
         """Launches a downloaded silent update ONLY when zero downloads are active."""
         inst_path = getattr(self, "_pending_update_installer_path", None)
         if not inst_path or not os.path.isfile(inst_path):
+            self._clear_update_statusbar_notice()
             return False
+        ver = getattr(self, "_pending_update_version", "") or ""
         if self._has_active_downloads_for_update():
+            self._set_update_statusbar_notice("statusbar_update_waiting", version=ver)
             # Retry later once active downloads complete
             try:
                 if self.root.winfo_exists():
@@ -2545,8 +2713,8 @@ class _UiActionsMixin:
             return False
         from jpd_core.updater import launch_silent_update_installer
 
-        ver = getattr(self, "_pending_update_version", "") or ""
         self._pending_update_installer_path = None
+        self._set_update_statusbar_notice("statusbar_update_installing", version=ver)
         if (
             hasattr(self, "tray_icon")
             and self.tray_icon
@@ -2562,8 +2730,10 @@ class _UiActionsMixin:
                 self.root.after(150, self.quit_app)
                 return True
         except Exception as exc:
-            self._update_in_progress = False
             logger.warning("Failed to launch silent updater: %s", exc)
+        self._update_in_progress = False
+        self._clear_update_statusbar_notice()
+        self._schedule_next_update_check()
         return False
 
     def _install_update_from_result(self, res: Any, progress_cb: Optional[Callable[[int, int], None]] = None):
@@ -2571,17 +2741,44 @@ class _UiActionsMixin:
         if getattr(self, "_update_in_progress", False):
             return
         self._update_in_progress = True
+        ver = getattr(res, "latest_version", "") or ""
+        self._post_to_main(
+            lambda v=ver: self._set_update_statusbar_notice("statusbar_update_downloading", version=v, pct=0)
+        )
 
         def _dl_worker():
             from jpd_core.updater import download_update_installer, launch_silent_update_installer
 
+            last_emit = {"pct": 0, "t": time.monotonic()}
+
+            def _combined_prog(done: int, total: int):
+                if progress_cb:
+                    try:
+                        progress_cb(done, total)
+                    except Exception:
+                        pass
+                pct = int((done * 100) / total) if total > 0 else 0
+                now = time.monotonic()
+                if pct >= 100 or (pct - last_emit["pct"]) >= 2 or (now - last_emit["t"]) >= 0.25:
+                    last_emit["pct"] = pct
+                    last_emit["t"] = now
+                    self._post_to_main(
+                        lambda v=ver, p=pct: self._set_update_statusbar_notice(
+                            "statusbar_update_downloading", version=v, pct=p
+                        )
+                    )
+
             try:
-                inst_path = download_update_installer(res, progress_cb=progress_cb)
+                inst_path = download_update_installer(res, progress_cb=_combined_prog)
+                self._post_to_main(
+                    lambda v=ver: self._set_update_statusbar_notice("statusbar_update_installing", version=v)
+                )
                 if launch_silent_update_installer(inst_path):
                     self._post_to_main(lambda: self.root.after(150, self.quit_app))
                     return
             except Exception as exc:
                 logger.warning("Manual update install failed: %s", exc)
+                self._post_to_main(self._clear_update_statusbar_notice)
                 self._post_to_main(
                     lambda e=str(exc): messagebox.showerror(
                         tr("update_dialog_title"),
@@ -2589,6 +2786,7 @@ class _UiActionsMixin:
                     )
                 )
             self._update_in_progress = False
+            self._post_to_main(self._clear_update_statusbar_notice)
 
         threading.Thread(target=_dl_worker, daemon=True).start()
 

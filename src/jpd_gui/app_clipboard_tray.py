@@ -501,6 +501,11 @@ class _ClipboardTrayMixin:
                     except Exception:
                         pass
                 self._pump_complete_queue()
+                if not os.environ.get("PYTEST_CURRENT_TEST") and hasattr(self, "_maybe_trigger_tray_restore_update_check"):
+                    try:
+                        self._maybe_trigger_tray_restore_update_check()
+                    except Exception:
+                        pass
             except Exception:
                 pass
         self.root.after(0, _restore)
@@ -638,6 +643,11 @@ class _ClipboardTrayMixin:
             except Exception:
                 pass
             self._tick_ui_id = None
+        if hasattr(self, "_cancel_scheduled_update_check"):
+            try:
+                self._cancel_scheduled_update_check()
+            except Exception:
+                pass
         p_flush = getattr(self, "_progress_flush_timer_id", None)
         if p_flush is not None:
             try:

@@ -28,6 +28,11 @@ GITHUB_REPO = "JPD"
 RELEASES_LATEST_API = f"https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/releases/latest"
 RELEASES_PAGE_URL = f"https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases"
 
+# Background auto-update cadence (uses HTTP ETag / If-None-Match so 304 checks cost 0 GitHub rate limit)
+AUTO_UPDATE_INITIAL_DELAY_MS = 8_000
+AUTO_UPDATE_INTERVAL_MS = 30 * 60 * 1000  # 30 minutes while running or parked in system tray
+AUTO_UPDATE_TRAY_COOLDOWN_S = 15 * 60.0   # 15 minutes cooldown before re-checking on tray restore
+
 _TRUSTED_DOWNLOAD_HOSTS: tuple[str, ...] = (
     "github.com",
     "api.github.com",
@@ -54,6 +59,8 @@ class UpdateCheckResult:
     release_url: str = RELEASES_PAGE_URL
     release_notes: str = ""
     error: str = ""
+    etag: str = ""
+    not_modified: bool = False
 
 
 def parse_version(raw: str) -> tuple[tuple[int, ...], int]:
@@ -127,15 +134,19 @@ def check_for_updates(
     *,
     api_url: str = RELEASES_LATEST_API,
     timeout: float = 10.0,
+    etag: str = "",
 ) -> UpdateCheckResult:
     """Queries GitHub Releases API for the latest stable Just Press Download release."""
     import requests
 
     cur_clean = normalize_version_str(current_version)
+    clean_etag = str(etag or "").strip()
     headers = {
         "Accept": "application/vnd.github+json",
         "User-Agent": f"JustPressDownload/{cur_clean}",
     }
+    if clean_etag:
+        headers["If-None-Match"] = clean_etag
     try:
         resp = requests.get(api_url, headers=headers, timeout=timeout)
     except Exception as exc:
@@ -145,6 +156,19 @@ def check_for_updates(
             current_version=cur_clean,
             latest_version=cur_clean,
             error=str(exc),
+            etag=clean_etag,
+        )
+
+    if resp.status_code == 304:
+        # GitHub confirms latest release has not changed since our last ETag (0 rate-limit cost)
+        return UpdateCheckResult(
+            ok=True,
+            update_available=False,
+            current_version=cur_clean,
+            latest_version=cur_clean,
+            release_url=RELEASES_PAGE_URL,
+            etag=clean_etag,
+            not_modified=True,
         )
 
     if resp.status_code == 404:
@@ -165,6 +189,8 @@ def check_for_updates(
             error=f"HTTP {resp.status_code}",
         )
 
+    resp_etag = str(resp.headers.get("ETag") or "").strip()
+
     try:
         data: dict[str, Any] = resp.json()
     except Exception as exc:
@@ -183,6 +209,7 @@ def check_for_updates(
             current_version=cur_clean,
             latest_version=cur_clean,
             release_url=str(data.get("html_url") or RELEASES_PAGE_URL),
+            etag=resp_etag,
         )
 
     tag_raw = str(data.get("tag_name") or data.get("name") or "").strip()
@@ -232,6 +259,7 @@ def check_for_updates(
         expected_sha256=expected_sha,
         release_url=release_url,
         release_notes=release_notes,
+        etag=resp_etag,
     )
 
 

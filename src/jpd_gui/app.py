@@ -499,15 +499,27 @@ class JPDApp(_ClipboardTrayMixin, _UiActionsMixin, _SchedulerWorkerMixin, _Resiz
         if hasattr(self.settings, "get_monitor_clipboard") and self.settings.get_monitor_clipboard():
             self._start_clipboard_monitor()
 
-        # Silent automatic GitHub Releases update check (8s after startup, never blocks UI or tests)
+        # Silent automatic GitHub Releases update check (8s after startup + periodic every 30m in background/tray)
+        from jpd_core.updater import (
+            AUTO_UPDATE_INITIAL_DELAY_MS,
+            AUTO_UPDATE_INTERVAL_MS,
+            AUTO_UPDATE_TRAY_COOLDOWN_S,
+        )
+
         self._pending_update_installer_path: Optional[str] = None
         self._pending_update_version: str = ""
         self._update_in_progress: bool = False
+        self._update_check_in_flight: bool = False
+        self._update_check_timer_id: Optional[str] = None
+        self._last_update_check_at: float = 0.0
+        self._last_update_check_etag: str = ""
+        self._auto_update_interval_ms: int = AUTO_UPDATE_INTERVAL_MS
+        self._auto_update_tray_cooldown_s: float = AUTO_UPDATE_TRAY_COOLDOWN_S
         self._startup_onboarding_pending: bool = True
         if not os.environ.get("PYTEST_CURRENT_TEST"):
             try:
                 if not hasattr(self.settings, "get_auto_update_enabled") or self.settings.get_auto_update_enabled():
-                    self.root.after(8000, self._schedule_background_update_check)
+                    self._schedule_next_update_check(AUTO_UPDATE_INITIAL_DELAY_MS)
             except Exception:
                 pass
             if not (is_autostart or is_incoming or self.settings.get_start_minimized()):

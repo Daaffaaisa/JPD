@@ -486,3 +486,241 @@ def test_ffmpeg_manager_detect_and_loopback_download(tmp_path: Path, monkeypatch
     assert "StopRunningJPD" in iss
     assert "--installer-quit-running" in iss
     assert "--installer-download-ffmpeg" in iss
+
+
+# ---------------------------------------------------------------------------
+# 7. Periodic background/tray auto-update (ETag 304) + status bar indicator
+# ---------------------------------------------------------------------------
+
+def test_updater_etag_conditional_304_not_modified():
+    from jpd_core.updater import check_for_updates
+
+    state = {"tag": "v1.0.1", "etag": '"rel-101"', "seen_if_none_match": []}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            return
+
+        def do_GET(self):
+            inm = self.headers.get("If-None-Match") or ""
+            state["seen_if_none_match"].append(inm)
+            if inm and inm == state["etag"]:
+                self.send_response(304)
+                self.end_headers()
+                return
+            base = f"http://127.0.0.1:{self.server.server_port}"
+            body = json.dumps({
+                "tag_name": state["tag"],
+                "html_url": f"{base}/releases/tag/{state['tag']}",
+                "body": "Notes",
+                "draft": False,
+                "prerelease": False,
+                "assets": [
+                    {
+                        "name": f"JustPressDownload-Setup-{state['tag'][1:]}.exe",
+                        "size": 1024,
+                        "browser_download_url": f"{base}/dl/Setup.exe",
+                    }
+                ],
+            }).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("ETag", state["etag"])
+            self.end_headers()
+            self.wfile.write(body)
+
+    srv = HTTPServer(("127.0.0.1", 0), Handler)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        api_url = f"http://127.0.0.1:{srv.server_port}/releases/latest"
+
+        # 1st check: 200 OK, already on latest v1.0.1, captures ETag
+        r1 = check_for_updates("1.0.1", api_url=api_url)
+        assert r1.ok is True
+        assert r1.update_available is False
+        assert r1.not_modified is False
+        assert r1.etag == '"rel-101"'
+
+        # 2nd check with cached ETag: 304 Not Modified (0 GitHub rate-limit cost)
+        r2 = check_for_updates("1.0.1", api_url=api_url, etag=r1.etag)
+        assert r2.ok is True
+        assert r2.update_available is False
+        assert r2.not_modified is True
+        assert r2.etag == '"rel-101"'
+        assert state["seen_if_none_match"][-1] == '"rel-101"'
+
+        # New release publishes on GitHub (ETag changes) -> 200 OK with update_available=True
+        state["tag"] = "v1.0.2"
+        state["etag"] = '"rel-102"'
+        r3 = check_for_updates("1.0.1", api_url=api_url, etag=r2.etag)
+        assert r3.ok is True
+        assert r3.update_available is True
+        assert r3.not_modified is False
+        assert r3.latest_version == "1.0.2"
+        assert r3.etag == '"rel-102"'
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_periodic_background_auto_update_tray_restore_and_statusbar_notice(tmp_path: Path, monkeypatch):
+    import time
+    from jpd_core import updater as upd_mod
+    from jpd_gui.app import JPDApp
+    from jpd_gui.settings import SettingsManager
+    from jpd_scheduler.queue import TaskStatus
+
+    cfg_dir = tmp_path / "cfg"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("JPD_CONFIG_DIR", str(cfg_dir))
+    monkeypatch.setenv("JPD_DATA_DIR", str(cfg_dir))
+
+    root = tk.Tk()
+    root.geometry("1040x640+20+20")
+    root.withdraw()
+    app = JPDApp(root, ipc_port=0)
+    app.settings = SettingsManager(config_path=str(cfg_dir / "settings.json"))
+    app.settings.set_language("id")
+    app.settings.set_auto_update_enabled(True)
+    app.apply_language("id")
+    orig_quit = app.quit_app
+
+    def _pump(sec: float = 0.08):
+        end = time.monotonic() + sec
+        while time.monotonic() < end:
+            root.update()
+            time.sleep(0.01)
+
+    try:
+        # Initially idle: update notice label is hidden so status bar has zero visual diff
+        assert app.lbl_update_notice.winfo_manager() == ""
+
+        # Shorten periodic cadence & tray cooldown for fast deterministic verification
+        app._auto_update_interval_ms = 120
+        app._auto_update_tray_cooldown_s = 0.08
+
+        check_calls: list[str] = []
+        dl_gate = threading.Event()
+        launched_paths: list[str] = []
+        fake_inst = tmp_path / "JustPressDownload-Setup-9.9.9.exe"
+        fake_inst.write_bytes(b"MZ" + b"\x00" * 64)
+
+        def _fake_check(cur_ver, *, api_url=upd_mod.RELEASES_LATEST_API, timeout=10.0, etag=""):
+            check_calls.append(etag)
+            if len(check_calls) == 1:
+                return upd_mod.UpdateCheckResult(
+                    ok=True,
+                    update_available=False,
+                    current_version=cur_ver,
+                    latest_version=cur_ver,
+                    etag='"etag-1"',
+                )
+            if len(check_calls) == 2:
+                return upd_mod.UpdateCheckResult(
+                    ok=True,
+                    update_available=False,
+                    current_version=cur_ver,
+                    latest_version=cur_ver,
+                    etag='"etag-1"',
+                    not_modified=True,
+                )
+            return upd_mod.UpdateCheckResult(
+                ok=True,
+                update_available=True,
+                current_version=cur_ver,
+                latest_version="9.9.9",
+                installer_url="https://github.com/Daaffaaisa/JPD/releases/download/v9.9.9/JustPressDownload-Setup-9.9.9.exe",
+                installer_name="JustPressDownload-Setup-9.9.9.exe",
+                installer_size=1000,
+                etag='"etag-999"',
+            )
+
+        def _fake_download(res, *, dest_dir=None, progress_cb=None, timeout=60.0):
+            if progress_cb:
+                progress_cb(450, 1000)
+            dl_gate.wait(timeout=2.0)
+            if progress_cb:
+                progress_cb(1000, 1000)
+            return str(fake_inst)
+
+        def _fake_launch(path):
+            launched_paths.append(path)
+            return True
+
+        monkeypatch.setattr(upd_mod, "check_for_updates", _fake_check)
+        monkeypatch.setattr(upd_mod, "can_self_update_install", lambda: True)
+        monkeypatch.setattr(upd_mod, "download_update_installer", _fake_download)
+        monkeypatch.setattr(upd_mod, "launch_silent_update_installer", _fake_launch)
+        monkeypatch.setattr(app, "quit_app", lambda: None)
+
+        # 1. Start periodic check -> fires call 1 (caches ETag) -> automatically re-arms -> fires call 2 with cached ETag
+        app._schedule_next_update_check(100)
+        deadline = time.monotonic() + 2.5
+        while time.monotonic() < deadline and len(check_calls) < 2:
+            root.update()
+            time.sleep(0.015)
+        assert len(check_calls) >= 2
+        assert check_calls[0] == ""
+        assert check_calls[1] == '"etag-1"'
+
+        # Pause periodic timer briefly to test tray-restore cooldown deterministically
+        app._cancel_scheduled_update_check()
+        assert app._update_check_timer_id is None
+        app._last_update_check_at = time.monotonic()
+        assert app._maybe_trigger_tray_restore_update_check() is False  # within cooldown
+        time.sleep(0.10)
+        assert app._maybe_trigger_tray_restore_update_check() is True   # cooldown elapsed -> arms check
+        assert app._update_check_timer_id is not None
+
+        # 2. Add an active download so post-download install waits cleanly and shows waiting status
+        tid = app.queue.add_task("https://example.com/big.bin", str(tmp_path / "big.bin"))
+        app.queue.get_task(tid).status = TaskStatus.DOWNLOADING
+
+        # Trigger 3rd check directly (which returns v9.9.9)
+        app._cancel_scheduled_update_check()
+        app._schedule_background_update_check()
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and "45%" not in app.lbl_update_notice.cget("text"):
+            root.update()
+            time.sleep(0.015)
+        assert app.lbl_update_notice.winfo_manager() == "pack"
+        assert "9.9.9" in app.lbl_update_notice.cget("text")
+        assert "45%" in app.lbl_update_notice.cget("text")
+
+        # Switching language mid-download re-translates status bar indicator live
+        app.apply_language("en")
+        _pump(0.04)
+        assert "Downloading update v9.9.9" in app.lbl_update_notice.cget("text")
+
+        # Finish download while active task still running -> enters waiting state
+        dl_gate.set()
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and "waiting" not in app.lbl_update_notice.cget("text").lower():
+            root.update()
+            time.sleep(0.015)
+        assert "waiting" in app.lbl_update_notice.cget("text").lower()
+        assert launched_paths == []
+
+        # Mark download completed -> apply pending update -> installing indicator + launches silent installer
+        app.queue.get_task(tid).status = TaskStatus.COMPLETED
+        applied = app._maybe_apply_pending_update()
+        root.update()
+        assert applied is True
+        assert launched_paths == [str(fake_inst)]
+        assert "Installing update v9.9.9" in app.lbl_update_notice.cget("text")
+
+        # Clearing notice hides widget cleanly
+        app._clear_update_statusbar_notice()
+        root.update()
+        assert app.lbl_update_notice.winfo_manager() == ""
+    finally:
+        app._cancel_scheduled_update_check()
+        app.quit_app = orig_quit
+        try:
+            app.quit_app()
+        except Exception:
+            try:
+                root.destroy()
+            except Exception:
+                pass
