@@ -503,6 +503,7 @@ class JPDApp(_ClipboardTrayMixin, _UiActionsMixin, _SchedulerWorkerMixin, _Resiz
         self._pending_update_installer_path: Optional[str] = None
         self._pending_update_version: str = ""
         self._update_in_progress: bool = False
+        self._startup_onboarding_pending: bool = True
         if not os.environ.get("PYTEST_CURRENT_TEST"):
             try:
                 if not hasattr(self.settings, "get_auto_update_enabled") or self.settings.get_auto_update_enabled():

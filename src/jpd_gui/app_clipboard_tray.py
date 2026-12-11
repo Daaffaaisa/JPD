@@ -482,6 +482,11 @@ class _ClipboardTrayMixin:
                 self.root.lift()
                 self.root.focus_force()
                 self.root.state("normal")
+                if getattr(self, "_startup_onboarding_pending", False) and not os.environ.get("PYTEST_CURRENT_TEST"):
+                    try:
+                        self.root.after(250, self._maybe_show_startup_onboarding)
+                    except Exception:
+                        pass
                 self._finish_window_resize(force_redraw=True)
                 apply_dark_titlebar(self.root)
                 _apply_win32_native_icon(self.root)

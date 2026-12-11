@@ -1869,30 +1869,31 @@ class _UiActionsMixin:
 
     @staticmethod
     def resolve_extensions_dir_path() -> Optional[str]:
-        """Resolves the packaged extensions directory across source checkout and frozen builds."""
+        """Resolves the packaged extensions parent directory (containing extension-chromium / extension-firefox)."""
         candidates: list[str] = []
-        try:
-            repo_root = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
-            candidates.append(os.path.join(repo_root, "dist", "extension-chromium"))
-            candidates.append(os.path.join(repo_root, "dist"))
-            candidates.append(os.path.join(repo_root, "extension"))
-        except Exception:
-            pass
         if getattr(sys, "frozen", False):
             exe_dir = os.path.dirname(os.path.abspath(sys.executable))
             candidates.append(os.path.join(exe_dir, "extensions"))
-            candidates.append(os.path.join(exe_dir, "extension-chromium"))
             candidates.append(os.path.join(exe_dir, "dist"))
+            candidates.append(os.path.join(exe_dir, "extension-chromium"))
+        try:
+            repo_root = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+            if os.path.isdir(os.path.join(repo_root, "dist", "extension-chromium")):
+                candidates.append(os.path.join(repo_root, "dist"))
+            candidates.append(os.path.join(repo_root, "extensions"))
+            candidates.append(os.path.join(repo_root, "extension"))
+        except Exception:
+            pass
         for cand in candidates:
             if os.path.isdir(cand):
-                return cand
+                return os.path.abspath(cand)
         return None
 
     def open_extension_install_docs(
         self,
         parent: Optional[tk.Misc] = None,
         *,
-        show_never_again: bool = False,
+        show_never_again: bool = True,
     ) -> bool:
         """Opens the in-app Liquid Glass visual step-by-step browser extension installation guide popup."""
         target_parent = parent if (parent is not None and parent.winfo_exists()) else self.root
@@ -1972,7 +1973,12 @@ class _UiActionsMixin:
         self._feedback_dialog = dlg
         return True
 
-    def open_whats_new_dialog(self, parent: Optional[tk.Misc] = None, version: Optional[str] = None) -> bool:
+    def open_whats_new_dialog(
+        self,
+        parent: Optional[tk.Misc] = None,
+        version: Optional[str] = None,
+        on_after_close: Optional[Callable[[], None]] = None,
+    ) -> bool:
         """Opens the 'What's New in vX.Y.Z' changelog popup."""
         from jpd_core.updater import APP_VERSION
 
@@ -1994,6 +2000,11 @@ class _UiActionsMixin:
         def _on_closed():
             if getattr(self, "_whats_new_dialog", None) is dlg:
                 self._whats_new_dialog = None
+            if callable(on_after_close):
+                try:
+                    on_after_close()
+                except Exception:
+                    pass
 
         dlg = WhatsNewDialog(
             target_parent,
@@ -2005,7 +2016,7 @@ class _UiActionsMixin:
         return True
 
     def _maybe_show_startup_onboarding(self) -> Optional[str]:
-        """Shows either the post-update 'What's New' popup OR the fresh-install Extension Guide popup."""
+        """Shows post-update 'What's New' (once) and Extension Guide on startup until 'Never show again' is checked."""
         if getattr(self, "_shutting_down", False) or getattr(self, "_is_destroyed", False):
             return None
         try:
@@ -2013,6 +2024,8 @@ class _UiActionsMixin:
                 return None
         except Exception:
             return None
+
+        self._startup_onboarding_pending = False
 
         from jpd_core.updater import APP_VERSION, is_newer_version
 
@@ -2023,29 +2036,41 @@ class _UiActionsMixin:
         )
         had_existing = bool(getattr(self.settings, "had_existing_config_on_load", False))
         fresh_installer = bool(self.settings.data.get("fresh_installer_setup", False))
+        show_guide = (
+            self.settings.get_show_extension_guide_on_startup()
+            if hasattr(self.settings, "get_show_extension_guide_on_startup")
+            else True
+        )
 
-        # 1. Post-update case: user upgraded from an older version (or existing pre-1.0.1 settings without last_seen_version)
+        # 1. Post-update case: show What's New once, and if user hasn't dismissed Extension Guide yet,
+        # chain Extension Guide cleanly right after What's New closes.
         upgraded = (bool(last_seen) and is_newer_version(APP_VERSION, last_seen)) or (
             not last_seen and had_existing and not fresh_installer
         )
         if upgraded:
-            if hasattr(self.settings, "set_last_seen_version"):
-                self.settings.set_last_seen_version(APP_VERSION)
-            if fresh_installer:
-                self.settings.update_fields(fresh_installer_setup=False)
-            self.open_whats_new_dialog(parent=self.root, version=APP_VERSION)
+            self.settings.update_fields(last_seen_version=APP_VERSION, fresh_installer_setup=False)
+
+            def _after_whats_new():
+                still_show = (
+                    self.settings.get_show_extension_guide_on_startup()
+                    if hasattr(self.settings, "get_show_extension_guide_on_startup")
+                    else True
+                )
+                if still_show and not getattr(self, "_shutting_down", False) and not getattr(self, "_is_destroyed", False):
+                    self.open_extension_install_docs(parent=self.root, show_never_again=True)
+
+            self.open_whats_new_dialog(
+                parent=self.root,
+                version=APP_VERSION,
+                on_after_close=_after_whats_new if show_guide else None,
+            )
             return "whats_new"
 
         # Record current version so future updates detect the version jump cleanly
         if last_seen != APP_VERSION or fresh_installer:
             self.settings.update_fields(last_seen_version=APP_VERSION, fresh_installer_setup=False)
 
-        # 2. Fresh install / startup Extension Guide (until user checks "Don't show this again")
-        show_guide = (
-            self.settings.get_show_extension_guide_on_startup()
-            if hasattr(self.settings, "get_show_extension_guide_on_startup")
-            else True
-        )
+        # 2. Always show Extension Setup Guide on startup until the user checks "Never show this again"
         if show_guide:
             self.open_extension_install_docs(parent=self.root, show_never_again=True)
             return "extension_guide"

@@ -27,6 +27,7 @@ from jpd_gui.i18n import tr
 from jpd_gui.settings import settings
 from jpd_gui.theme import (
     THEME,
+    Tooltip,
     apply_dark_titlebar,
     apply_window_icon,
     bind_dark_titlebar_lifecycle,
@@ -51,8 +52,18 @@ _BROWSER_STEPS: dict[str, tuple[tuple[str, str], ...]] = {
     ),
 }
 
+_CHROMIUM_FLAVORS: tuple[tuple[str, str, str], ...] = (
+    ("chrome", "Chrome", "chrome://extensions"),
+    ("edge", "Edge", "edge://extensions"),
+    ("brave", "Brave", "brave://extensions"),
+    ("opera", "Opera", "opera://extensions"),
+)
+
 _BROWSER_COPY_URLS: dict[str, str] = {
-    "chromium": "chrome://extensions",
+    "chrome": "chrome://extensions",
+    "edge": "edge://extensions",
+    "brave": "brave://extensions",
+    "opera": "opera://extensions",
     "firefox": "about:debugging#/runtime/this-firefox",
 }
 
@@ -279,9 +290,11 @@ class ExtensionInstallGuideDialog:
         self._restore_parent_grab: bool = isinstance(self.parent, tk.Toplevel)
 
         self._active_browser: str = "chromium"
+        self._chromium_flavor: str = "chrome"
         self._step_index: int = 0
         self._step_photo: Optional[ImageTk.PhotoImage] = None
         self._copy_reset_after_id: Optional[str] = None
+        self._copy_path_reset_after_id: Optional[str] = None
 
         try:
             setup_global_ttk_theme()
@@ -380,9 +393,37 @@ class ExtensionInstallGuideDialog:
         self.tab_firefox.pack(side=tk.LEFT)
         self._browser_tabs["firefox"] = self.tab_firefox
 
-        # Copy browser URL quick button on right of tab bar
+        # Compact URL & Chromium browser flavor bar (Chrome | Edge | Brave | Opera + Copy URL)
+        url_bar = tk.Frame(body, bg=bg, height=scale_px(30, scale=s))
+        url_bar.pack(fill=tk.X, padx=pad_x, pady=(0, scale_px(10, scale=s)))
+        url_bar.pack_propagate(False)
+
+        self._flavor_frame = tk.Frame(url_bar, bg=bg)
+        self._flavor_frame.pack(side=tk.LEFT, fill=tk.Y)
+        self._flavor_buttons: dict[str, GlassSegmentedTabButton] = {}
+        flavor_font = dialog_font(11, semibold=True, scale=s)
+        for idx_f, (fkey, flabel, _furl) in enumerate(_CHROMIUM_FLAVORS):
+            fb = GlassSegmentedTabButton(
+                self._flavor_frame,
+                text=flabel,
+                command=lambda k=fkey: self.select_chromium_flavor(k),
+                active=(fkey == self._chromium_flavor),
+                parent_bg=bg,
+                font=flavor_font,
+            )
+            fb.pack(side=tk.LEFT, padx=(0, scale_px(4, scale=s) if idx_f < len(_CHROMIUM_FLAVORS) - 1 else 0))
+            self._flavor_buttons[fkey] = fb
+
+        self.lbl_active_url = tk.Label(
+            url_bar,
+            text=self.current_copy_url(),
+            bg=bg,
+            fg=THEME["accent_glow"],
+            font=dialog_font(11, mono=True, scale=s),
+            anchor="e",
+        )
         self.btn_copy_url = create_modern_button(
-            tab_bar,
+            url_bar,
             tr("ext_guide_copy_url"),
             self._handle_copy_url,
             kind="secondary",
@@ -397,6 +438,7 @@ class ExtensionInstallGuideDialog:
             specular=False,
         )
         self.btn_copy_url.pack(side=tk.RIGHT)
+        self.lbl_active_url.pack(side=tk.RIGHT, padx=(scale_px(8, scale=s), scale_px(8, scale=s)))
 
         # Visual Step Card
         self._step_card = GlassCardBox(
@@ -551,10 +593,10 @@ class ExtensionInstallGuideDialog:
         left_btns.pack(side=tk.LEFT)
         btn_gap = scale_px(8, scale=s)
 
-        self.btn_open_folder = create_modern_button(
+        self.btn_copy_path = create_modern_button(
             left_btns,
-            tr("ext_guide_open_folder"),
-            self._handle_open_folder,
+            tr("ext_guide_copy_path"),
+            self._handle_copy_folder_path,
             kind="secondary",
             icon="folder",
             height=scale_px(34, scale=s),
@@ -568,9 +610,12 @@ class ExtensionInstallGuideDialog:
             specular=False,
             icon_size=scale_px(14, scale=s),
         )
-        self.btn_open_folder.pack(side=tk.LEFT)
-        if not (self.on_open_folder or (self.extensions_dir and os.path.isdir(self.extensions_dir))):
-            self.btn_open_folder.config(state="disabled")
+        self.btn_open_folder = self.btn_copy_path
+        self.btn_copy_path.pack(side=tk.LEFT)
+        if self.extensions_dir and os.path.isdir(self.extensions_dir):
+            self._copy_path_tip = Tooltip(self.btn_copy_path, os.path.abspath(self.extensions_dir), delay=200)
+        else:
+            self.btn_copy_path.config(state="disabled")
 
         self.btn_open_md = create_modern_button(
             left_btns,
@@ -624,10 +669,11 @@ class ExtensionInstallGuideDialog:
         explicit_list = [
             self.tab_chromium,
             self.tab_firefox,
+            *self._flavor_buttons.values(),
             self.btn_copy_url,
             self.btn_prev,
             self.btn_next,
-            self.btn_open_folder,
+            self.btn_copy_path,
             self.btn_open_md,
             self.btn_close,
         ]
@@ -655,6 +701,39 @@ class ExtensionInstallGuideDialog:
         except Exception:
             return "id"
 
+    def current_copy_url(self) -> str:
+        if self._active_browser == "firefox":
+            return _BROWSER_COPY_URLS["firefox"]
+        return _BROWSER_COPY_URLS.get(self._chromium_flavor, "chrome://extensions")
+
+    def select_chromium_flavor(self, flavor: str) -> None:
+        key = str(flavor or "chrome").lower()
+        if key not in self._flavor_buttons:
+            key = "chrome"
+        self._chromium_flavor = key
+        for fkey, btn in self._flavor_buttons.items():
+            btn.set_active(fkey == key)
+        if self._active_browser != "chromium":
+            self.select_browser("chromium")
+            return
+        self._sync_url_bar()
+        self._render_current_step(animate=False)
+
+    def _sync_url_bar(self) -> None:
+        is_ff = self._active_browser == "firefox"
+        try:
+            if is_ff:
+                self._flavor_frame.pack_forget()
+            else:
+                if not self._flavor_frame.winfo_manager():
+                    self._flavor_frame.pack(side=tk.LEFT, fill=tk.Y)
+            self.lbl_active_url.config(
+                text=self.current_copy_url(),
+                fg="#fb923c" if is_ff else THEME["accent_glow"],
+            )
+        except Exception:
+            pass
+
     def select_browser(self, browser: str) -> None:
         key = "firefox" if str(browser or "").lower() == "firefox" else "chromium"
         if key == self._active_browser and self._step_photo is not None:
@@ -663,6 +742,7 @@ class ExtensionInstallGuideDialog:
         self._step_index = 0
         for bkey, btn in self._browser_tabs.items():
             btn.set_active(bkey == key)
+        self._sync_url_bar()
         self._render_current_step(animate=False)
 
     def set_step(self, idx: int) -> None:
@@ -710,6 +790,7 @@ class ExtensionInstallGuideDialog:
                 height=self._illus_h,
                 lang=self._current_lang(),
                 scale=self._scale,
+                chromium_url=self.current_copy_url(),
             )
             self._step_photo = ImageTk.PhotoImage(pil_im, master=self.top)
             self.lbl_illustration.config(image=self._step_photo)
@@ -717,7 +798,7 @@ class ExtensionInstallGuideDialog:
             pass
 
     def _handle_copy_url(self) -> None:
-        url = _BROWSER_COPY_URLS.get(self._active_browser, "chrome://extensions")
+        url = self.current_copy_url()
         try:
             self.top.clipboard_clear()
             self.top.clipboard_append(url)
@@ -734,6 +815,30 @@ class ExtensionInstallGuideDialog:
             self._copy_reset_after_id = self.top.after(
                 1800,
                 lambda: self.btn_copy_url.config(text=tr("ext_guide_copy_url")) if not self._closed else None,
+            )
+        except Exception:
+            pass
+
+    def _handle_copy_folder_path(self) -> None:
+        path_val = os.path.abspath(self.extensions_dir) if self.extensions_dir else ""
+        if not path_val:
+            return
+        try:
+            self.top.clipboard_clear()
+            self.top.clipboard_append(path_val)
+            self.top.update()
+        except Exception:
+            pass
+        try:
+            self.btn_copy_path.config(text=tr("ext_guide_path_copied"))
+            if self._copy_path_reset_after_id:
+                try:
+                    self.top.after_cancel(self._copy_path_reset_after_id)
+                except Exception:
+                    pass
+            self._copy_path_reset_after_id = self.top.after(
+                1800,
+                lambda: self.btn_copy_path.config(text=tr("ext_guide_copy_path")) if not self._closed else None,
             )
         except Exception:
             pass
@@ -778,10 +883,11 @@ class ExtensionInstallGuideDialog:
             if self.cb_never_show is not None:
                 self.cb_never_show.config(text=tr("ext_guide_never_show"))
             self.lbl_note.config(text=tr("ext_guide_note"))
-            self.btn_open_folder.config(text=tr("ext_guide_open_folder"))
+            self.btn_copy_path.config(text=tr("ext_guide_copy_path"))
             self.btn_open_md.config(text=tr("ext_guide_open_md"))
             self.btn_close.config(text=tr("ext_guide_close"))
-            self._render_current_step()
+            self._sync_url_bar()
+            self._render_current_step(animate=False)
         except Exception:
             pass
 

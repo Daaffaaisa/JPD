@@ -88,6 +88,7 @@ def render_extension_step_image(
     height: int = 214,
     lang: str = "id",
     scale: float = 1.0,
+    chromium_url: str = "chrome://extensions",
 ) -> Image.Image:
     """Renders a razor-sharp two-pass (4x-SSAA shapes + native 1:1 text) step illustration."""
     phys_w = max(240, int(round(width)))
@@ -209,7 +210,7 @@ def render_extension_step_image(
     url_str = (
         "about:debugging#/runtime/this-firefox"
         if is_ff
-        else ("https://youtube.com/watch?v=..." if step_index >= 3 else "chrome://extensions")
+        else ("https://youtube.com/watch?v=..." if step_index >= 3 else (chromium_url or "chrome://extensions"))
     )
     text_ops.append(lambda dp: _draw_left_vcenter_text(dp, tx1 + sc(10), (ty1 + ty2) * 0.5, tab_lbl, f_tab, (228, 238, 252, 245)))
     text_ops.append(

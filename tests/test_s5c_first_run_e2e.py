@@ -129,7 +129,8 @@ def test_s5c_first_run_clean_localappdata_profile(tmp_path: Path, monkeypatch):
         guide_dlg = getattr(app, "_ext_guide_dialog", None)
         assert guide_dlg is not None and guide_dlg.top.winfo_exists()
         assert guide_dlg.lbl_title.cget("text") == tr("ext_guide_title", lang="id")
-        assert "1.4.0" in guide_dlg.lbl_chromium_steps.cget("text")
+        assert guide_dlg.current_copy_url() == "chrome://extensions"
+        assert guide_dlg.lbl_step_title.cget("text") == tr("ext_guide_c_s1_title", lang="id")
         # Clicking link again reuses the existing popup (singleton)
         vp.event_generate("<Button-1>", x=click_x, y=click_y)
         _pump(root, 2)

@@ -109,15 +109,42 @@ def test_visual_extension_guide_stepper_and_never_show_again_onboarding(isolated
     assert "Langkah 3 dari 4" in guide.lbl_step_counter.cget("text")
     assert guide.step_indicator._target_idx == 2
 
+    # Default Chromium flavor is Chrome; switching Edge/Brave/Opera updates active URL & Copy URL clipboard
+    assert guide.current_copy_url() == "chrome://extensions"
+    guide.select_chromium_flavor("brave")
+    assert guide.current_copy_url() == "brave://extensions"
+    guide._handle_copy_url()
+    assert root.clipboard_get() == "brave://extensions"
+    guide.select_chromium_flavor("edge")
+    assert guide.current_copy_url() == "edge://extensions"
+    guide.select_chromium_flavor("opera")
+    assert guide.current_copy_url() == "opera://extensions"
+    guide.select_chromium_flavor("chrome")
+
+    # Copy folder path copies extensions_dir directly for quick Ctrl+V in Load unpacked
+    if guide.extensions_dir:
+        guide._handle_copy_folder_path()
+        assert root.clipboard_get() == guide.extensions_dir
+
     # Switch to Firefox tab -> 3 steps
     guide.select_browser("firefox")
     assert "Langkah 1 dari 3" in guide.lbl_step_counter.cget("text")
     guide._handle_copy_url()
     assert root.clipboard_get() == "about:debugging#/runtime/this-firefox"
 
-    # Check "Never show again" and close -> persists False
-    guide.never_show_var.set(True)
+    # Closing WITHOUT checking "Never show again" keeps show_extension_guide_on_startup=True
+    # so the popup ALWAYS re-appears on subsequent startups until explicitly checked!
     guide.close()
+    root.update()
+    assert app.settings.get_show_extension_guide_on_startup() is True
+    assert app._maybe_show_startup_onboarding() == "extension_guide"
+    root.update()
+    guide2 = app._ext_guide_dialog
+    assert isinstance(guide2, ExtensionInstallGuideDialog)
+
+    # Check "Never show again" and close -> persists False, stops auto-showing
+    guide2.never_show_var.set(True)
+    guide2.close()
     root.update()
     assert app.settings.get_show_extension_guide_on_startup() is False
     assert app.settings.get_last_seen_version() == APP_VERSION
@@ -217,6 +244,22 @@ def test_whats_new_post_update_popup_triggers_once(isolated_v101_app):
     # Saved last_seen_version prevents repeat popup on next launch
     assert app.settings.get_last_seen_version() == APP_VERSION
     assert app._maybe_show_startup_onboarding() is None
+
+    # If user upgraded while show_extension_guide_on_startup is STILL True, closing What's New chains Extension Guide
+    app.settings.update_fields(
+        last_seen_version="1.0.0",
+        fresh_installer_setup=False,
+        show_extension_guide_on_startup=True,
+    )
+    assert app._maybe_show_startup_onboarding() == "whats_new"
+    root.update()
+    app._whats_new_dialog.close()
+    root.update()
+    assert isinstance(app._ext_guide_dialog, ExtensionInstallGuideDialog)
+    app._ext_guide_dialog.never_show_var.set(True)
+    app._ext_guide_dialog.close()
+    root.update()
+    assert app.settings.get_show_extension_guide_on_startup() is False
 
     # Content helper works cleanly in both languages
     en_c = get_whats_new_content("1.0.1", "en")
