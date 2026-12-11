@@ -3,7 +3,7 @@ setlocal
 title Build Just Press Download Windows Installer (Inno Setup 6)
 cd /d "%~dp0..\.."
 
-set "APP_VERSION=1.0.1"
+set "APP_VERSION=1.0.2"
 if not "%~1"=="" set "APP_VERSION=%~1"
 
 set "PY_CMD=uv run python"

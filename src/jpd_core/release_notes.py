@@ -10,6 +10,54 @@ SUPPORT_EMAIL = "daffakurama1@gmail.com"
 RELEASES_TAG_BASE_URL = "https://github.com/Daaffaaisa/JPD/releases/tag/v"
 
 RELEASE_NOTES: dict[str, dict[str, Any]] = {
+    "1.0.2": {
+        "title": {
+            "id": "Apa yang Baru di v1.0.2",
+            "en": "What's New in v1.0.2",
+        },
+        "subtitle": {
+            "id": "Pembaruan otomatis kini terus aktif berkala saat aplikasi standby di baki sistem (tray) dengan indikator progres yang jelas.",
+            "en": "Auto-updates now run periodically even while minimized to the system tray, complete with a subtle status bar progress indicator.",
+        },
+        "highlights": {
+            "id": [
+                (
+                    "Auto-Update Berkala di System Tray (Hemat CPU & RAM)",
+                    "Selain mengecek 8 detik setelah dibuka, JPD kini otomatis memeriksa pembaruan GitHub tiap 30 menit saat standby di tray memakai HTTP ETag (304 Not Modified), sehingga nol beban saat idle.",
+                ),
+                (
+                    "Cek Ringan Saat Dibuka dari Tray",
+                    "Membuka kembali JPD dari ikon baki sistem setelah jeda minimal 15 menit akan memicu pemeriksaan pembaruan cepat di latar belakang tanpa mengganggu aktivitasmu.",
+                ),
+                (
+                    "Indikator Pembaruan di Status Bar Bawah",
+                    "Status kecil di bilah bawah kini menampilkan progres unduh pembaruan, status menunggu jika masih ada unduhan aktif, hingga status pemasangan otomatis.",
+                ),
+                (
+                    "Perbaikan Tata Letak 150% DPI & Konsistensi Bahasa",
+                    "Label pengaturan notifikasi kini rapi tanpa terpotong di skala layar 150% DPI, dan istilah Bahasa Indonesia di seluruh bantuan '?' diseragamkan.",
+                ),
+            ],
+            "en": [
+                (
+                    "Periodic System Tray Auto-Updates (Zero Idle Overhead)",
+                    "In addition to checking 8 seconds after launch, JPD now periodically checks GitHub every 30 minutes while parked in the system tray using HTTP ETag (304 Not Modified).",
+                ),
+                (
+                    "Smart Re-Check on Tray Restore",
+                    "Restoring JPD from the system tray after at least 15 minutes since the last check automatically runs a lightweight background update check.",
+                ),
+                (
+                    "Subtle Status Bar Update Indicator",
+                    "Shows live background update download progress, waiting state when active downloads are running, and installing state right in the bottom status bar.",
+                ),
+                (
+                    "150% DPI Polish & Terminology Consistency",
+                    "Fixed notification label width clipping at 150% DPI and standardized Indonesian help terminology across all Settings tooltips.",
+                ),
+            ],
+        },
+    },
     "1.0.1": {
         "title": {
             "id": "Apa yang Baru di v1.0.1",
@@ -103,7 +151,7 @@ RELEASE_NOTES: dict[str, dict[str, Any]] = {
 
 def get_whats_new_content(version: str, lang: str = "en") -> dict[str, Any]:
     """Returns localized title, subtitle, highlights list, and GitHub release URL for `version`."""
-    norm_ver = str(version or "1.0.1").strip().lstrip("vV") or "1.0.1"
+    norm_ver = str(version or "1.0.2").strip().lstrip("vV") or "1.0.2"
     loc = "id" if str(lang or "").lower().startswith("id") else "en"
     entry = RELEASE_NOTES.get(norm_ver)
     if entry is None:

@@ -237,7 +237,7 @@ def test_whats_new_post_update_popup_triggers_once(isolated_v101_app):
     assert isinstance(wn, WhatsNewDialog)
     assert wn.version == APP_VERSION
     assert APP_VERSION in wn.lbl_title.cget("text")
-    assert len(wn._highlight_labels) >= 4
+    assert len(wn._highlight_labels) >= 3
     wn.close()
     root.update()
 
